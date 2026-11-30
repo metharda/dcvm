@@ -18,6 +18,7 @@ LOGIN_USER=""
 UEFI=false
 JSON=false
 WAIT=false
+SHARED=false
 
 show_usage() {
   ui_help <<EOF
@@ -36,6 +37,7 @@ Options:
   --boot <order>               hd,cdrom (default), cdrom,hd, cdrom or hd
   --uefi                       UEFI firmware instead of BIOS
   --ip <address>               Static IP you set in the installer
+  --shared                     Other users' VMs may connect to it (dcvm share/unshare)
   -u, --username <name>        Login user the installed OS has, for dcvm ssh/exec/cp
   --copy-iso                   Copy the ISO next to the VM's disk (root only; a user's ISO is always copied)
   --ttl <90m|2h|3d>            Delete the VM after this long
@@ -121,6 +123,10 @@ parse_args() {
       ;;
     --wait)
       WAIT=true
+      shift
+      ;;
+    --shared)
+      SHARED=true
       shift
       ;;
     --ttl)
@@ -457,7 +463,7 @@ build_virt_install_opts() {
     --vcpus "$CPUS"
     --disk "path=$DISK_PATH,format=qcow2"
     --disk "path=$INSTALL_ISO,device=cdrom,readonly=on,format=raw"
-    --network "network=$NETWORK_NAME"
+    --network "network=$NETWORK_NAME,filterref=dcvm-new"
     --boot "$([ "$UEFI" = true ] && echo uefi,)$BOOT_ORDER"
     --import
     --noautoconsole
@@ -473,6 +479,10 @@ build_virt_install_opts() {
 
 run_virt_install() {
   local cmd=(virt-install "${VIRT_INSTALL_OPTS[@]}")
+  if ! define_vm_filters; then
+    print_error "Could not define dcvm's network filters: is libvirt's nwfilter driver installed? (dcvm doctor)"
+    exit 1
+  fi
   if [ "$GRAPHICS" != none ]; then
     VNC_PW=$(vnc_password)
     cmd=(virt_install_with_vnc_password "$VNC_PW" "${cmd[@]}")
@@ -488,7 +498,8 @@ run_virt_install() {
   [ -n "$STATIC_IP" ] && save_static_ip "$VM_NAME" "$STATIC_IP"
   virsh autostart "$VM_NAME" >/dev/null 2>&1 || true
   register_vm "$VM_NAME" "source=iso" "user=$LOGIN_USER" "cpus=$CPUS" "memory_mb=$MEMORY" "disk_gb=$(size_gb "$DISK_SIZE")" \
-    "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}"
+    "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" "shared=$([ "$SHARED" = true ] && echo 1 || echo 0)"
+  refresh_vm_filters || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
   ui_step ok "VM" "defined and booting the ISO"
   [ -n "${VNC_PW:-}" ] && ui_step ok "${GRAPHICS^^}" "password $VNC_PW (dcvm network vnc status $VM_NAME shows it again)"
 }

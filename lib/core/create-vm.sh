@@ -46,6 +46,7 @@ FLAG_TTL=""
 FLAG_WAIT=false
 FLAG_JSON=false
 FLAG_UEFI=false
+FLAG_SHARED=false
 
 declare -A TEMPLATE_SHA256
 TEMPLATE_SHA256["ubuntu-24.04-server-cloudimg-amd64.img"]=""
@@ -73,6 +74,7 @@ Options:
   -d, --disk <size>              Disk size (default 30G)
   -k, --packages <list>          Packages to install on first boot, comma separated
   --ip <address>                 Static IP on the dcvm network (default: DHCP)
+  --shared                       Other users' VMs may connect to it (dcvm share/unshare)
   --enable-root                  Root login with the same password
   -r, --root-password <pass>     Root login with its own password
   --disable-root                 No root login (-f turns it on otherwise)
@@ -191,6 +193,10 @@ parse_arguments() {
       ;;
     --uefi)
       FLAG_UEFI=true
+      shift
+      ;;
+    --shared)
+      FLAG_SHARED=true
       shift
       ;;
     --json)
@@ -366,6 +372,7 @@ select_os() {
         ${FLAG_USERNAME:+-u "$FLAG_USERNAME"} \
         ${FLAG_GRAPHICS:+--graphics "$FLAG_GRAPHICS"} \
         $([ "$FLAG_UEFI" = true ] && echo --uefi) \
+        $([ "$FLAG_SHARED" = true ] && echo --shared) \
         $([ "$FLAG_JSON" = true ] && echo --json) \
         $([ "$FLAG_WAIT" = true ] && echo --wait) \
         "${force_flag[@]}"
@@ -1511,6 +1518,10 @@ install_vm() {
   VM_GRAPHICS_USED=$GRAPHICS
   # Undo removes this UUID, never whichever domain holds the name by then.
   VM_UUID=$(cat /proc/sys/kernel/random/uuid) || exit 1
+  if ! define_vm_filters; then
+    print_error "Could not define dcvm's network filters: is libvirt's nwfilter driver installed? (dcvm doctor)"
+    exit 1
+  fi
   local vi=(virt-install
     --name "$VM_NAME"
     --metadata "uuid=$VM_UUID"
@@ -1522,7 +1533,7 @@ install_vm() {
     --disk "path=$DATACENTER_BASE/vms/$VM_NAME/cloud-init.iso,device=cdrom,format=raw"
     --graphics "$GRAPHICS"
     --os-variant "$OS_VARIANT"
-    --network "network=$NETWORK_NAME${VM_MAC:+,mac=$VM_MAC}"
+    --network "network=$NETWORK_NAME${VM_MAC:+,mac=$VM_MAC},filterref=dcvm-new"
     --console pty,target_type=serial
     --import
     --noautoconsole)
@@ -1810,7 +1821,9 @@ main() {
     [ -n "$FLAG_STATIC_IP" ] && save_static_ip "$VM_NAME" "$FLAG_STATIC_IP"
     [ -n "${VNC_PW:-}" ] && ui_step ok "Display" "password $VNC_PW (dcvm network vnc status $VM_NAME shows it again)"
     register_vm "$VM_NAME" "user=$VM_USERNAME" "cpus=$VM_CPUS" "memory_mb=${VM_MEMORY%MB}" \
-      "disk_gb=$(size_gb "$VM_DISK_SIZE")" "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}"
+      "disk_gb=$(size_gb "$VM_DISK_SIZE")" "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" \
+      "shared=$([ "$FLAG_SHARED" = true ] && echo 1 || echo 0)"
+    refresh_vm_filters || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
     CREATING=false
     if [ "${VM_AUTOSTART_OK:-true}" = true ]; then
       ui_step ok "VM" "defined and started, starts with the host"

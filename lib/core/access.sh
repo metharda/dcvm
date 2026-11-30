@@ -16,7 +16,7 @@ show_whoami() {
 }
 
 show_info() {
-  local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created
+  local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created shared
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
     print_error "No VM named $vm"
     return 1
@@ -31,17 +31,19 @@ show_info() {
   expires=$(registry_get "$vm" expires)
   protected=$(registry_get "$vm" protected)
   created=$(registry_get "$vm" created)
+  shared=$(registry_get "$vm" shared)
   if [ "$json" = --json ]; then
-    printf '{"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s}\n' \
+    printf '{"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s,"shared":%s}\n' \
       "$(json_str "$vm")" "$(json_str "$state")" "$([ -n "$ip" ] && json_str "$ip" || echo null)" \
       "$(login=$(vm_login "$vm") && [ -n "$login" ] && json_str "$login" || echo null)" "$(json_str "${owner:-root}")" "${cpus:-null}" "${mem:-null}" \
-      "$([ "$protected" = 1 ] && echo true || echo false)" "${expires:-null}" "${created:-null}"
+      "$([ "$protected" = 1 ] && echo true || echo false)" "${expires:-null}" "${created:-null}" "$([ "$shared" = 1 ] && echo true || echo false)"
     return 0
   fi
   echo ""
   ui_kv "VM" "$vm" "State" "$state" "IP" "${ip:-none yet}" "Login" "$(vm_login "$vm" | grep . || echo "not known to dcvm (an ISO install, or a VM without its cloud-init files)")" \
     "Owner" "${owner:-root}" "Resources" "${cpus:-?} vCPU, ${mem:-?} MB" \
     "Protected" "$([ "$protected" = 1 ] && echo yes || echo no)" \
+    "Shared" "$([ "$shared" = 1 ] && echo "yes, every user's VMs may connect to it" || echo "no, only its owner's VMs reach it")" \
     "Expires" "$([ -n "$expires" ] && date -d "@$expires" '+%Y-%m-%d %H:%M' || echo never)"
   echo ""
 }
@@ -58,6 +60,26 @@ set_protected() {
     ui_done ok "$vm is protected" "delete and restore refuse it until: dcvm unprotect $vm"
   else
     ui_done ok "$vm is no longer protected"
+  fi
+}
+
+set_shared() {
+  local vm="$1" value="$2"
+  if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
+    print_error "No VM named $vm"
+    return 1
+  fi
+  lock_vm_name "$vm" || return 1
+  [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
+  registry_set "$vm" "shared=$value" || return 1
+  if ! refresh_vm_filters; then
+    print_error "Could not update the VMs' network filters; an admin can run: dcvm doctor --fix"
+    return 1
+  fi
+  if [ "$value" = 1 ]; then
+    ui_done ok "$vm is shared" "every user's VMs may connect to it; it still can't open connections to theirs (dcvm unshare $vm)"
+  else
+    ui_done ok "$vm is no longer shared" "only VMs of its owner can reach it"
   fi
 }
 
@@ -158,7 +180,10 @@ manage_users() {
     usermod -aG "$DCVM_USER_GROUP" "$name" || return 1
     n=0
     [ "$uid" != 0 ] && n=$(hand_vms_to_root "$uid" "$name")
-    [ "$n" -gt 0 ] && print_warning "$(plural "$n" VM) of an earlier account with UID $uid moved to root"
+    if [ "$n" -gt 0 ]; then
+      print_warning "$(plural "$n" VM) of an earlier account with UID $uid moved to root"
+      refresh_vm_filters || print_warning "Could not update the VMs' network filters: dcvm doctor --fix"
+    fi
     if [ "${3:-}" = --admin ]; then
       usermod -aG "$DCVM_ADMIN_GROUP" "$name" || return 1
       ui_done ok "$name is a dcvm admin" "admins can do everything root can; it takes effect at their next login"
@@ -180,6 +205,7 @@ manage_users() {
     fi
     n=0
     uid=$(id -u "$name" 2>/dev/null) && [ "$uid" != 0 ] && n=$(hand_vms_to_root "$uid")
+    [ "$n" -eq 0 ] || refresh_vm_filters || print_warning "Could not update the VMs' network filters: dcvm doctor --fix"
     ui_done ok "$name can no longer use dcvm" "$(plural "$n" VM) of theirs moved to root; dcvm owner <vm> <user> hands them to someone else"
     ;;
   list)
@@ -217,6 +243,7 @@ set_owner() {
     return 1
   fi
   registry_set "$vm" "owner_uid=$uid" "owner=$name"
+  refresh_vm_filters || print_warning "Could not update the VMs' network filters: dcvm doctor --fix"
   ui_done ok "$vm now belongs to $name" "its existing backups stay with their owner"
   echo -e "      ${DIM}The VM still holds only the previous owner's SSH key: $name logs in with the VM's password (dcvm console $vm) and adds their key to ~/.ssh/authorized_keys.${NC}"
 }
@@ -226,6 +253,7 @@ usage() {
   info) echo "Usage: dcvm info <vm> [--json]     State, IP, login user, owner, resources, expiry" ;;
   whoami) echo "Usage: dcvm whoami [--json]        Your dcvm user and role (root, admin or user)" ;;
   protect | unprotect) echo "Usage: dcvm protect <vm> | dcvm unprotect <vm>    A protected VM refuses delete and restore" ;;
+  share | unshare) echo "Usage: dcvm share <vm> | dcvm unshare <vm>    Let every user's VMs connect to it, or only its owner's (the default)" ;;
   ttl) echo "Usage: dcvm ttl <vm> [<90m|2h|3d>|off] [--json]    Show the VM's expiry, renew it from now, or remove it; the reaper deletes the VM then, even if protected" ;;
   reap) echo "Usage: dcvm reap                  Delete VMs whose TTL has passed, protected or not (admins; the timer runs it every 5 minutes)" ;;
   user) echo "Usage: dcvm user add <user> [--admin] | remove <user> | list    Who may use dcvm without root (admins)" ;;
@@ -252,6 +280,8 @@ main() {
     ;;
   protect) set_protected "${1:?Usage: dcvm protect <vm>}" 1 ;;
   unprotect) set_protected "${1:?Usage: dcvm unprotect <vm>}" 0 ;;
+  share) set_shared "${1:?Usage: dcvm share <vm>}" 1 ;;
+  unshare) set_shared "${1:?Usage: dcvm unshare <vm>}" 0 ;;
   ttl)
     local a args=() json=""
     for a in "$@"; do

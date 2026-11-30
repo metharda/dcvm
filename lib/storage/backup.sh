@@ -1482,6 +1482,7 @@ restore_vm() {
     customize_restored_guest "$vm_disk_path" "$vm_name" "$backup_vm_name" || true
   fi
 
+  define_vm_filters || print_warning "Could not define dcvm's network filters: $vm_name will not start until they exist (dcvm doctor)"
   local define_output attempt=1 max_attempts=3 defined=false
   while [ $attempt -le $max_attempts ]; do
     define_output=$(virsh define "$temp_config" 2>&1)
@@ -1555,6 +1556,7 @@ restore_vm() {
   trap - INT TERM HUP
 
   rm -f "$temp_config"
+  refresh_vm_filters || print_warning "Could not give $vm_name its network filter: it has no network until an admin runs dcvm doctor --fix"
 
   if [ -n "$static_ip_copy" ]; then
     print_warning "Autostart not enabled: '$vm_name' keeps static IP $static_ip_copy from '$backup_vm_name'"
