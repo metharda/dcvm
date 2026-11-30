@@ -110,7 +110,8 @@ backups take on disk (compressed, rounded up to whole GB). `dcvm backup create`
 needs room for the VM disk's allocated size until the backup is written (the
 finished backup is usually much smaller), and is checked before the oldest
 backup is rotated away. When it doesn't fit, free space with
-`dcvm backup delete <vm>`.
+`dcvm backup delete <vm>`. The installer ISO of a `create-iso` VM stays in the
+VM's folder and counts as well, also after the VM is restored.
 
 ## Agents
 
@@ -161,7 +162,8 @@ and progress look the same as for root; Ctrl-C asks the server to stop, and
 a command that changes a VM finishes safely first.
 
 Root doesn't use the socket: `sudo -i` then `dcvm …` runs the scripts
-directly, as before.
+directly, as before. They take the same per-VM locks, so root's create,
+restore or import waits for a user's command on that VM.
 
 ## Audit log
 
