@@ -29,7 +29,62 @@ ui_quiet() { [ "${DCVM_VERBOSE:-0}" = 1 ] || UI_QUIET=true; }
 print_info() { [ "$UI_QUIET" = true ] || echo -e "${BLUE}${SYM_INFO}${NC} $1"; }
 print_success() { [ "$UI_QUIET" = true ] || echo -e "${GREEN}${SYM_OK}${NC} $1"; }
 print_warning() { echo -e "${YELLOW}${SYM_WARN}${NC} $1" >&2; }
-print_error() { echo -e "${RED}${SYM_FAIL} error:${NC} $1" >&2; }
+print_error() {
+  echo -e "${RED}${SYM_FAIL} error:${NC} $1" >&2
+  # json_run reports the last error (and the code die gave it) in the --json envelope.
+  [ -z "${DCVM_ERROR_FILE:-}" ] || { printf '%s\n%s\n' "${2:-}" "$1" >"$DCVM_ERROR_FILE"; } 2>/dev/null || :
+}
+
+DCVM_API=1
+
+# The exit status of each error code; both are stable in 1.x (docs/compatibility.md).
+error_status() {
+  case "$1" in
+  invalid-argument) echo 2 ;;
+  libvirt-unavailable) echo 69 ;;
+  internal | service-unavailable | version-mismatch) echo 70 ;;
+  busy) echo 75 ;;
+  denied | quota-exceeded) echo 77 ;;
+  interrupted) echo 130 ;;
+  *) echo 1 ;;
+  esac
+}
+
+error_code() {
+  case "$1" in
+  2) echo invalid-argument ;;
+  69) echo libvirt-unavailable ;;
+  70) echo internal ;;
+  75) echo busy ;;
+  77) echo denied ;;
+  129 | 130 | 143) echo interrupted ;;
+  *) echo failed ;;
+  esac
+}
+
+die() {
+  print_error "$2" "$1"
+  exit "$(error_status "$1")"
+}
+
+json_str() { printf '"%s"' "$(sed 's/\x1b\[[0-9;]*m//g; s/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g' <<<"$1" | paste -sd ' ' - | tr -d '\000-\037')"; }
+
+# A --json caller reads only stdout, so a failure must still print one JSON document there.
+json_run() {
+  local out rc=0 code="" message=""
+  DCVM_ERROR_FILE=$(mktemp) || return 70
+  export DCVM_ERROR_FILE
+  out=$("$@") || rc=$?
+  if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+    { read -r code && read -r message; } <"$DCVM_ERROR_FILE" || :
+    printf '{"api":%s,"error":{"code":"%s","message":%s}}\n' "$DCVM_API" "${code:-$(error_code "$rc")}" \
+      "$(json_str "${message:-the command failed with exit status $rc; its error output says why}")"
+  elif [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  fi
+  rm -f "$DCVM_ERROR_FILE"
+  return "$rc"
+}
 
 ui_title() {
   echo ""
@@ -1541,8 +1596,8 @@ lock_vm_name() {
   if mkdir -p -m 700 "$locks" && exec {VM_LOCK_FD}>>"$locks/vm-$1" && flock -w 30 "$VM_LOCK_FD"; then
     return 0
   fi
-  print_error "Another operation on $1 is still running; try again in a moment"
-  return 1
+  print_error "Another operation on $1 is still running; try again in a moment" busy
+  return "$(error_status busy)"
 }
 
 # A failed in-place restore keeps the VM it had, so its old charge comes back.

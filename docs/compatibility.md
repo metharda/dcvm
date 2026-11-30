@@ -1,0 +1,287 @@
+# Compatibility
+
+dcvm 1.0 is a promise: scripts and agents written against dcvm 1.0 keep
+working on every 1.x release. This page lists exactly what that covers, with
+the current values. In 1.x these surfaces only grow (a new command, flag,
+JSON field, error code or config key); nothing listed here is renamed,
+removed or given a new meaning before 2.0.
+
+- [What is stable](#what-is-stable)
+- [Deprecation](#deprecation)
+- [Commands and flags](#commands-and-flags)
+- [JSON output](#json-output)
+- [Errors](#errors): exit statuses and error codes
+- [Configuration](#configuration)
+- [Files on disk](#files-on-disk)
+- [Socket protocol](#socket-protocol)
+
+See also: [Usage](usage.md) · [Users and agents](users.md) ·
+[What dcvm will not become](non-goals.md)
+
+## What is stable
+
+| Stable in 1.x | Not stable |
+| :------------ | :--------- |
+| Command and subcommand names, flags and what they do | Human-readable output: wording, colours, symbols, tables, the order of lines |
+| `--json` output: field names, types and meaning | Log files and their format (`/var/log/dcvm*`, the audit log's fields) |
+| Exit statuses and JSON error codes | Internal Bash function names, module paths under `/usr/local/lib/dcvm` |
+| Config keys in `/etc/dcvm-install.conf` and `/etc/dcvm/limits.conf` | Error messages (the `message` text; the `code` is stable) |
+| The layout under `DATACENTER_BASE` and `/var/lib/dcvm` | Files under `/run/dcvm` other than the socket |
+| The socket protocol between `dcvm-client.py` and `dcvm-server.py` | Defaults that depend on the host (mirrors, image builds, OS variants) |
+
+A 1.x release may add JSON fields, so read JSON by field name and ignore
+fields you don't know. A layout change under `DATACENTER_BASE` or
+`/var/lib/dcvm` comes only with a migration that `dcvm self-update` runs.
+Security fixes may refuse input that was accepted before; such a change is
+listed under `### Security` in the [changelog](../CHANGELOG.md).
+
+## Deprecation
+
+Something stable is removed only in a major release:
+
+1. It is marked deprecated in a 1.x release: the changelog says so under
+   `### Deprecated`, this page marks it, and using it prints a warning on
+   stderr (`dcvm: <thing> is deprecated and will be removed in 2.0; use
+   <replacement>`). It keeps working as before, with the same exit status and
+   JSON. The warning never goes to stdout, so `--json` output stays valid.
+2. It is removed no earlier than 2.0.
+
+Nothing is deprecated in 1.0.
+
+## Commands and flags
+
+Every command takes `-h`/`--help`, which shows its help and runs nothing.
+Users in the `dcvm` group may run the commands marked *user* on their own VMs
+([Users and agents](users.md#what-a-user-can-do)); everything else needs root
+or a dcvm admin.
+
+### VMs
+
+| Command | Flags | Who |
+| :------ | :---- | :-- |
+| `create <name>[,<name>...]` | `-f`/`--force`, `-p`/`--password <pw>`, `-u`/`--username <name>`, `-o`/`--os <1-9\|file.iso>`, `-m`/`--memory <MB>`, `-c`/`--cpus <N>`, `-d`/`--disk <size>`, `-k`/`--packages <list>`, `--ip <address>`, `--enable-root`, `-r`/`--root-password <pw>`, `--disable-root`, `--with-ssh-key`, `--without-ssh-key`, `--tailscale-authkey <key>`, `--graphics <none\|vnc\|spice>`, `--uefi`, `--ttl <90m\|2h\|3d>`, `--wait`, `--json` | user (one name) |
+| `create-iso <name>` | `--iso <file>` (or `-o`), `-m`/`--memory`, `-c`/`--cpus`, `-d`/`--disk`, `--os-variant <name>`, `--graphics <vnc\|spice\|none>`, `--boot <hd,cdrom\|cdrom,hd\|cdrom\|hd>`, `--uefi`, `--ip`, `-u`/`--username`, `--copy-iso`, `--ttl`, `--wait`, `--json`, `-f`/`--force` | user (no `--copy-iso`) |
+| `list` | `--json` | user |
+| `status` | | user |
+| `info <vm>` | `--json` | user |
+| `start <vm>`, `restart <vm>` | `--all` instead of a name | user |
+| `stop <vm>` | `--all` instead of a name; `--force` (one VM) | user |
+| `console [vm]` | | user |
+| `delete <vm>` | `-y`/`--yes`; `--all` instead of a name (admins) | user (one VM) |
+| `ttl <vm> [<90m\|2h\|3d>\|off]` | `--json` | user |
+| `protect <vm>`, `unprotect <vm>` | | user |
+| `ssh <vm> [-- <command>]`, `exec <vm> -- <command>`, `cp <src> <dst>` | `<vm>:<path>` names the VM side of `cp` | user |
+| `fix-lock <vm>` | `--verbose`; `--all [--yes]` instead of a name (admins) | user (one VM) |
+
+Environment variables read by `create`: `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD`,
+`DCVM_TAILSCALE_AUTHKEY` (cloud images only), `DCVM_ORIGIN`
+(`terminal`/`agent`). `create -o` names the OS by number: 1 Debian 13,
+2 Debian 12, 3 Debian 11, 4 Ubuntu 24.04 (default), 5 Ubuntu 22.04,
+6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44. A number keeps its OS
+in 1.x; new OSes get new numbers.
+
+### Network
+
+| Command | Flags | Who |
+| :------ | :---- | :-- |
+| `network [show\|status\|start\|stop\|restart\|leases\|bridge\|ip-forwarding [on\|off]\|config]` | `-n`/`--dry-run` with `start`, `stop`, `restart`, `ip-forwarding` | admin |
+| `network ports setup\|show\|rules\|test\|apply\|clear` | `-n`/`--dry-run` with `setup`, `apply`, `clear` | admin (`show`: user) |
+| `network ports add <vm>`, `network ports remove <vm>` | `-n`/`--dry-run` | user |
+| `network dhcp show\|clear <vm\|mac>\|clear --stale\|-s\|clear --all\|-a\|cleanup\|renew\|files` | `-n`/`--dry-run` with `clear`, `cleanup`, `renew` | admin |
+| `network vnc enable\|disable\|status <vm>` | | user |
+
+### Backups, images, storage
+
+| Command | Flags | Who |
+| :------ | :---- | :-- |
+| `backup create <vm>` | | user |
+| `backup list [vm]` | | user |
+| `backup restore <vm> [id] [new-name]` (also `restore`) | `-y`/`--yes`; `--base <file>` (admins) | user |
+| `backup delete <vm> [id]`, `backup delete <vm>-<id>` | `-y`/`--yes`; `--all` instead of a name (admins) | user |
+| `backup export <vm> [id\|latest] [folder]` | `--full` | user |
+| `backup import <file\|dir> [new-name]`, `backup ssh-setup <vm>`, `backup troubleshoot <vm>` | | admin |
+| `template status\|list [image]\|download <image\|-a> [-f]\|verify [image\|-a]\|check <image\|-a>\|best <image\|-a>` (also `mirror`) | | admin (`list`, `status`: user) |
+| `storage` | | admin |
+
+Backup IDs are `dd.mm.yyyy[-N]`, `<vm>-dd.mm.yyyy-N`, `YYYYMMDD_HHMMSS` or
+`latest`; `backup delete` also takes `dd.mm.yyyy-HH:MM:SS`.
+
+### System
+
+| Command | Flags | Who |
+| :------ | :---- | :-- |
+| `version` (also `-v`, `--version`) | `--json` | everyone |
+| `help [agents]` (also `-h`, `--help`) | | everyone |
+| `whoami` | `--json` | user |
+| `doctor` | `--fix`, `-q`/`--quiet`, `--only <areas>`, `--vm <name>`, `--fast`, `--summary` | admin |
+| `self-update` (also `update`) | `--check`, `--force`, `--revert` | admin |
+| `user add <user> [--admin]`, `user remove <user>`, `user list` | | admin |
+| `owner <vm> <user>` | | admin |
+| `reap` | | admin |
+| `uninstall` | | root |
+
+## JSON output
+
+Every JSON object dcvm prints has `"api": 1`, the version of this contract. It
+stays 1 through 1.x (fields are only added); it changes only in a major
+release. JSON goes to stdout, one document per line; progress and messages go
+to stderr. Times are Unix seconds; a value dcvm doesn't know is `null`.
+
+| Command | Output | Fields |
+| :------ | :----- | :----- |
+| `version --json` | object | `api` (1), `version` (string, e.g. `"1.0.0"`), `extensions` (array of strings) |
+| `create --json` | one object per VM | `api`, `name`, `state`, `ip` (string or null), `user`, `expires` (int or null), `ready` (true/false after `--wait`, otherwise null), `display_password` (string or null) |
+| `create-iso --json`, `create -o file.iso --json` | object | `api`, `name`, `state`, `ip`, `user` (null without `-u`), `expires`, `ready`, `display` (e.g. `"vnc://127.0.0.1:1"`, or null), `display_password` |
+| `list --json` | array of objects | `api`, `name`, `owner`, `state`, `ip`, `vcpus` (int), `memory_mb` (int) |
+| `info <vm> --json` | object | `api`, `name`, `state`, `ip`, `user` (login user or null), `owner`, `vcpus`, `memory_mb`, `protected` (bool), `expires`, `created` (int or null) |
+| `ttl <vm> [...] --json` | object | `api`, `name`, `expires` (int, or null when the VM never expires) |
+| `whoami --json` | object | `api`, `user`, `uid` (int), `role` (`root`, `admin` or `user`) |
+| any of the above, on failure | object | `api`, `error.code` (see below), `error.message` |
+
+`state` is libvirt's domain state as `virsh domstate` prints it (`running`,
+`shut off`, `paused`, ...). `list --json` prints `[]` when there are no VMs.
+
+`extensions` names optional features, so a client can check for one instead
+of comparing versions. 1.0 has `dry-run` (`--dry-run` on network commands) and
+`ttl` (`--ttl` and `dcvm ttl`). Later 1.x releases add names; none is removed.
+
+### Failures
+
+A `--json` command that fails prints one error object on stdout instead of
+its result, and exits with the status for its code:
+
+```json
+{"api": 1, "error": {"code": "not-found", "message": "you have no VM named web"}}
+```
+
+The one exception: `create --wait --json` whose VM was made but didn't answer
+SSH prints its normal object with `"ready": false` and exits 1. The message is
+for people and may change; branch on the code.
+
+## Errors
+
+### Exit statuses
+
+| Status | Meaning |
+| :----- | :------ |
+| 0 | Success |
+| 1 | Failed (`not-found`, `exists`, `exists-different`, `unsupported`, `failed`), and `--wait` timing out; `doctor --quiet` with problems left |
+| 2 | Invalid argument or usage (`invalid-argument`) |
+| 69 | libvirt is not answering (`libvirt-unavailable`) |
+| 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
+| 75 | Busy: another command holds the VM, or you have too many commands running; try again (`busy`) |
+| 77 | Refused: not allowed, not in the `dcvm` group, or over a quota (`denied`, `quota-exceeded`) |
+| 130 | Interrupted (Ctrl-C), or a question answered no (`interrupted`) |
+| 128+N | Killed by signal N (143 for SIGTERM, 129 for SIGHUP) |
+
+`dcvm exec` and `dcvm ssh <vm> -- <command>` exit with the remote command's
+status (so 126 and 127 mean the remote shell couldn't run or find it), or 255
+when SSH itself failed. Every other status from dcvm means one of the rows
+above.
+
+### Error codes
+
+| Code | Status | Meaning |
+| :--- | :----- | :------ |
+| `invalid-argument` | 2 | A flag, value, name or argument count is wrong; fix the command |
+| `not-found` | 1 | No such VM or backup of yours (another user's VM gets the same answer) |
+| `denied` | 77 | Your role may not do this, the VM is protected, or you are not in the `dcvm` group |
+| `quota-exceeded` | 77 | Over a limit in `/etc/dcvm/limits.conf` (VMs, vCPUs, memory, disk, `max_ttl`), or no room left for an ISO |
+| `busy` | 75 | The VM is locked by another command, or too many of your commands are running; retrying later is safe |
+| `exists` | 1 | The VM name is taken |
+| `exists-different` | 1 | Something with that name exists and differs from what was asked |
+| `libvirt-unavailable` | 69 | libvirt did not answer |
+| `unsupported` | 1 | Not supported on this host or for this kind of VM |
+| `internal` | 70 | dcvm failed unexpectedly (a bug); the message and the journal say more |
+| `failed` | 1 | The command failed for a reason not given a code yet; the message says why |
+| `interrupted` | 130 | Cancelled or killed |
+| `service-unavailable` | 70 | The dcvm socket is missing or doesn't answer |
+| `version-mismatch` | 70 | The dcvm client and service speak different protocol versions |
+
+New codes may be added in 1.x, each with one of the statuses above; treat an
+unknown code by its exit status.
+
+## Configuration
+
+`/etc/dcvm-install.conf` (written by the installer, read by every command):
+
+| Key | Default | Meaning |
+| :-- | :------ | :------ |
+| `DATACENTER_BASE` | `/srv/datacenter` | Where VMs, images and backups live |
+| `NETWORK_NAME` | `datacenter-net` | libvirt network of the VMs |
+| `BRIDGE_NAME` | `virbr-dc` | Its bridge |
+| `NETWORK_SUBNET` | `10.10.10` | First three octets of the `/24` |
+| `DCVM_LIB_DIR` | `/usr/local/lib/dcvm` | Library directory (optional) |
+
+`/etc/dcvm/limits.conf` (quotas for users; `key=value`, `#` comments):
+
+| Key | Default | Meaning |
+| :-- | :------ | :------ |
+| `vms` | 5 | VMs per user |
+| `vcpus` | 8 | vCPUs over all of a user's VMs |
+| `memory_mb` | 16384 | Memory over all of a user's VMs |
+| `disk_gb` | 200 | Disk over all of a user's VMs and backups |
+| `max_ttl` | unset | Longest TTL a user's VM may have (`90m`, `2h`, `3d`); set, every VM needs one |
+| `user.<name>.<key>` | | Any key above for one user; wins over the global line |
+
+Environment settings: `DCVM_VERBOSE=1`, `NO_COLOR`, `SSH_PORT_START` (2221) and
+`HTTP_PORT_START` (8081) for `network ports setup`, `DCVM_SOCKET` (the
+client's socket path).
+
+## Files on disk
+
+| Path | Contents |
+| :--- | :------- |
+| `$DATACENTER_BASE/vms/<vm>/` | `<vm>-disk.qcow2`, `cloud-init.iso`, `cloud-init/`, `installer.iso` (ISO VMs) |
+| `$DATACENTER_BASE/storage/templates/` | Current build of each cloud image |
+| `$DATACENTER_BASE/storage/templates/builds/` | Immutable base builds `<image>-<sha256:12>.<ext>` and their `.sums` |
+| `$DATACENTER_BASE/config/network/<vm>.conf` | Static IP record (`IP=...`) |
+| `$DATACENTER_BASE/port-mappings.txt` | `VM_NAME VM_IP SSH_PORT HTTP_PORT`, one line per VM |
+| `$DATACENTER_BASE/backups/<vm>-YYYYMMDD_HHMMSS/` | One backup: `<vm>-disk-<date>.qcow2[.gz]`, `<vm>-config-<date>.xml`, the base build's record, `owner` (UID) |
+| `$DATACENTER_BASE/backups/exports/` | `backup export` archives (`<vm>-<id>.tar.gz` with `manifest.txt`) |
+| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb` |
+| `/var/lib/dcvm/backups/` | Versions `self-update` replaced, for `--revert` |
+| `/run/dcvm/dcvm.sock` | The socket (group `dcvm`, mode 0660) |
+| `/var/log/dcvm/audit.log` | One JSON line per socket request (format not stable) |
+
+## Socket protocol
+
+`dcvm` run by a non-root user hands the command to `/run/dcvm/dcvm.sock`
+through `dcvm-client.py`; systemd starts one `dcvm-server.py` per
+connection. Version 2 is the protocol of 1.x.
+
+**Framing.** One request, then one response, each a 4-byte big-endian length
+followed by that many bytes of UTF-8 JSON. The request is at most 256 KiB and
+carries up to 8 file descriptors (`SCM_RIGHTS`) in the same message.
+
+**Request:**
+
+| Field | Type | Meaning |
+| :---- | :--- | :------ |
+| `v` | int | The client's protocol version (2): the handshake |
+| `argv` | array of strings | The command line after `dcvm` (at most 64 items, 4096 bytes each); `fd:N` stands for passed descriptor N |
+| `stdin`, `stdout`, `stderr` | int | Indexes of the caller's descriptors among those passed |
+| `term`, `cols` | string, int | Terminal type and width |
+| `origin` | string | `terminal` or `agent` (`terminal` only counts with a terminal on stdin and stdout) |
+| `secrets` | object | `password`, `root_password`, `tailscale_authkey` (never in `argv`) |
+| `pubkey` | string | The caller's SSH public key, for `create` |
+
+**Response:**
+
+| Field | Type | Meaning |
+| :---- | :--- | :------ |
+| `v` | int | The service's protocol version |
+| `exit` | int | The exit status for the client |
+| `code` | string | Error code, present when the service itself refused or failed (not when the command ran and failed) |
+| `error` | string | Message for `code` |
+| `show` | bool | The client prints `error`, because the service couldn't write it to the caller's stderr |
+
+The command's output goes straight to the passed descriptors. Closing the
+write side of the connection cancels the command (a command that changes a
+VM finishes safely first).
+
+**Versions.** A 1.x service accepts every protocol from 2 up to its own and
+refuses others with `version-mismatch` (exit 70) and its own `v`; a client
+that gets a response without `v` is talking to a service from before 1.0 and
+stops with the same code. Within 1.x the protocol changes only by adding
+optional fields; a change a service must understand gets a new version.

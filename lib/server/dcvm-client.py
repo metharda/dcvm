@@ -11,16 +11,28 @@ import subprocess
 import sys
 
 SOCKET = os.environ.get("DCVM_SOCKET", "/run/dcvm/dcvm.sock")
-PROTOCOL = 1
+PROTOCOL = 2
+API = 1
+# The same codes and statuses as error_status in common.sh and EXIT in dcvm-server.py.
+EXIT = {"invalid-argument": 2, "not-found": 1, "denied": 77, "quota-exceeded": 77, "busy": 75, "exists": 1,
+        "exists-different": 1, "libvirt-unavailable": 69, "unsupported": 1, "internal": 70, "failed": 1,
+        "interrupted": 130, "service-unavailable": 70, "version-mismatch": 70}
+JSON = False
 SECRET_OPTS = {"-p": "password", "--password": "password", "-r": "root_password",
                "--root-password": "root_password", "--tailscale-authkey": "tailscale_authkey"}
 SECRET_ENV = {"DCVM_PASSWORD": "password", "DCVM_ROOT_PASSWORD": "root_password",
               "DCVM_TAILSCALE_AUTHKEY": "tailscale_authkey"}
 
 
-def fail(msg, code=1):
+def envelope(code, msg):
+    print(json.dumps({"api": API, "error": {"code": code, "message": msg}}), flush=True)
+
+
+def fail(msg, code="invalid-argument"):
     print("error: %s" % msg, file=sys.stderr)
-    sys.exit(code)
+    if JSON:
+        envelope(code, msg)
+    sys.exit(EXIT[code])
 
 
 def pull_secrets(argv):
@@ -133,12 +145,12 @@ def attach_files(argv, files):
             fail("usage: dcvm backup export <vm> [id|latest] [folder] [--full]")
         name = os.path.join(os.path.expanduser(dest), "%s-%s.tar.gz" % (vm, label.replace(":", "")))
         if os.path.exists(name):
-            fail("%s already exists" % name)
+            fail("%s already exists" % name, "exists")
         tmp = name + ".part"
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except OSError as e:
-            fail("cannot create %s: %s" % (tmp, e.strerror))
+            fail("cannot create %s: %s" % (tmp, e.strerror), "failed")
         files.rename = (tmp, name)
         out = out[:2] + rest + [files.add(fd)] + full
     return out
@@ -190,6 +202,8 @@ def recv_exact(conn, n):
 
 
 def main(argv):
+    global JSON
+    JSON = argv[:1] in (["create"], ["create-iso"], ["info"], ["list"], ["ttl"], ["whoami"]) and "--json" in argv
     argv, secrets = pull_secrets(argv)
     files = Files()
     argv = attach_files(argv, files)
@@ -206,8 +220,8 @@ def main(argv):
             key, made = public_key()
             if key:
                 req["pubkey"] = key
-        rc = talk(json.dumps(req).encode(), files, conn)
-        if made and rc == 77:
+        rc, refused = talk(json.dumps(req).encode(), files, conn)
+        if made and refused:
             # The server refused the create, so nothing uses the key made for it.
             for path in (made, made + ".pub"):
                 try:
@@ -227,11 +241,11 @@ def connect():
     try:
         conn.connect(SOCKET)
     except FileNotFoundError:
-        fail("the dcvm service is not running (%s missing); ask an admin to run: sudo dcvm doctor --fix" % SOCKET, 70)
+        fail("the dcvm service is not running (%s missing); ask an admin to run: sudo dcvm doctor --fix" % SOCKET, "service-unavailable")
     except PermissionError:
-        fail("you are not in the dcvm group (or haven't logged in again since being added); ask an admin: sudo dcvm user add %s" % os.environ.get("USER", "<you>"), 77)
+        fail("you are not in the dcvm group (or haven't logged in again since being added); ask an admin: sudo dcvm user add %s" % os.environ.get("USER", "<you>"), "denied")
     except OSError as e:
-        fail("cannot reach the dcvm service at %s: %s; ask an admin to run: sudo dcvm doctor --fix" % (SOCKET, e.strerror), 70)
+        fail("cannot reach the dcvm service at %s: %s; ask an admin to run: sudo dcvm doctor --fix" % (SOCKET, e.strerror), "service-unavailable")
     return conn
 
 
@@ -274,17 +288,24 @@ def talk(data, files, conn):
         if not isinstance(rc, int):
             raise ValueError
     except (ValueError, TypeError, KeyError, AttributeError, OSError, struct.error):
-        fail("the dcvm service ended without an answer; ask an admin to check: journalctl -u 'dcvm@*'", 70)
+        fail("the dcvm service ended without an answer; ask an admin to check: journalctl -u 'dcvm@*'", "internal")
+    if "v" not in resp:
+        # A service from before 1.0 refuses this protocol without naming its own.
+        fail("the dcvm service is older than this dcvm client (it does not speak protocol %d); "
+             "ask an admin to update it: sudo dcvm self-update" % PROTOCOL, "version-mismatch")
     if (rc == 70 or resp.get("show")) and resp.get("error"):
         print("error: %s" % resp["error"], file=sys.stderr)
+    code = resp.get("code") if resp.get("code") in EXIT else None
+    if JSON and code:
+        envelope(code, str(resp.get("error") or code))
     if files.rename:
         tmp, name = files.rename
         if rc == 0 and os.path.getsize(tmp) > 0:
             os.replace(tmp, name)
             print("dcvm: exported to %s" % name, file=sys.stderr)
     if interrupts[0] and rc != 0:
-        return 130
-    return 128 - rc if rc < 0 else rc
+        return 130, code
+    return 128 - rc if rc < 0 else rc, code
 
 
 if __name__ == "__main__":

@@ -6,7 +6,13 @@ Complete guide for using DCVM to manage virtual machines.
 
 ```bash
 dcvm <command> [options] [arguments]
+dcvm version --json      # {"api":1,"version":"...","extensions":["dry-run","ttl"]}
 ```
+
+Commands with `--json` print JSON on stdout, every object with `"api": 1`; on
+failure they print `{"api":1,"error":{"code":"...","message":"..."}}` instead.
+Exit statuses, error codes and everything else that stays stable through 1.x
+are listed in [Compatibility](compatibility.md).
 
 ## Virtual Machine Management
 
@@ -47,8 +53,9 @@ dcvm create t1 --ttl 2h --wait --json    # deleted after 2 hours; returns once S
   checked every 5 minutes by `dcvm-reaper.timer`), even if it is protected.
   `dcvm ttl` changes it later (see [Time to live](#time-to-live)).
 - `--wait` returns only once the VM answers on SSH.
-- `--json` prints one JSON object per VM on stdout (`name`, `state`, `ip`,
-  `user`, `expires`, `ready`); progress goes to stderr.
+- `--json` prints one JSON object per VM on stdout (`api`, `name`, `state`,
+  `ip`, `user`, `expires`, `ready`, `display_password`); progress goes to
+  stderr.
 
 #### Custom Configuration
 ```bash
@@ -249,7 +256,7 @@ dcvm delete --all    # every dcvm VM; asks you to type yes and a random number
 dcvm ttl myvm            # when it expires (or never)
 dcvm ttl myvm 2h         # expires 2 hours from now, whatever it was before
 dcvm ttl myvm off        # never expires
-dcvm ttl myvm 3d --json  # {"name":"myvm","expires":1767225600}
+dcvm ttl myvm 3d --json  # {"api":1,"name":"myvm","expires":1767225600}
 ```
 
 The duration is `90m`, `2h` or `3d` (at most 3650d), counted from now, so an

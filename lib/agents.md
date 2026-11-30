@@ -6,7 +6,7 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
 
 ## Test something in a fresh VM
 
-    dcvm create t1 -o 4 --ttl 2h --wait --json     # stdout: {"name","state","ip","user","expires","ready","display_password"}
+    dcvm create t1 -o 4 --ttl 2h --wait --json     # stdout: {"api","name","state","ip","user","expires","ready","display_password"}
     dcvm cp ./project t1:/home/ubuntu/project
     dcvm exec t1 -- 'cd project && make test'      # exits with the command's status
     dcvm delete t1 --yes
@@ -49,9 +49,13 @@ to 30 minutes for SSH. The JSON adds `"display"` (e.g. `vnc://127.0.0.1:1`) and
 
 ## Read state as JSON
 
-    dcvm list --json          # [{"name","owner","state","ip","vcpus","memory_mb"}]
+    dcvm list --json          # [{"api","name","owner","state","ip","vcpus","memory_mb"}]
     dcvm info t1 --json       # adds "user", "protected", "expires", "created"
     dcvm whoami --json
+    dcvm version --json       # {"api","version","extensions"}: check "extensions" for a feature
+
+Every JSON object has `"api": 1`. A `--json` command that fails prints
+`{"api":1,"error":{"code":"not-found","message":"..."}}` on stdout instead.
 
 ## Other commands you may use on your own VMs
 
@@ -63,15 +67,25 @@ password), fix-lock.
 
 ## Exit codes
 
-0 success; 77 not allowed (the message says why: no such VM of yours, quota,
-an option users may not pass, --yes missing); 70 the dcvm service failed or
-isn't running; 130 interrupted. Anything else is the command's own failure
-(usually 1): a bad value, a VM that isn't running, `--wait` timing out.
+These stay the same through 1.x (error codes in brackets, as `--json` prints
+them):
+
+    0    success
+    1    failed: no such VM of yours [not-found], name taken [exists], a VM
+         that isn't running, `--wait` timing out [failed]
+    2    bad argument or usage [invalid-argument]: fix the command
+    69   libvirt is not answering [libvirt-unavailable]
+    70   the dcvm service isn't running or failed [service-unavailable,
+         internal], or is another version [version-mismatch]
+    75   busy: another command holds the VM [busy]; retry later
+    77   not allowed, or over a quota [denied, quota-exceeded]
+    130  interrupted [interrupted]
+
 `dcvm exec` exits with the remote command's status, or 255 if SSH failed.
 
-Retrying is safe: deleting a VM that is already gone exits 77 ("you have no VM
-named ..."), and a create whose name is taken exits 77 too; check with
-`dcvm info <vm> --json` before creating again.
+Check with `dcvm info <vm> --json` before creating again: a create whose name
+is taken fails with `exists`, and deleting a VM that is already gone fails with
+`not-found`.
 
 ## Limits
 

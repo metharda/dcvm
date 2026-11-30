@@ -16,10 +16,14 @@ history, so the commit or PR is listed for each release.
 
 - `dcvm ttl <vm> <90m|2h|3d>` renews a VM's expiry from now, `dcvm ttl <vm> off` removes it and `dcvm ttl <vm>` shows it (`--json` too); users can do this on their own VMs (#206)
 - `max_ttl` in `/etc/dcvm/limits.conf` (global or `user.<name>.max_ttl`, e.g. `7d`): users' VMs then need a `--ttl` of at most that, renewals are capped and `dcvm ttl <vm> off` is refused (#206)
+- Every `--json` output carries `"api": 1`; `dcvm version --json` prints the version, the API level and the optional features (`extensions`) (#203)
+- A `--json` command that fails prints `{"api": 1, "error": {"code": "...", "message": "..."}}` on stdout, with a fixed error code such as `not-found`, `denied` or `quota-exceeded` (#204)
 
 ### Changed
 
 - The reaper deletes an expired VM even when it is protected; `protect` only guards against a manual `delete` or `restore` (#206)
+- Exit statuses are fixed and documented in docs/compatibility.md: 2 for a bad argument or usage, 69 when libvirt doesn't answer, 70 when the dcvm service fails, 75 when a VM is busy, 77 when refused or over quota, 1 for other failures such as a missing VM (which used to exit 77 for group users) (#204)
+- The dcvm client and service check each other's protocol version and refuse a mismatched one with a message that says which side is older (#204)
 
 ### Fixed
 
