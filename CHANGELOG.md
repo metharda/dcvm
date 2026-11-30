@@ -12,6 +12,16 @@ history, so the commit or PR is listed for each release.
 
 ## [Unreleased]
 
+### Added
+
+- Every `--json` output carries `"api": 1`; `dcvm version --json` prints the version, the API level and the optional features (`extensions`) (#203)
+- A `--json` command that fails prints `{"api": 1, "error": {"code": "...", "message": "..."}}` on stdout, with a fixed error code such as `not-found`, `denied` or `quota-exceeded` (#204)
+
+### Changed
+
+- Exit statuses are fixed and documented in docs/compatibility.md: 2 for a bad argument or usage, 69 when libvirt doesn't answer, 70 when the dcvm service fails, 75 when a VM is busy, 77 when refused or over quota, 1 for other failures such as a missing VM (which used to exit 77 for group users) (#204)
+- The dcvm client and service check each other's protocol version and refuse a mismatched one with a message that says which side is older (#204)
+
 ## [0.9.13] - 2026-11-25
 
 ### Added

@@ -1830,7 +1830,7 @@ main() {
     if [ "$FLAG_JSON" = true ]; then
       [ -n "$vm_ip" ] || vm_ip=$(get_vm_ip "$VM_NAME")
       valid_vm_ip "$vm_ip" || vm_ip=""
-      printf '{"name":"%s","state":"%s","ip":%s,"user":"%s","expires":%s,"ready":%s,"display_password":%s}\n' "$VM_NAME" "$(get_vm_state "$VM_NAME")" \
+      printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":"%s","expires":%s,"ready":%s,"display_password":%s}\n' "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" \
         "$([ -n "$vm_ip" ] && echo "\"$vm_ip\"" || echo null)" "$VM_USERNAME" "$(registry_get "$VM_NAME" expires | grep . || echo null)" "$ready" \
         "$([ -n "$VNC_PW" ] && echo "\"$VNC_PW\"" || echo null)" >&3
     elif [ "${DCVM_VERBOSE:-0}" = 1 ]; then show_post_creation_info_verbose; else show_post_creation_info; fi

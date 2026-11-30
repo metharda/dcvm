@@ -3,11 +3,9 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/common.sh"
 
-json_str() { printf '"%s"' "$(sed 's/\\/\\\\/g; s/"/\\"/g' <<<"$1")"; }
-
 show_whoami() {
   if [ "${1:-}" = --json ]; then
-    printf '{"user":%s,"uid":%s,"role":%s}\n' "$(json_str "$(caller_user)")" "$(caller_uid)" "$(json_str "$(caller_role)")"
+    printf '{"api":%s,"user":%s,"uid":%s,"role":%s}\n' "$DCVM_API" "$(json_str "$(caller_user)")" "$(caller_uid)" "$(json_str "$(caller_role)")"
     return 0
   fi
   echo ""
@@ -18,8 +16,7 @@ show_whoami() {
 show_info() {
   local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    die not-found "No VM named $vm"
   fi
   state=$(get_vm_state "$vm")
   # dcvm ssh/exec/cp connect to this address; a guest agent could name another VM's.
@@ -32,8 +29,8 @@ show_info() {
   protected=$(registry_get "$vm" protected)
   created=$(registry_get "$vm" created)
   if [ "$json" = --json ]; then
-    printf '{"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s}\n' \
-      "$(json_str "$vm")" "$(json_str "$state")" "$([ -n "$ip" ] && json_str "$ip" || echo null)" \
+    printf '{"api":%s,"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s}\n' \
+      "$DCVM_API" "$(json_str "$vm")" "$(json_str "$state")" "$([ -n "$ip" ] && json_str "$ip" || echo null)" \
       "$(login=$(vm_login "$vm") && [ -n "$login" ] && json_str "$login" || echo null)" "$(json_str "${owner:-root}")" "${cpus:-null}" "${mem:-null}" \
       "$([ "$protected" = 1 ] && echo true || echo false)" "${expires:-null}" "${created:-null}"
     return 0
@@ -93,8 +90,7 @@ require_admin() {
   case "$(caller_role)" in
   root | admin) return 0 ;;
   esac
-  print_error "This needs a dcvm admin"
-  exit 1
+  die denied "This needs a dcvm admin"
 }
 
 # Ownership is a UID: VMs left to a removed account would pass to whoever gets its UID next.
@@ -209,10 +205,7 @@ main() {
   case "$cmd" in
   whoami) show_whoami "$@" ;;
   info)
-    [ -n "${1:-}" ] || {
-      print_error "Usage: dcvm info <vm> [--json]"
-      return 1
-    }
+    [ -n "${1:-}" ] || die invalid-argument "Usage: dcvm info <vm> [--json]"
     show_info "$@"
     ;;
   protect) set_protected "${1:?Usage: dcvm protect <vm>}" 1 ;;

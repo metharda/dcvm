@@ -3696,7 +3696,7 @@ test_socket_policy() {
   raw_export() {
     python3 -I -S -c 'import json, os, socket, struct, sys
 fd = os.open(sys.argv[2], getattr(os, "O_PATH", 0) if sys.argv[3] == "path" else os.O_RDONLY)
-d = json.dumps({"v": 1, "argv": ["backup", "export", "web", "20260101_120000", "fd:3"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+d = json.dumps({"v": 2, "argv": ["backup", "export", "web", "20260101_120000", "fd:3"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
 s = socket.socket(socket.AF_UNIX)
 s.connect(sys.argv[1])
 s.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("4i", 0, 1, 2, fd))])
@@ -3765,11 +3765,11 @@ def serve():
     os.kill(os.getpid(), signal.SIGINT)
     while conn.recv(64):
         pass
-    d = json.dumps({"exit": -15}).encode()
+    d = json.dumps({"v": 2, "exit": -15}).encode()
     conn.sendall(struct.pack(">I", len(d)) + d)
 threading.Thread(target=serve, daemon=True).start()
 c.SOCKET = t + "/fake.sock"
-if c.talk(b'{"v": 1}', c.Files(), c.connect()) == 130:
+if c.talk(b'{"v": 2}', c.Files(), c.connect())[0] == 130:
     print("client-int")
 real_socket = socket.socket
 class Refused(socket.socket):
@@ -3793,7 +3793,7 @@ srv2.listen(1)
 def deny():
     conn, _ = srv2.accept()
     conn.recv(65536)
-    d = json.dumps({"exit": 77, "error": "over your VM quota", "show": True}).encode()
+    d = json.dumps({"v": 2, "exit": 77, "code": "quota-exceeded", "error": "over your VM quota", "show": True}).encode()
     conn.sendall(struct.pack(">I", len(d)) + d)
 threading.Thread(target=deny, daemon=True).start()
 socket.socket = real_socket
@@ -3896,10 +3896,10 @@ a, b = frame(b"{")
 s.handle(a)
 resp = answer(b)
 r, w = os.pipe()
-a, b = frame(json.dumps({"v": 1, "argv": ["bogus"], "stdin": 0, "stdout": 1, "stderr": 3}).encode(), fds=(0, 1, 2, r))
+a, b = frame(json.dumps({"v": 2, "argv": ["bogus"], "stdin": 0, "stdout": 1, "stderr": 3}).encode(), fds=(0, 1, 2, r))
 s.handle(a)
 resp2 = answer(b)
-if resp["exit"] == 77 and resp["error"] == "malformed request" and resp2.get("show") and "unknown command: bogus" in resp2["error"]:
+if resp["exit"] == 2 and resp["error"] == "malformed request" and resp2.get("show") and "unknown command: bogus" in resp2["error"]:
     print("deny-shown")
 du = lambda *argv: denied(s.decide_user, user(), list(argv))
 if "unknown command: bogus" in du("bogus") and du("list", "extra").startswith("usage: dcvm list") and \
@@ -4127,7 +4127,7 @@ srv.bind(t + "/deny.sock")
 srv.listen(1)
 def deny():
     conn, _ = srv.accept()
-    d = json.dumps({"exit": 77, "error": "you already have 8 dcvm commands running", "show": True}).encode()
+    d = json.dumps({"v": 2, "exit": 75, "code": "busy", "error": "you already have 8 dcvm commands running", "show": True}).encode()
     conn.sendall(struct.pack(">I", len(d)) + d)
     conn.close()
 th = threading.Thread(target=deny, daemon=True)
@@ -4136,7 +4136,7 @@ c.SOCKET = t + "/deny.sock"
 conn = c.connect()
 th.join()
 try:
-    if c.talk(b'{"v": 1}', c.Files(), conn) == 77:
+    if c.talk(b'{"v": 2}', c.Files(), conn) == (75, "busy"):
         print("early-deny")
 except OSError as e:
     print("client raised %r" % e)
@@ -6071,8 +6071,8 @@ test_info_and_connect_exit() {
     eval "$(sed -n '/^show_info()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
     load_dcvm_config() { :; }
     virsh() { return 1; }
-    main info nosuch >/dev/null 2>&1 || echo missing-fails
-    main info >/dev/null 2>&1 || echo usage-fails
+    (main info nosuch >/dev/null 2>&1) || echo missing-fails
+    (main info >/dev/null 2>&1) || echo usage-fails
   ) >"$t/out"
   conn() { (eval "$(sed -n '/^resolve_vm()/,/^}/p; /^ssh_opts()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/connect.sh")" &&
     SCRIPT_DIR="$t/a/b" HOME="$t" PATH="$t/bin:$PATH" && main "$@") 2>&1 </dev/null; }
@@ -6088,6 +6088,152 @@ test_info_and_connect_exit() {
     log_test "PASS" "dcvm info fails for a missing VM; ssh/exec keep its exit code and pass nothing as an ssh option"
   else
     log_test "FAIL" "dcvm info fails for a missing VM; ssh/exec keep its exit code and pass nothing as an ssh option" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs and helpers run in subshells
+test_json_contract() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "JSON output and error contract (python3 not installed)"
+    return
+  fi
+  local t r="" out rc
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/state/vms" "$t/h"
+  jc_nf() { die not-found "No VM named x"; }
+  jc_usage() {
+    print_error $'Usage: "q"\ttab'
+    exit 2
+  }
+  jc_half() {
+    echo '{"api":1,"ready":false}'
+    exit 1
+  }
+  jc_quiet() { exit 75; }
+  out=$(json_run jc_nf 2>/dev/null)
+  rc=$?
+  [ "$rc" = 1 ] && [ "$out" = '{"api":1,"error":{"code":"not-found","message":"No VM named x"}}' ] && r+="die "
+  out=$(json_run jc_usage 2>/dev/null)
+  rc=$?
+  [ "$rc" = 2 ] && [ "$out" = '{"api":1,"error":{"code":"invalid-argument","message":"Usage: \"q\"\ttab"}}' ] && r+="status-code "
+  out=$(json_run jc_half 2>/dev/null)
+  rc=$?
+  [ "$rc" = 1 ] && [ "$out" = '{"api":1,"ready":false}' ] && r+="result-kept "
+  out=$(json_run jc_quiet 2>/dev/null)
+  rc=$?
+  [ "$rc" = 75 ] && grep -q '"code":"busy","message":"the command failed with exit status 75' <<<"$out" && r+="no-message "
+  cat >"$t/bin/virsh" <<'STUB'
+#!/bin/bash
+case "$*" in
+"list --all --name") echo web ;;
+domiflist*) printf ' Interface Type Source Model MAC\n vnet0 network datacenter-net virtio 52:54:00:00:00:01\n' ;;
+domstate*) echo "shut off" ;;
+dominfo*) printf 'CPU(s):         2\nMax memory:     2097152 KiB\n' ;;
+esac
+STUB
+  chmod +x "$t/bin/virsh"
+  {
+    (
+      eval "$(sed -n '/^show_whoami()/,/^}/p; /^show_info()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+      check_vm_exists() { :; }
+      is_vm_in_network() { :; }
+      get_vm_state() { echo running; }
+      get_vm_ip_trusted() { echo 10.10.10.40; }
+      virsh() { :; }
+      registry_get() { :; }
+      vm_login() { echo u; }
+      show_whoami --json
+      show_info web --json
+    )
+    (PATH="$t/bin:$PATH" DCVM_STATE_DIR="$t/state" NETWORK_NAME=datacenter-net && source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null && show_vm_table --json)
+    "$SCRIPT_DIR/../../dcvm" version --json
+  } >"$t/json" 2>/dev/null
+  python3 -I -S - "$t/json" "$("$SCRIPT_DIR/../../dcvm" version 2>/dev/null | sed -n 's/^Version: //p')" <<'PY' && r+="api-field "
+import json, sys
+docs = [json.loads(l) for l in open(sys.argv[1])]
+objs = [o for d in docs for o in (d if isinstance(d, list) else [d])]
+assert len(docs) == 4 and len(objs) == 4 and all(o.get("api") == 1 for o in objs), docs
+assert docs[3]["version"] == sys.argv[2] and "dry-run" in docs[3]["extensions"], docs[3]
+PY
+  grep -q "printf '{\"api\":%s,\"name\".*\"\$DCVM_API\" \"\$VM_NAME\"" "$SCRIPT_DIR/../core/create-vm.sh" &&
+    grep -A1 "printf '{\"api\":%s,\"name\"" "$SCRIPT_DIR/../core/custom-iso.sh" | grep -q '"$DCVM_API" "$VM_NAME"' && r+="create-api "
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  : >"$t/limits"
+  out=$(
+    timeout 120 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>/dev/null <<'PY'
+import contextlib, importlib.util, io, json, os, socket, struct, subprocess, sys
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(sys.argv[1], name + ".py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+s, c, t = load("dcvm-server"), load("dcvm-client"), sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.domain_known = lambda vm: False
+s.ROLE_MAP[os.getuid()] = "user"
+bash = subprocess.run(["bash", "-c", 'source "$1/../utils/common.sh"; for c in "${@:2}"; do echo "$c $(error_status "$c")"; done', "_",
+                       sys.argv[1]] + sorted(s.EXIT), stdout=subprocess.PIPE).stdout.decode()
+if s.EXIT == c.EXIT and bash == "".join("%s %d\n" % kv for kv in sorted(s.EXIT.items())):
+    print("same-statuses")
+def serve(handler):
+    path = os.path.join(t, "sock%d" % len(os.listdir(t)))
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(path)
+    srv.listen(1)
+    if os.fork() == 0:
+        handler(srv.accept()[0])
+        os._exit(0)
+    srv.close()
+    c.SOCKET = path
+def client(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    rc = None
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            c.main(list(argv))
+        except SystemExit as e:
+            rc = e.code
+    os.wait()
+    return rc, out.getvalue(), err.getvalue()
+serve(s.handle)
+rc, out, _ = client("info", "nosuch", "--json")
+if rc == 1 and json.loads(out) == {"api": 1, "error": {"code": "not-found", "message": "you have no VM named nosuch"}}:
+    print("server-code")
+serve(s.handle)
+rc, out, _ = client("list", "extra", "--json")
+if rc == 2 and json.loads(out)["error"]["code"] == "invalid-argument":
+    print("usage-code")
+serve(s.handle)
+rc, out, _ = client("list", "extra")
+if rc == 2 and out == "":
+    print("human-plain")
+a, b = socket.socketpair()
+if os.fork() == 0:
+    s.handle(b)
+    os._exit(0)
+d = json.dumps({"v": 1, "argv": ["list"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+a.sendall(struct.pack(">I", len(d)) + d)
+n = struct.unpack(">I", c.recv_exact(a, 4))[0]
+resp = json.loads(c.recv_exact(a, n))
+os.wait()
+if resp["v"] == 2 and resp["exit"] == 70 and resp["code"] == "version-mismatch" and "protocol 1" in resp["error"]:
+    print("old-client")
+def old_server(conn):
+    conn.recv(65536)
+    d = json.dumps({"exit": 77, "error": "this dcvm client and server don't match; update dcvm", "show": True}).encode()
+    conn.sendall(struct.pack(">I", len(d)) + d)
+serve(old_server)
+rc, out, err = client("whoami", "--json")
+if rc == 70 and "older than this dcvm client" in err and json.loads(out)["error"]["code"] == "version-mismatch":
+    print("old-server")
+PY
+  )
+  for w in same-statuses server-code usage-code human-plain old-client old-server; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  if [ "$r" = "die status-code result-kept no-message api-field create-api same-statuses server-code usage-code human-plain old-client old-server " ]; then
+    log_test "PASS" "every --json output carries \"api\": 1, failures print the error envelope with a stable code and exit status, client and server refuse each other's old protocol (#203 #204)"
+  else
+    log_test "FAIL" "every --json output carries \"api\": 1, failures print the error envelope with a stable code and exit status, client and server refuse each other's old protocol (#203 #204)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
   fi
   rm -rf "$t"
 }
@@ -6990,6 +7136,7 @@ test_common_functions() {
   test_doctor_fix_guards
   test_reap_needs_libvirt
   test_info_and_connect_exit
+  test_json_contract
   test_fix_lock_definition
   test_create_os_choice_and_batch
   test_storage_cleanup_reports

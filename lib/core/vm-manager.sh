@@ -223,8 +223,8 @@ show_vm_table() {
   local vm state ip vcpu mem owner total=0 running=0 others=0 json="${1:-}"
   local rows
   if ! virsh list --all --name >/dev/null 2>&1; then
-    print_error "libvirt is not answering (virsh list failed); an admin can check: dcvm doctor"
-    return 1
+    print_error "libvirt is not answering (virsh list failed); an admin can check: dcvm doctor" libvirt-unavailable
+    return "$(error_status libvirt-unavailable)"
   fi
   rows=$(
     printf 'NAME\tOWNER\tSTATE\tIP\tVCPU\tMEMORY\n'
@@ -241,7 +241,7 @@ show_vm_table() {
     done < <(virsh list --all --name 2>/dev/null)
   )
   if [ "$json" = --json ]; then
-    awk -F'\t' 'NR > 1 { sub(/ MB$/, "", $6); printf "%s{\"name\":\"%s\",\"owner\":\"%s\",\"state\":\"%s\",\"ip\":%s,\"vcpus\":%s,\"memory_mb\":%s}", (n++ ? "," : "["), $1, $2, $3, ($4 == "" ? "null" : "\"" $4 "\""), ($5 == "" ? "null" : $5), ($6 == "" ? "null" : $6) } END { print (n ? "]" : "[]") }' <<<"$rows"
+    awk -F'\t' -v api="$DCVM_API" 'NR > 1 { sub(/ MB$/, "", $6); printf "%s{\"api\":%s,\"name\":\"%s\",\"owner\":\"%s\",\"state\":\"%s\",\"ip\":%s,\"vcpus\":%s,\"memory_mb\":%s}", (n++ ? "," : "["), api, $1, $2, $3, ($4 == "" ? "null" : "\"" $4 "\""), ($5 == "" ? "null" : $5), ($6 == "" ? "null" : $6) } END { print (n ? "]" : "[]") }' <<<"$rows"
     return 0
   fi
   total=$(($(echo "$rows" | grep -c .) - 1))
@@ -330,7 +330,7 @@ main() {
     show_enhanced_status
     ;;
   list)
-    [ $# -le 2 ] && [ "${2:---json}" = --json ] || { print_error "Usage: dcvm list [--json]" && exit 1; }
+    [ $# -le 2 ] && [ "${2:---json}" = --json ] || die invalid-argument "Usage: dcvm list [--json]"
     show_vm_table "${2:-}"
     ;;
   console)

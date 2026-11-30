@@ -544,8 +544,8 @@ print_result() {
   [ -n "$ip" ] || ip=$(get_vm_ip "$VM_NAME")
   valid_vm_ip "$ip" || ip=""
   [ "$GRAPHICS" = none ] || display=$(virsh domdisplay "$VM_NAME" 2>/dev/null | head -1)
-  printf '{"name":"%s","state":"%s","ip":%s,"user":%s,"expires":%s,"ready":%s,"display":%s,"display_password":%s}\n' \
-    "$VM_NAME" "$(get_vm_state "$VM_NAME")" "$([ -n "$ip" ] && echo "\"$ip\"" || echo null)" \
+  printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":%s,"expires":%s,"ready":%s,"display":%s,"display_password":%s}\n' \
+    "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" "$([ -n "$ip" ] && echo "\"$ip\"" || echo null)" \
     "$([ -n "$LOGIN_USER" ] && echo "\"$LOGIN_USER\"" || echo null)" "$(registry_get "$VM_NAME" expires | grep . || echo null)" \
     "$ready" "$([ -n "$display" ] && echo "\"$display\"" || echo null)" "$([ -n "${VNC_PW:-}" ] && echo "\"$VNC_PW\"" || echo null)" >&3
   [ "$ready" != false ]

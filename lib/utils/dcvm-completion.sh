@@ -124,6 +124,10 @@ _dcvm_completion() {
     COMPREPLY=()
     ;;
 
+  list | whoami | version)
+    [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "--json" -- "$cur"))
+    ;;
+
   backup)
     if [[ ${COMP_CWORD} -eq 2 ]]; then
       COMPREPLY=($(compgen -W "$(_dcvm_backup_subs)" -- "$cur"))

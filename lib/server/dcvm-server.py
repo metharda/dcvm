@@ -16,7 +16,9 @@ import sys
 import termios
 import time
 
-PROTOCOL = 1
+PROTOCOL = 2
+# 1.x servers keep answering every client from 1.0 on.
+OLDEST_PROTOCOL = 2
 MAX_REQUEST = 256 * 1024
 MAX_FDS = 8
 MAX_ISO = 16 * 1024**3
@@ -54,8 +56,16 @@ OS_VARIANT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 TERM = re.compile(r"^[A-Za-z0-9._+-]{1,64}\Z")
 
 
+# The same codes and statuses as error_status in common.sh and EXIT in dcvm-client.py.
+EXIT = {"invalid-argument": 2, "not-found": 1, "denied": 77, "quota-exceeded": 77, "busy": 75, "exists": 1,
+        "exists-different": 1, "libvirt-unavailable": 69, "unsupported": 1, "internal": 70, "failed": 1,
+        "interrupted": 130, "service-unavailable": 70, "version-mismatch": 70}
+
+
 class Denied(Exception):
-    pass
+    def __init__(self, message, code="denied"):
+        super().__init__(message)
+        self.code = code
 
 
 SECRET_FLAGS = ("-p", "--password", "-r", "--root-password", "--tailscale-authkey")
@@ -201,7 +211,7 @@ def lock(name):
         except BlockingIOError:
             if time.time() > deadline:
                 os.close(fd)
-                raise Denied("another operation on %s is still running; try again in a moment" % name.split("-", 1)[-1])
+                raise Denied("another operation on %s is still running; try again in a moment" % name.split("-", 1)[-1], "busy")
             time.sleep(0.2)
 
 
@@ -289,7 +299,7 @@ def check_quota(uid, user, cpus, memory_mb, disk_gb, exclude=None, vms=1):
         if used[k] + n > limits[k]:
             of = " (%d of it backups: dcvm backup delete <vm>)" % backups if k == "disk_gb" and backups else ""
             raise Denied("over your %s quota: %d used%s + %d requested > %d (ask an admin to raise it in %s)"
-                         % (names[k], used[k], of, n, limits[k], LIMITS))
+                         % (names[k], used[k], of, n, limits[k], LIMITS), "quota-exceeded")
     # Backups hold part of the disk quota, so the module's own checks see only what is left for VMs.
     return "%d %d %d" % (limits["vcpus"], limits["memory_mb"], max(0, limits["disk_gb"] - backups))
 
@@ -299,23 +309,23 @@ def take_value(args, i, opt):
     if a.startswith(opt + "="):
         return a.split("=", 1)[1], i
     if i + 1 >= len(args):
-        raise Denied("%s needs a value" % opt)
+        raise Denied("%s needs a value" % opt, "invalid-argument")
     return args[i + 1], i + 1
 
 
 def own_vm(ctx, vm):
     if not NAME.match(vm) or vm in RESERVED:
-        raise Denied("invalid VM name: %s" % vm)
+        raise Denied("invalid VM name: %s" % vm, "invalid-argument")
     if (not vm_exists(vm) and registry_read(vm) is None) or owner_of(vm) != ctx["uid"]:
-        raise Denied("you have no VM named %s" % vm)
+        raise Denied("you have no VM named %s" % vm, "not-found")
     return vm
 
 
 def new_vm_name(vm):
     if "," in vm:
-        raise Denied("create one VM per command")
+        raise Denied("create one VM per command", "invalid-argument")
     if not NAME.match(vm) or vm in RESERVED:
-        raise Denied("invalid VM name: %s (3-64 letters, digits, - or _, not starting with -)" % vm)
+        raise Denied("invalid VM name: %s (3-64 letters, digits, - or _, not starting with -)" % vm, "invalid-argument")
     return vm
 
 
@@ -335,91 +345,91 @@ def parse_create(ctx, args, iso_mode):
         if a in CREATE_FLAGS and (not iso_mode or a in ISO_FLAGS):
             out.append(a)
         elif iso_mode and opt in CLOUD_INIT_ONLY:
-            raise Denied("%s does nothing with an ISO: the installer sets up the OS" % opt)
+            raise Denied("%s does nothing with an ISO: the installer sets up the OS" % opt, "invalid-argument")
         elif opt in ("-m", "--memory"):
             v, i = take_value(args, i, opt)
             if not v.isdigit() or not 512 <= int(v) <= 1048576:
-                raise Denied("--memory must be MB between 512 and 1048576")
+                raise Denied("--memory must be MB between 512 and 1048576", "invalid-argument")
             memory = int(v)
             out += ["-m", v]
         elif opt in ("-c", "--cpus"):
             v, i = take_value(args, i, opt)
             if not v.isdigit() or not 1 <= int(v) <= 256:
-                raise Denied("--cpus must be a number between 1 and 256")
+                raise Denied("--cpus must be a number between 1 and 256", "invalid-argument")
             cpus = int(v)
             out += ["-c", v]
         elif opt in ("-d", "--disk"):
             v, i = take_value(args, i, opt)
             if not SIZE.match(v):
-                raise Denied("--disk must look like %s" % ("20G" if iso_mode else "30G"))
+                raise Denied("--disk must look like %s" % ("20G" if iso_mode else "30G"), "invalid-argument")
             if v.upper().endswith("T") and int(v[:-1]) > 10:
-                raise Denied("--disk is at most 10T")
+                raise Denied("--disk is at most 10T", "invalid-argument")
             disk, disk_given = size_gb(v, disk), True
             out += ["-d", v.upper()]
         elif opt in ("-u", "--username"):
             v, i = take_value(args, i, opt)
             if not USERNAME.match(v):
-                raise Denied("invalid --username")
+                raise Denied("invalid --username", "invalid-argument")
             out += ["-u", v]
         elif opt in ("-k", "--packages") and not iso_mode:
             v, i = take_value(args, i, opt)
             pkgs = ",".join(p.strip() for p in v.split(",") if p.strip())
             if not PACKAGES.match(pkgs):
-                raise Denied("invalid package list: separate packages with commas, e.g. -k nginx,curl")
+                raise Denied("invalid package list: separate packages with commas, e.g. -k nginx,curl", "invalid-argument")
             out += ["-k", pkgs]
         elif opt == "--ip":
             v, i = take_value(args, i, opt)
             if not IPV4.match(v):
-                raise Denied("invalid --ip")
+                raise Denied("invalid --ip", "invalid-argument")
             out += ["--ip", v]
         elif opt == "--graphics":
             v, i = take_value(args, i, opt)
             if v not in ("none", "vnc", "spice"):
-                raise Denied("--graphics must be none, vnc or spice")
+                raise Denied("--graphics must be none, vnc or spice", "invalid-argument")
             out += ["--graphics", v]
         elif opt == "--ttl":
             v, i = take_value(args, i, opt)
             m = TTL.match(v)
             if not m:
-                raise Denied("--ttl must look like 90m, 2h or 3d")
+                raise Denied("--ttl must look like 90m, 2h or 3d", "invalid-argument")
             if int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400}[m.group(2)] > MAX_TTL_DAYS * 86400:
-                raise Denied("--ttl is at most %dd" % MAX_TTL_DAYS)
+                raise Denied("--ttl is at most %dd" % MAX_TTL_DAYS, "invalid-argument")
             out += ["--ttl", v]
         elif opt in ("-o", "--os") and not iso_mode:
             if os_given:
-                raise Denied("give -o once")
+                raise Denied("give -o once", "invalid-argument")
             os_given = True
             v, i = take_value(args, i, opt)
             if v.startswith("fd:"):
                 ctx["iso_fd"] = fd_ref(ctx, v)
             elif not re.match(r"^[1-9]\Z", v):
-                raise Denied("--os must be 1-9, or an ISO file")
+                raise Denied("--os must be 1-9, or an ISO file", "invalid-argument")
             else:
                 out += ["-o", v]
         elif opt in ("--iso", "-o") and iso_mode:
             v, i = take_value(args, i, opt)
             if not v.startswith("fd:"):
-                raise Denied("pass the ISO as a file")
+                raise Denied("pass the ISO as a file", "invalid-argument")
             ctx["iso_fd"] = fd_ref(ctx, v)
         elif opt == "--boot" and iso_mode:
             v, i = take_value(args, i, opt)
             if v not in ("cdrom,hd", "hd,cdrom", "cdrom", "hd"):
-                raise Denied("--boot must be cdrom,hd or hd,cdrom")
+                raise Denied("--boot must be cdrom,hd or hd,cdrom", "invalid-argument")
             out += ["--boot", v]
         elif opt == "--os-variant" and iso_mode:
             v, i = take_value(args, i, opt)
             if not OS_VARIANT.match(v):
-                raise Denied("invalid --os-variant")
+                raise Denied("invalid --os-variant", "invalid-argument")
             out += ["--os-variant", v]
         elif a.startswith("-"):
-            raise Denied("option not allowed: %s" % redact([opt])[0])
+            raise Denied("option not allowed: %s" % redact([opt])[0], "invalid-argument")
         elif vm is None:
             vm = new_vm_name(a)
         else:
-            raise Denied("unexpected argument: %s" % a)
+            raise Denied("unexpected argument: %s" % a, "invalid-argument")
         i += 1
     if vm is None:
-        raise Denied("VM name required")
+        raise Denied("VM name required", "invalid-argument")
     if ctx.get("iso_fd") is not None:
         out = (["--iso"] if iso_mode else ["-o"]) + ["@ISO@"] + out
         if not disk_given:
@@ -438,17 +448,17 @@ def fd_ref(ctx, value):
         n = int(value[3:])
         return ctx["files"][n]
     except (ValueError, IndexError, KeyError):
-        raise Denied("bad file reference")
+        raise Denied("bad file reference", "invalid-argument")
 
 
 def decide_user(ctx, argv):
     if not argv:
-        raise Denied("no command")
+        raise Denied("no command", "invalid-argument")
     for a in argv:
         if a == "--":
             break
         if a in ("-h", "--help"):
-            raise Denied("help is shown by your dcvm command itself: dcvm %s --help" % argv[0])
+            raise Denied("help is shown by your dcvm command itself: dcvm %s --help" % argv[0], "invalid-argument")
     cmd, args = argv[0], argv[1:]
     json_flag = [a for a in args if a == "--json"]
     plain = [a for a in args if a != "--json"]
@@ -465,9 +475,9 @@ def decide_user(ctx, argv):
         every = "--all" in plain
         plain = [a for a in plain if a not in force and a != "--all"]
         if len(plain) + every != 1:
-            raise Denied("%s takes one VM, or --all for every VM of yours" % cmd)
+            raise Denied("%s takes one VM, or --all for every VM of yours" % cmd, "invalid-argument")
         if force and every:
-            raise Denied("stop --force takes one VM")
+            raise Denied("stop --force takes one VM", "invalid-argument")
         if plain:
             own_vm(ctx, plain[0])
             ctx["vm"] = plain[0]
@@ -478,7 +488,7 @@ def decide_user(ctx, argv):
             own_vm(ctx, plain[0])
             ctx["interactive"] = True
         elif plain:
-            raise Denied("console takes one VM")
+            raise Denied("console takes one VM", "invalid-argument")
         return argv
     if cmd == "create":
         ctx["interactive"] = True
@@ -489,9 +499,9 @@ def decide_user(ctx, argv):
     if cmd == "delete":
         rest = [a for a in plain if a not in ("-y", "--yes")]
         if len(rest) != 1 or rest[0].startswith("-"):
-            raise Denied("delete takes one VM")
+            raise Denied("delete takes one VM", "invalid-argument")
         if ctx["origin"] != "terminal" and len(rest) == len(plain):
-            raise Denied("deleting without a terminal needs --yes")
+            raise Denied("deleting without a terminal needs --yes", "invalid-argument")
         own_vm(ctx, rest[0])
         protected(rest[0])
         ctx.update(vm=rest[0], mutating=True)
@@ -567,19 +577,19 @@ USAGE = {
 def refuse(argv):
     key, rest = argv[0], argv[1:]
     if key not in COMMANDS:
-        raise Denied("unknown command: %s (see dcvm help)" % key)
+        raise Denied("unknown command: %s (see dcvm help)" % key, "invalid-argument")
     while key in SUBCOMMANDS and rest and not rest[0].startswith("-"):
         if rest[0] not in SUBCOMMANDS[key]:
-            raise Denied("unknown command: dcvm %s %s (see dcvm %s --help)" % (key, rest[0], key))
+            raise Denied("unknown command: dcvm %s %s (see dcvm %s --help)" % (key, rest[0], key), "invalid-argument")
         key, rest = key + " " + rest[0], rest[1:]
     if key in USAGE:
-        raise Denied("usage: %s" % USAGE[key])
+        raise Denied("usage: %s" % USAGE[key], "invalid-argument")
     raise Denied("'%s' needs a dcvm admin" % key)
 
 
 def decide_backup(ctx, args):
     if not args:
-        raise Denied("backup needs a command")
+        raise Denied("backup needs a command", "invalid-argument")
     sub, rest = args[0], args[1:]
     yes = []
     if sub in ("delete", "restore") and {"-y", "--yes"} & set(rest):
@@ -610,7 +620,7 @@ def decide_backup(ctx, args):
                 vm, bid = rest[0], None
                 ctx["interactive"] = True
             else:
-                raise Denied("usage: %s" % USAGE["backup delete"])
+                raise Denied("usage: %s" % USAGE["backup delete"], "invalid-argument")
         else:
             vm, bid = rest[0], strip_vm(rest[0], rest[1])
         if bid is not None:
@@ -618,7 +628,7 @@ def decide_backup(ctx, args):
             if t:
                 bid = "%s.%s.%s-%s:%s:%s" % (t.group(3), t.group(2), t.group(1), t.group(4), t.group(5), t.group(6))
             if bid != "latest" and not re.match(r"^%s\Z" % day, bid):
-                raise Denied("usage: %s" % USAGE["backup delete"])
+                raise Denied("usage: %s" % USAGE["backup delete"], "invalid-argument")
         check_backup_vm(ctx, vm)
         backup_lock(ctx, vm)
         ctx["mutating"] = True
@@ -627,7 +637,7 @@ def decide_backup(ctx, args):
         check_backup_vm(ctx, rest[0])
         rest = rest[:1] + [strip_vm(rest[0], a) for a in rest[1:2]] + rest[2:]
         if len(rest) >= 2 and not BACKUP_ID.match(rest[1]):
-            raise Denied("invalid backup id")
+            raise Denied("invalid backup id", "invalid-argument")
         if len(rest) == 3:
             target = new_vm_name(rest[2])
             # Only the backup knows its size: the module checks and records it under the global lock.
@@ -646,9 +656,9 @@ def decide_backup(ctx, args):
         check_backup_vm(ctx, rest[0])
         rest = rest[:1] + [strip_vm(rest[0], a) for a in rest[1:2]] + rest[2:]
         if len(rest) >= 2 and not rest[1].startswith("fd:") and not BACKUP_ID.match(rest[1]):
-            raise Denied("invalid backup id")
+            raise Denied("invalid backup id", "invalid-argument")
         if not rest[-1].startswith("fd:") or any(a.startswith("fd:") for a in rest[:-1]):
-            raise Denied("export writes to a file you pass")
+            raise Denied("export writes to a file you pass", "invalid-argument")
         ctx["export_fd"] = export_fd(ctx, fd_ref(ctx, rest[-1]))
         # Not mutating: a client that goes away cancels the export.
         backup_lock(ctx, rest[0])
@@ -679,7 +689,7 @@ def strip_vm(vm, bid):
 
 def check_backup_vm(ctx, vm):
     if not NAME.match(vm) or vm in RESERVED:
-        raise Denied("invalid VM name: %s" % vm)
+        raise Denied("invalid VM name: %s" % vm, "invalid-argument")
     base = read_config()["DATACENTER_BASE"]
     own = re.compile(re.escape(vm) + r"-[0-9]{8}_[0-9]{6}\Z")
     folders = [f for f in os.listdir(os.path.join(base, "backups")) if own.match(f)] if os.path.isdir(os.path.join(base, "backups")) else []
@@ -693,7 +703,7 @@ def check_backup_vm(ctx, vm):
         return
     if registry_read(vm) and owner_of(vm) == ctx["uid"]:
         return
-    raise Denied("no backups of %s that are yours" % vm)
+    raise Denied("no backups of %s that are yours" % vm, "not-found")
 
 
 def protected(vm):
@@ -729,17 +739,17 @@ def stage_iso(ctx, fd, vm):
     if not stat.S_ISREG(st.st_mode):
         raise Denied("the ISO must be a regular file")
     if st.st_size > MAX_ISO:
-        raise Denied("the ISO is larger than 16 GB")
+        raise Denied("the ISO is larger than 16 GB", "invalid-argument")
     if st.st_size > ctx.get("iso_bytes", st.st_size):
-        raise Denied("the ISO changed while it was being copied")
+        raise Denied("the ISO changed while it was being copied", "busy")
     base = read_config()["DATACENTER_BASE"]
     vm_dir = os.path.join(base, "vms", vm)
     # Users' names were checked when reserved; anyone else must not stage into (or later remove) a folder in use.
     if not ctx.get("reserved") and (vm_exists(vm) or os.path.lexists(vm_dir)):
-        raise Denied("VM %s already exists (or %s is left over)" % (vm, vm_dir))
+        raise Denied("VM %s already exists (or %s is left over)" % (vm, vm_dir), "exists")
     fs = os.statvfs(base)
     if fs.f_bavail * fs.f_frsize < st.st_size + 2 * 1024 ** 3:
-        raise Denied("not enough free space in %s for the ISO (and 2 GB to spare); ask an admin" % base)
+        raise Denied("not enough free space in %s for the ISO (and 2 GB to spare); ask an admin" % base, "quota-exceeded")
     vm_dir = os.path.join(base, "vms", vm)
     os.makedirs(vm_dir, mode=0o711, exist_ok=True)
     os.chmod(vm_dir, 0o711)
@@ -755,12 +765,12 @@ def stage_iso(ctx, fd, vm):
             copied += len(chunk)
             # The caller's file may grow after the size check.
             if copied > st.st_size:
-                raise Denied("the ISO changed while it was being copied")
+                raise Denied("the ISO changed while it was being copied", "busy")
             view = memoryview(chunk)
             while view:
                 view = view[os.write(out, view):]
         if copied != st.st_size:
-            raise Denied("the ISO changed while it was being copied")
+            raise Denied("the ISO changed while it was being copied", "busy")
     except BaseException:
         os.unlink(dest + ".part")
         raise
@@ -809,7 +819,7 @@ def take_slot(uid):
             return fd
         except BlockingIOError:
             os.close(fd)
-    raise Denied("you already have %d dcvm commands running; wait for one to finish" % MAX_PER_UID)
+    raise Denied("you already have %d dcvm commands running; wait for one to finish" % MAX_PER_UID, "busy")
 
 
 def recv_request(conn):
@@ -829,22 +839,26 @@ def recv_request(conn):
             if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
                 fds += list(struct.unpack("%di" % (len(payload) // 4), payload[: len(payload) - len(payload) % 4]))
         if flags & socket.MSG_CTRUNC:
-            raise Denied("too many files passed")
+            raise Denied("too many files passed", "invalid-argument")
         if not msg:
             raise Denied("connection closed")
         data += msg
         if len(data) >= 4 and struct.unpack(">I", data[:4])[0] > MAX_REQUEST:
-            raise Denied("request too large")
+            raise Denied("request too large", "invalid-argument")
     length = struct.unpack(">I", data[:4])[0]
     if len(data) != 4 + length:
-        raise Denied("malformed request")
+        raise Denied("malformed request", "invalid-argument")
     try:
         req = json.loads(data[4:].decode())
     except (ValueError, RecursionError):
-        raise Denied("malformed request")
+        raise Denied("malformed request", "invalid-argument")
+    if not isinstance(req, dict):
+        raise Denied("malformed request", "invalid-argument")
     # True == 1 in Python, so the type is checked too.
-    if not isinstance(req, dict) or type(req.get("v")) is not int or req["v"] != PROTOCOL:
-        raise Denied("this dcvm client and server don't match; update dcvm")
+    if type(req.get("v")) is not int or not OLDEST_PROTOCOL <= req["v"] <= PROTOCOL:
+        raise Denied("this dcvm client (protocol %s) and the dcvm service (protocol %s) don't match; use the dcvm "
+                     "installed on this host, or ask an admin to reinstall it: sudo dcvm self-update --force"
+                     % (clip(repr(req.get("v")), 20), "-".join(map(str, sorted({OLDEST_PROTOCOL, PROTOCOL})))), "version-mismatch")
     return req, fds
 
 
@@ -1032,7 +1046,7 @@ def handle(conn):
             ctx["slot"] = take_slot(uid)
         req, files = recv_request(conn)
         if len(files) > MAX_FDS:
-            raise Denied("too many files passed")
+            raise Denied("too many files passed", "invalid-argument")
         fdmap = {}
         for name in ("stdin", "stdout", "stderr"):
             i = req.get(name)
@@ -1045,7 +1059,7 @@ def handle(conn):
         ctx["origin"] = "terminal" if req.get("origin") == "terminal" and ttys else "agent"
         argv = req.get("argv")
         if not isinstance(argv, list) or not all(isinstance(a, str) and len(a) <= 4096 for a in argv) or len(argv) > 64:
-            raise Denied("malformed request")
+            raise Denied("malformed request", "invalid-argument")
         if ctx["role"] == "user":
             final = decide_user(ctx, argv)
         else:
@@ -1054,16 +1068,16 @@ def handle(conn):
         audit(ctx, argv, "start")
         rc = execute(ctx, conn, final, req, fdmap)
         audit(ctx, argv, "allow", rc=rc, started=started)
-        send(conn, {"exit": rc})
+        send(conn, {"v": PROTOCOL, "exit": rc})
     except Denied as e:
         err = fdmap_get(req, files, "stderr")
         shown = say(err, redact_text(str(e), argv) if isinstance(argv, list) else str(e))
         audit(ctx, argv, "deny", reason=str(e), started=started)
         # Refused before the request was read, or its stderr can't be written: only the client can show the reason.
-        send(conn, {"exit": 77, "error": str(e), "show": not shown})
+        send(conn, {"v": PROTOCOL, "exit": EXIT[e.code], "code": e.code, "error": str(e), "show": not shown})
     except Exception as e:
         audit(ctx, argv, "error", reason=str(e), started=started)
-        send(conn, {"exit": 70, "error": "dcvm server: %s" % e})
+        send(conn, {"v": PROTOCOL, "exit": 70, "code": "internal", "error": "dcvm server: %s" % e})
 
 
 def fdmap_get(req, files, name):
@@ -1091,7 +1105,7 @@ def admin_argv(ctx, argv):
                 final[i] = "/proc/self/fd/%d" % fd
                 ctx.setdefault("keep_fds", []).append(fd)
             else:
-                raise Denied("unexpected file argument")
+                raise Denied("unexpected file argument", "invalid-argument")
     final = [a for a in final if a is not None]
     vms = admin_vms(final)
     if vms:
@@ -1125,7 +1139,7 @@ def admin_vms(argv):
 def name_taken(vm):
     vm_dir = os.path.join(read_config()["DATACENTER_BASE"], "vms", vm)
     if vm_exists(vm) or registry_read(vm) is not None or os.path.lexists(vm_dir):
-        raise Denied("the name %s is taken" % vm)
+        raise Denied("the name %s is taken" % vm, "exists")
     return vm_dir
 
 
@@ -1146,7 +1160,7 @@ def execute(ctx, conn, argv, req, fds):
             again = {k: ctx[k] for k in ("uid", "user", "role", "origin", "files")}
             decide_user(again, req["argv"])
             if again.get("lock") != ctx.get("lock"):
-                raise Denied("%s changed while this command waited; run it again" % vm)
+                raise Denied("%s changed while this command waited; run it again" % vm, "busy")
         if ctx.get("backup_need") is not None:
             # Checked and reserved under the global lock: two backups can't both fit in the same free quota.
             held.append(lock("global"))
@@ -1169,7 +1183,7 @@ def execute(ctx, conn, argv, req, fds):
         try:
             if ctx.get("iso_fd") is not None:
                 if not vm:
-                    raise Denied("VM name required")
+                    raise Denied("VM name required", "invalid-argument")
                 path = stage_iso(ctx, ctx["iso_fd"], vm)
                 argv = [path if a == "@ISO@" else a for a in argv]
             if ctx["role"] != "root" and argv[0] in ("create", "create-iso"):
@@ -1228,7 +1242,7 @@ def write_pubkey(ctx, req):
         return
     key = key.strip().splitlines()[0]
     if len(key) > 16384 or not re.match(r"^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp(256|384|521)|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\x00-\x1f]*)?\Z", key):
-        raise Denied("your SSH public key is not in a format dcvm accepts")
+        raise Denied("your SSH public key is not in a format dcvm accepts", "invalid-argument")
     os.makedirs(os.path.join(RUN, "keys"), mode=0o700, exist_ok=True)
     path = os.path.join(RUN, "keys", "%d-%d.pub" % (ctx["uid"], os.getpid()))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
