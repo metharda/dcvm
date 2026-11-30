@@ -78,6 +78,7 @@ dcvm create myvm \
 - `-d, --disk`: Disk size (default: 30G)
 - `-o, --os`: OS choice (1=Debian13, 2=Debian12, 3=Debian11, 4=Ubuntu24.04, 5=Ubuntu22.04, 6=Ubuntu20.04, 7=ArchLinux, 8=KaliLinux, 9=Fedora44)
 - `--ip`: Static IP address (e.g., 10.10.10.50) - uses DHCP if not specified
+- `--shared`: Other users' VMs may connect to this VM (see [Sharing a VM](#sharing-a-vm)); also for `create-iso`
 
 Note about multiple VMs and `--ip`:
 
@@ -273,6 +274,19 @@ Users can do this on their own VMs. When an admin sets `max_ttl` in
 `/etc/dcvm/limits.conf`, a user's renewal is capped at it and `off` is
 refused (see [users.md](users.md#quotas)).
 
+### Sharing a VM
+
+```bash
+dcvm share myvm      # every user's VMs may connect to myvm
+dcvm unshare myvm    # only VMs of its owner again (the default)
+```
+
+VMs of different owners can't reach each other on the dcvm network; a
+user's own VMs, and root's, can. A shared VM accepts connections from every
+VM, but it still can't open connections to other users' VMs. Users can
+share their own VMs; `dcvm info` shows whether a VM is shared. Details:
+[Isolation between owners](networking.md#isolation-between-owners).
+
 ## Network Management
 
 ### View Network Information
@@ -452,7 +466,7 @@ sftp ubuntu@<vm-ip>
 If you enabled the NFS share when installing (the installer asks; the default
 is no), VMs mount `$DATACENTER_BASE/nfs-share` at `/mnt/shared`. Every user
 of every VM reads and writes there as one unprivileged account (`dcvm-nfs`),
-so any VM can change or delete any file in it. On the host the folder
+so any VM can change or delete any file in it, also across users. On the host the folder
 belongs to `dcvm-nfs` with mode 700, so no other host user can read it. Read [Security](security.md#network-exposure) before
 enabling it.
 

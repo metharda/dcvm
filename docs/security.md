@@ -9,6 +9,7 @@ that is reachable from untrusted networks.
 - [Credentials](#credentials)
 - [Guest defaults](#guest-defaults)
 - [Network exposure](#network-exposure)
+- [Isolation between VMs](#isolation-between-vms)
 - [Images, installer and updates](#images-installer-and-updates)
 - [Backups and exports](#backups-and-exports)
 - [Hardening checklist](#hardening-checklist)
@@ -20,9 +21,10 @@ See also: [Architecture](architecture.md) · [Operations](operations.md)
 | In scope | Out of scope |
 | :------- | :----------- |
 | Keeping VM passwords out of plain-text files, logs and the terminal | Local root on the host: root (and `dcvm-admin`) can read every VM disk |
-| Keeping VMs off the LAN unless you forward a port | Isolating VMs from each other: all VMs share one bridge and can reach each other |
+| Keeping VMs off the LAN unless you forward a port | Isolating a user's own VMs from each other: they share a network on purpose |
 | Not leaking SSH access when a backup is exported to another host | Attacks from inside a guest against QEMU/KVM (libvirt's own sandboxing applies) |
-| Making the installer reviewable before it runs | Untrusted guests attacking other guests on the shared bridge |
+| Making the installer reviewable before it runs | Guests reaching services on the host itself or the host's LAN (only the host firewall limits that) |
+| Keeping VMs of different owners apart on the shared bridge, and every VM to its own addresses (since 1.0) | Limiting what VMs reach on the internet: outgoing traffic is open |
 | Members of the `dcvm` group: no path to root, to other users' VMs, backups or secrets, or to host files they can't read (since 0.9.10) | Denial of service by a user within their quota |
 
 Root and `dcvm-admin` members administer the host. Members of `dcvm` are
@@ -105,8 +107,8 @@ shows it.
   `HTTP_PORT_START` ranges) or in `port-mappings.txt`, and the matching
   `FORWARD` rules no other DNAT rule still leads to. Don't use those ranges
   for other NAT rules on a dcvm host.
-- **VMs are not isolated from each other.** They share one bridge and can
-  reach each other on every port.
+- **VMs of different owners can't reach each other** (since 1.0); a user's
+  own VMs, and root's, can. See [Isolation between VMs](#isolation-between-vms).
 - **NFS share (optional).** If you answer `y` to the installer's NFS
   question, `$DATACENTER_BASE/nfs-share` is exported read-write to the dcvm
   subnet only (`10.10.10.0/24` by default) with `all_squash`: every user of
@@ -244,19 +246,86 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
   (`/etc/dcvm/limits.conf`).
 - **Audit.** Every request is logged with its caller and decision
   (`/var/log/dcvm/audit.log`).
-- **What still connects users:** VMs share one bridge and can reach each
-  other, and a guest can set any address on it, including another VM's.
-  dcvm refuses a static `--ip` or a port forward to an address another VM
-  holds, but it can't stop a guest's own network settings. That refusal
-  tells a user an address is taken, which their own VM can already see by
-  scanning the bridge. For port
-  forwards, deletes, the storage check and `backup ssh-setup` dcvm takes a VM's address only
-  from host-side records (its port mapping, its DHCP lease by MAC or its
-  static IP), never from what the guest agent reports. The optional NFS
-  share is one folder for every VM. Don't enable
-  the share on a host whose users don't trust each other. `dcvm-admin` is
+- **What still connects users:** a VM its owner shares (`dcvm share`)
+  accepts connections from every user's VMs, and port forwards are open to
+  anyone who can reach the host (see
+  [Isolation between VMs](#isolation-between-vms)). dcvm refuses a static
+  `--ip` or a port forward to an address another VM holds; that refusal tells
+  a user an address is taken. For port forwards, deletes, the storage check
+  and `backup ssh-setup` dcvm takes a VM's address only from host-side
+  records (its port mapping, its DHCP lease by MAC or its static IP), never
+  from what the guest agent reports. The optional NFS share is one folder for
+  every VM, users' VMs included. Don't enable the share on a host whose users
+  don't trust each other. `dcvm-admin` is
   root-equivalent by design; so are the `libvirt`, `disk` and `docker` groups,
   which `dcvm doctor` warns about.
+
+## Isolation between VMs
+
+Since 1.0 every VM's network card has a libvirt network filter (nwfilter)
+that dcvm chooses from the VM's owner, and that keeps two promises:
+
+- **VMs of different owners can't reach each other.** A VM accepts a new
+  connection, or an ARP request, only from VMs of its own owner (and from the
+  host). Traffic for connections it opened itself comes back. A user's own
+  VMs reach each other as before; so do root's. An admin's VMs are a group of
+  their own, apart from root's.
+- **No VM can use another address than its own.** Every frame must carry the
+  VM's MAC, every packet its IP, every ARP reply its own MAC and IP; other
+  Ethernet traffic (IPv6 included) is dropped. The IP is the static one dcvm
+  recorded (`--ip`), otherwise the one the host's DHCP server leased to it:
+  libvirt watches the DHCP replies of `10.10.10.1` only, so a guest's own DHCP
+  server can't hand out addresses that count.
+
+**Shared VMs.** `dcvm share <vm>` (or `create --shared`) lets every user's VMs
+connect to that VM; `dcvm unshare <vm>` takes it back. A user can share only
+their own VMs. Sharing opens the VM, not its owner's other VMs: a shared VM
+can't open connections to other users' VMs, it only answers theirs (it can
+see them by ARP, so it can tell which addresses are in use).
+
+**What keeps working.** NAT to the internet, port forwards, DHCP and DNS
+from the host, the NFS share, `dcvm ssh`, `exec` and `cp`, backups' SSH and
+the storage check all run between the host and a VM, which the filters
+don't restrict. VMs reach the host as before (the host firewall decides).
+
+**How.** dcvm defines six filters (`virsh nwfilter-list`): `dcvm-private`
+and `dcvm-shared` on top of libvirt's `clean-traffic`, plus `dcvm-base`,
+`dcvm-private-arp`, `dcvm-hairpin` and `dcvm-new`. Each VM's NIC references
+one of them with its own parameters: the MACs of its owner's VMs and of
+shared VMs, the host's bridge MAC, the static IP or DHCP learning. Whenever
+that changes (create, restore, `owner`, `user remove`, `share`, `unshare`)
+dcvm re-derives every VM's parameters. A new or restored VM starts on
+`dcvm-new`, which drops everything, until it has its own; if that step fails
+the VM has no network, and `dcvm doctor --fix` repairs it. A restored or
+imported VM never keeps a filter from its backup.
+The rule for new connections uses iptables, which sees traffic between VMs
+only with `br_netfilter` loaded and `net.bridge.bridge-nf-call-iptables=1`;
+dcvm sets both, also at boot. A guest can't route through the host to
+another VM either: frames to the host's MAC for another address in the
+subnet are dropped.
+
+**Upgrading.** `dcvm self-update` to 1.0 (and the installer) defines the
+filters and puts every existing VM under one; running VMs get it at once,
+without a restart (a guest on DHCP has its link cut for 5 seconds, so it
+asks for its lease again and libvirt learns its address). `sudo dcvm doctor` reports a VM without one, and
+`--fix` applies it. Reverting to an older version keeps the filters on the
+VMs that have them, but VMs created after the revert get none.
+
+**Limits.**
+
+- A VM's addresses come from the host: a guest that sets an address by hand
+  (an ISO install without `--ip`) has no network. Use DHCP inside the guest,
+  or create it with `--ip`.
+- Port forwards are open to anyone who reaches the host, so a forwarded port
+  is reachable from other users' VMs too if they go out through the internet
+  and back.
+- The NFS share, when enabled, is one folder for every VM.
+- With `br_netfilter`, bridged traffic on every bridge of the host passes
+  iptables: a host bridge for other machines then needs `FORWARD` rules that
+  let its traffic through (Docker hosts already work this way).
+- Two VMs of different owners with the same MAC (possible with an imported
+  backup) reach neither owner's other VMs.
+- Within one owner nothing is filtered between VMs except spoofing.
 
 ## Hardening checklist
 

@@ -50,7 +50,7 @@ to 30 minutes for SSH. The JSON adds `"display"` (e.g. `vnc://127.0.0.1:1`) and
 ## Read state as JSON
 
     dcvm list --json          # [{"api","name","owner","state","ip","vcpus","memory_mb"}]
-    dcvm info t1 --json       # adds "user", "protected", "expires", "created"
+    dcvm info t1 --json       # adds "user", "protected", "expires", "created", "shared"
     dcvm whoami --json
     dcvm version --json       # {"api","version","extensions"}: check "extensions" for a feature
 
@@ -61,7 +61,8 @@ Every JSON object has `"api": 1`. A `--json` command that fails prints
 
 start, stop, restart (a VM name or --all; `stop <vm> --force` powers off a guest
 that ignores shutdown), console, backup create|list|restore|delete|export,
-protect / unprotect (refuses delete and restore), network ports add|remove|show
+protect / unprotect (refuses delete and restore), share / unshare (other users'
+VMs may connect to it; by default only your own VMs reach each other), network ports add|remove|show
 (forward SSH and HTTP from the host), network vnc enable|disable|status (VNC with a
 password), fix-lock.
 

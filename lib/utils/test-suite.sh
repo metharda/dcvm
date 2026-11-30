@@ -4767,7 +4767,7 @@ test_iso_create_options() {
   grep -q -- '--disk path=/i,device=cdrom,readonly=on,format=raw ' <<<"$opts" && grep -q -- '--boot hd,cdrom' <<<"$opts" && grep -q -- '--import' <<<"$opts" &&
     ! grep -q -- '--cdrom' <<<"$opts" && r+="boot "
   opts=$(iso eval 'VM_NAME=vm DISK_PATH=/d INSTALL_ISO=/i NETWORK_NAME=n MEMORY=512 CPUS=1 DISK_SIZE=2G UEFI=true OS_VARIANT=win10 build_virt_install_opts && echo "${VIRT_INSTALL_OPTS[*]}"')
-  grep -q -- '--boot uefi,hd,cdrom' <<<"$opts" && grep -q -- '--disk path=/d,format=qcow2 ' <<<"$opts" && grep -q -- '--network network=n ' <<<"$opts" && r+="uefi-win "
+  grep -q -- '--boot uefi,hd,cdrom' <<<"$opts" && grep -q -- '--disk path=/d,format=qcow2 ' <<<"$opts" && grep -q -- '--network network=n,filterref=dcvm-new ' <<<"$opts" && r+="uefi-win "
   grep -q 'needs a value' <<<"$(timeout 5 bash -c 'source "$1/../core/custom-iso.sh" >/dev/null 2>&1; parse_args web --iso' _ "$SCRIPT_DIR" 2>&1)" && r+="no-loop "
   grep -q 'Unknown option' <<<"$(iso parse_args web --bogus)" && r+="unknown "
   grep -q 'does nothing with an ISO' <<<"$(iso parse_args web -k vim)" && [ "$(iso ttl_seconds 3650d)" = 315360000 ] &&
@@ -5423,17 +5423,17 @@ XML
   }
   out=$(cat "$t/vm.xml")
   local leaked
-  leaked=$(grep -oE '/etc/[a-z.]+|/dev/sda|/tmp/[a-z]+|commandline|hostdev|filesystem|seclabel|memoryBacking|<emulator|ethernet|0\.0\.0\.0|type="ide"|<uuid|<metadata|bob\.qcow2|52:54:00:11:22:33|pc-q35|br0|tapx|filterref|virtualport|vlan|vhost|evdev|/dev/[a-z]+|accel|dev="network"|5901|knownpw|fwcfg|host-lan|source bridge' <<<"$out" | sort -u | tr '\n' ' ')
+  leaked=$(grep -oE '/etc/[a-z.]+|/dev/sda|/tmp/[a-z]+|commandline|hostdev|filesystem|seclabel|memoryBacking|<emulator|ethernet|0\.0\.0\.0|type="ide"|<uuid|<metadata|bob\.qcow2|52:54:00:11:22:33|pc-q35|br0|tapx|filter="f"|virtualport|vlan|vhost|evdev|/dev/[a-z]+|accel|dev="network"|5901|knownpw|fwcfg|host-lan|source bridge' <<<"$out" | sort -u | tr '\n' ' ')
   if [ -z "$leaked" ] && grep -q '<name>new</name>' <<<"$out" && [ "$(grep -o '<disk ' <<<"$out" | wc -l)" -eq 1 ] &&
     grep -q 'file="/srv/datacenter/vms/new/new-disk.qcow2"' <<<"$out" && grep -q 'type="pty"' <<<"$out" &&
     grep -q 'machine="q35"' <<<"$out" && grep -q 'guest_agent' <<<"$out" && grep -q 'type="usb"' <<<"$out" &&
-    [ "$(grep -o '<source network="datacenter-net" />' <<<"$out" | wc -l)" -eq 2 ] && grep -q '<boot dev="hd" />' <<<"$out" &&
+    [ "$(grep -o '<source network="datacenter-net" /><filterref filter="dcvm-new" />' <<<"$out" | wc -l)" -eq 2 ] && grep -q '<boot dev="hd" />' <<<"$out" &&
     grep -qE '<graphics type="vnc" passwd="[A-Za-z0-9]{8}" autoport="yes" listen="127.0.0.1"><listen' <<<"$out" &&
     grep -q '<input type="tablet" bus="usb" />' <<<"$out" && grep -q '<model type="virtio" heads="1" />' <<<"$out" &&
     grep -q '<backend type="emulator" version="2.0" />' <<<"$out"; then
-    log_test "PASS" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network, drops every host path, device and override"
+    log_test "PASS" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network behind dcvm's own filter, drops every host path, device and override (#208)"
   else
-    log_test "FAIL" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network, drops every host path, device and override" "leaked: $leaked"
+    log_test "FAIL" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network behind dcvm's own filter, drops every host path, device and override (#208)" "leaked: $leaked"
   fi
   rm -rf "$t"
 }
@@ -5457,7 +5457,7 @@ test_create_network_by_mac() {
   for f in "$t/static" "$nc"; do
     grep -qE '^      macaddress: "52:54:00(:[0-9a-f]{2}){3}"$' "$f" && grep -q '^    set-name: enp1s0$' "$f" && ! grep -q 'name: "e\*"' "$f" && r+="config "
   done
-  grep -q '^    dhcp4: false$' "$t/static" && grep -qxF -- "network=datacenter-net,mac=$mac" "$t/args" 2>/dev/null && r+="nic"
+  grep -q '^    dhcp4: false$' "$t/static" && grep -qxF -- "network=datacenter-net,mac=$mac,filterref=dcvm-new" "$t/args" 2>/dev/null && r+="nic"
   if [ "$r" = "config config nic" ]; then
     log_test "PASS" "create: network-config matches the NIC by the MAC virt-install is given (cloud-init without netplan)"
   else
@@ -5932,6 +5932,221 @@ test_owner_records_follow_accounts() {
     log_test "PASS" "owner needs a dcvm user; user remove, or a reused UID at user add, hands the old VMs to root (#146 #147)"
   else
     log_test "FAIL" "owner needs a dcvm user; user remove, or a reused UID at user add, hands the old VMs to root (#146 #147)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_vm_filter_definitions() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "dcvm's nwfilters (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    # define_vm_filters has a local t of its own.
+    defs="$t"
+    # shellcheck disable=SC2317 # called by define_vm_filters
+    virsh() { [ "$1" = nwfilter-define ] && cp "$2" "$defs/$(sed -n "s/^<filter name='\([^']*\)'.*/\1/p" "$2").xml"; }
+    define_vm_filters && echo defined
+    python3 -I -S - "$t" <<'PY'
+import os, sys, xml.etree.ElementTree as ET
+d = sys.argv[1]
+f = {n[:-4]: ET.parse(os.path.join(d, n)).getroot() for n in os.listdir(d)}
+refs = lambda n: [r.get("filter") for r in f[n].findall("filterref")]
+rules = lambda n: [(r.get("action"), r.get("direction"), r.get("statematch"), ET.tostring(r[0]).decode().strip() if len(r) else "") for r in f[n].findall("rule")]
+ok = []
+if sorted(f) == ["dcvm-base", "dcvm-hairpin", "dcvm-new", "dcvm-private", "dcvm-private-arp", "dcvm-shared"] and \
+        len({e.findtext("uuid") for e in f.values()}) == 6:
+    ok.append("six")
+if refs("dcvm-base") == ["clean-traffic", "dcvm-hairpin"] and refs("dcvm-shared") == ["dcvm-base"] and \
+        refs("dcvm-private") == ["dcvm-base", "dcvm-private-arp"] and not f["dcvm-shared"].findall("rule"):
+    ok.append("tree")
+p = rules("dcvm-private")
+if ("accept", "in", None, '<all srcmacaddr="$DCVM_PEERS" />') in p and p[-1][:3] == ("drop", "in", "false") and \
+        ("accept", "out", None, "<all />") in p and not [x for x in p if x[0] == "accept" and x[1] in ("in", "inout") and "srcmacaddr" not in x[3] and "state=" not in x[3]]:
+    ok.append("private")
+a = rules("dcvm-private-arp")
+if f["dcvm-private-arp"].get("chain").startswith("arp-") and a[-1][:2] == ("drop", "in") and \
+        '<arp srcmacaddr="$DCVM_ARP" />' in [x[3] for x in a] and '<arp srcmacaddr="$DCVM_GW_MAC" />' in [x[3] for x in a]:
+    ok.append("arp")
+h = rules("dcvm-hairpin")
+if h[0][0] == "return" and "dstipaddr=\"$DHCPSERVER\"" in h[0][3] and h[1][0] == "drop" and "dstmacaddr=\"$DCVM_GW_MAC\"" in h[1][3] and \
+        int(f["dcvm-hairpin"].get("priority")) < -650 and rules("dcvm-new") == [("drop", "inout", None, "")]:
+    ok.append("hairpin")
+print(" ".join(ok))
+PY
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "defined six tree private arp hairpin " ]; then
+    log_test "PASS" "dcvm's nwfilters: clean-traffic for all, private VMs accept new traffic only from their owner's MACs, ARP likewise, no hairpin through the host, quarantine drops all (#208)"
+  else
+    log_test "FAIL" "dcvm's nwfilters: clean-traffic for all, private VMs accept new traffic only from their owner's MACs, ARP likewise, no hairpin through the host, quarantine drops all (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_nic_filter_updates() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "NIC filter parameters (python3 not installed)"
+    return
+  fi
+  local table xml out r=""
+  table=$'a1 1001 0 52:54:00:00:00:a1\na2 1001 0 52:54:00:00:00:a2\nb1 1002 0 52:54:00:00:00:b1\ns1 1002 1 52:54:00:00:00:51\nr1 0 0 52:54:00:00:00:d0\nr2 0 0 52:54:00:00:00:a2\n'
+  xml="<domain><devices><interface type='network'><mac address='52:54:00:00:00:A1'/><source network='datacenter-net'/><filterref filter='dcvm-new'/></interface><interface type='network'><mac address='52:54:00:00:00:a9'/><source network='other-net'/></interface></devices></domain>"
+  out=$(nic_filter_updates a1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" <<<"$xml")
+  [ "$(grep -c . <<<"$out")" = 1 ] && grep -q 'filter="dcvm-private"' <<<"$out" && ! grep -q dcvm-new <<<"$out" &&
+    ! grep -q other-net <<<"$out" && r+="one-nic "
+  grep -q 'name="DCVM_PEERS" value="52:54:00:00:00:a1"' <<<"$out" && ! grep -qE '"DCVM_PEERS" value="52:54:00:00:00:(b1|51|d0)"' <<<"$out" && r+="own-only "
+  # a2's MAC is also on root's r2: it reaches neither owner's VMs.
+  ! grep -q '00:a2' <<<"$out" && r+="dup-dropped "
+  grep -q '"DCVM_ARP" value="52:54:00:00:00:51"' <<<"$out" && ! grep -q '"DCVM_ARP" value="52:54:00:00:00:b1"' <<<"$out" && r+="arp-shared "
+  grep -q '"CTRL_IP_LEARNING" value="dhcp"' <<<"$out" && grep -q '"DHCPSERVER" value="10.10.10.1"' <<<"$out" &&
+    grep -q '"DCVM_GW_MAC" value="52:54:00:aa:bb:cc"' <<<"$out" && grep -q '"DCVM_SUBNET" value="10.10.10.0"' <<<"$out" && r+="learning "
+  out=$(nic_filter_updates a1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 10.10.10.50 "$table" <<<"$xml")
+  grep -q '"IP" value="10.10.10.50"' <<<"$out" && ! grep -q CTRL_IP_LEARNING <<<"$out" && [[ "$out" == "0 52:54:00:00:00:a1 <interface"* ]] && r+="static "
+  xml="<domain><devices>${out#* * }</devices></domain>"
+  [ -z "$(nic_filter_updates a1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 10.10.10.50 "$table" <<<"$xml")" ] && r+="unchanged "
+  out=$(nic_filter_updates s1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" <<<"<domain><devices><interface type='network'><mac address='52:54:00:00:00:51'/><source network='datacenter-net'/></interface></devices></domain>")
+  # A NIC from before the filters, on DHCP: the guest must ask again for libvirt to learn its address.
+  grep -q 'filter="dcvm-shared"' <<<"$out" && ! grep -q DCVM_PEERS <<<"$out" && [[ "$out" == "1 52:54:00:00:00:51 <interface"* ]] && r+="shared "
+  out=$(nic_filter_updates r2 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" <<<"<domain><devices><interface type='network'><mac address='52:54:00:00:00:a2'/><source network='datacenter-net'/></interface></devices></domain>")
+  grep -q '"DCVM_PEERS" value="52:54:00:00:00:d0"' <<<"$out" && ! grep -q 'value="52:54:00:00:00:a2"' <<<"$out" && r+="root-group "
+  if [ "$r" = "one-nic own-only dup-dropped arp-shared learning static unchanged shared root-group " ]; then
+    log_test "PASS" "NIC filters: an owner's MACs as peers, shared VMs answer ARP, a static IP pinned, otherwise DHCP learning; an unchanged NIC is left alone (#208)"
+  else
+    log_test "FAIL" "NIC filters: an owner's MACs as peers, shared VMs answer ARP, a static IP pinned, otherwise DHCP learning; an unchanged NIC is left alone (#208)" "$r"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by refresh_vm_filters
+test_refresh_vm_filters() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "refresh of NIC filters (python3 not installed)"
+    return
+  fi
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/base/config/network"
+  r=$(
+    DCVM_STATE_DIR="$t/state" DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net NETWORK_SUBNET=10.10.10
+    registry_set a1 owner_uid=1001 owner=alice
+    registry_set a2 owner_uid=1001 owner=alice
+    registry_set b1 owner_uid=1002 owner=bob shared=1
+    printf 'VM_NAME="a2"\nIP="10.10.10.50"\n' >"$t/base/config/network/a2.conf"
+    virsh() {
+      local a=("$@")
+      case "$1" in
+      net-dumpxml) echo "<network><name>datacenter-net</name><mac address='52:54:00:AA:BB:CC'/></network>" ;;
+      list) printf 'a1\na2\nb1\nother\n' ;;
+      domiflist) [ "$3" != other ] && printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:%s\n' "$3" ;;
+      domstate) [ "$2" = a1 ] && echo running || echo "shut off" ;;
+      dominfo) [ "$3" != b1 ] ;;
+      dumpxml)
+        echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:${a[-1]}'/><source network='datacenter-net'/></interface></devices></domain>"
+        ;;
+      update-device)
+        cp "$4" "$t/upd-$3$5"
+        [ -z "${FAIL_UPDATE:-}" ]
+        ;;
+      domif-setlink) echo "$3 $4 $5" >>"$t/links" ;;
+      esac
+    }
+    refresh_vm_filters && echo ok
+    ls "$t" | grep '^upd-' | tr '\n' ' '
+    echo
+    grep -q '"DCVM_PEERS" value="52:54:00:00:00:a2"' "$t/upd-a1--live" && grep -q '"DCVM_GW_MAC" value="52:54:00:aa:bb:cc"' "$t/upd-a1--config" && echo a1-peers
+    grep -q '"IP" value="10.10.10.50"' "$t/upd-a2--config" && echo a2-static
+    grep -q 'filter="dcvm-shared"' "$t/upd-b1--config" && echo b1-shared
+    [ "$(tr '\n' ' ' <"$t/links")" = "a1 52:54:00:00:00:a1 down a1 52:54:00:00:00:a1 up " ] && echo a1-relinked
+    rm -f "$t"/upd-*
+    FAIL_UPDATE=1
+    refresh_vm_filters || echo failed
+    ls "$t/state/run/locks/nic-filters" >/dev/null && echo locked
+  )
+  # b1 fails too in the second run, but it is "gone" (dominfo fails): only a1 and a2 count.
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok upd-a1--config upd-a1--live upd-a2--config upd-b1--config  a1-peers a2-static b1-shared a1-relinked failed locked " ]; then
+    log_test "PASS" "refresh_vm_filters updates saved and running NICs of every dcvm VM under one lock, makes a running DHCP guest ask again, and fails when libvirt refuses an existing VM (#208)"
+  else
+    log_test "FAIL" "refresh_vm_filters updates saved and running NICs of every dcvm VM under one lock, makes a running DHCP guest ask again, and fails when libvirt refuses an existing VM (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by the access.sh functions
+test_share_and_owner_refresh_filters() {
+  local t r=""
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t" DCVM_USER_GROUP=dcvm DCVM_ADMIN_GROUP=dcvm-admin
+    eval "$(sed -n '/^set_shared()/,/^}/p; /^hand_vms_to_root()/,/^}/p; /^manage_users()/,/^}/p; /^set_owner()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    require_admin() { :; }
+    check_vm_exists() { :; }
+    is_vm_in_network() { :; }
+    lock_vm_name() { :; }
+    gpasswd() { [ "$3" = dcvm ]; }
+    id() { [ "$1" = -nG ] && echo "alice dcvm" || echo 1001; }
+    refresh_vm_filters() {
+      echo "refresh shared=$(registry_get web shared) owner=$(registry_get web owner_uid)" >>"$t/log"
+      [ -z "${FAIL_REFRESH:-}" ]
+    }
+    registry_set web owner_uid=1002 owner=bob
+    set_shared web 1 >/dev/null 2>&1 && echo share-ok >>"$t/log"
+    set_shared web 0 >/dev/null 2>&1 && echo unshare-ok >>"$t/log"
+    FAIL_REFRESH=1 set_shared web 1 >/dev/null 2>&1 || echo share-fails >>"$t/log"
+    set_owner web alice >/dev/null 2>&1
+    manage_users remove alice >/dev/null 2>&1
+    cat "$t/log"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "refresh shared=1 owner=1002 share-ok refresh shared=0 owner=1002 unshare-ok refresh shared=1 owner=1002 share-fails refresh shared=1 owner=1001 refresh shared=1 owner=0 " ]; then
+    log_test "PASS" "share and unshare record the choice and re-derive the NIC filters, failing if libvirt can't; owner and user remove re-derive them after the hand-over (#208)"
+  else
+    log_test "FAIL" "share and unshare record the choice and re-derive the NIC filters, failing if libvirt can't; owner and user remove re-derive them after the hand-over (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_share_policy() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms"
+  printf 'owner_uid=4242\nowner=u\n' >"$t/h/vms/web"
+  printf 'owner_uid=9999\nowner=x\n' >"$t/h/vms/other"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.domain_known = lambda vm: False
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def du(*argv):
+    ctx = user()
+    try:
+        return "%s %s" % (s.decide_user(ctx, list(argv)), "mut" if ctx.get("mutating") and ctx.get("vm") == argv[1] else "ro")
+    except s.Denied as e:
+        return "denied"
+def pc(iso, *a):
+    try:
+        return "--shared" in s.parse_create(user(), list(a), iso)
+    except s.Denied as e:
+        return str(e)
+ok = []
+if du("share", "web") == "['share', 'web'] mut" and du("unshare", "web") == "['unshare', 'web'] mut" and \
+        du("share", "other") == "denied" and du("share", "web", "other") == "denied":
+    ok.append("user")
+if pc(False, "xvm", "-f", "--shared") is True and pc(True, "xvm", "--shared") is True:
+    ok.append("create")
+if s.admin_vms(["share", "web"]) == ["web"] and s.admin_vms(["unshare", "web"]) == ["web"]:
+    ok.append("admin-lock")
+print(" ".join(ok))
+PY
+  )
+  if [ "$out" = "user create admin-lock" ]; then
+    log_test "PASS" "users share and unshare their own VMs and create shared ones through the socket; admins' changes lock the VM (#208)"
+  else
+    log_test "FAIL" "users share and unshare their own VMs and create shared ones through the socket; admins' changes lock the VM (#208)" "$out"
   fi
   rm -rf "$t"
 }
@@ -7429,6 +7644,11 @@ test_common_functions() {
   test_backup_server_quota_and_ids
   test_user_remove_and_owner_hint
   test_owner_records_follow_accounts
+  test_vm_filter_definitions
+  test_nic_filter_updates
+  test_refresh_vm_filters
+  test_share_and_owner_refresh_filters
+  test_share_policy
   test_delete_names_and_leftovers
   test_delete_all_libvirt_down
   test_vnc_keeps_spice

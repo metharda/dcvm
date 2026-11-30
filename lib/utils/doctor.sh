@@ -43,6 +43,9 @@ package_for() {
   debian:virt-customize) echo libguestfs-tools ;;
   debian:xz) echo xz-utils ;;
   debian:genisoimage) echo genisoimage ;;
+  debian:nwfilter | fedora:nwfilter) echo libvirt-daemon-config-nwfilter ;;
+  fedora:ebtables) echo iptables-nft ;;
+  arch:nwfilter) echo libvirt ;;
   arch:qemu-img) echo qemu-img ;;
   arch:virsh) echo libvirt ;;
   arch:dhcp_release) echo dnsmasq ;;
@@ -95,7 +98,7 @@ check_host() {
   fi
 
   local cmd missing=() pkgs=()
-  for cmd in qemu-img virsh virt-install jq dhcp_release iptables aria2c guestfish virt-customize xz curl python3; do
+  for cmd in qemu-img virsh virt-install jq dhcp_release iptables ebtables aria2c guestfish virt-customize xz curl python3; do
     command_exists "$cmd" || {
       missing+=("$cmd")
       pkgs+=("$(package_for "$cmd")")
@@ -278,6 +281,23 @@ check_network() {
     report fixed "DHCP leases" "$(plural "$stale" "stale lease") released"
   else
     report warn "DHCP leases" "$(plural "$stale" "stale lease") (MAC of no VM): --fix releases them"
+  fi
+
+  local filters bare=""
+  filters=$(virsh nwfilter-list 2>/dev/null)
+  while read -r vm; do
+    [ -n "$vm" ] && [ -n "$(vm_network_macs "$vm" "$NETWORK_NAME")" ] || continue
+    virsh dumpxml --inactive -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || bare+="${bare:+, }$vm"
+  done < <(virsh list --all --name 2>/dev/null)
+  if ! grep -qw clean-traffic <<<"$filters"; then
+    report fail "VM isolation" "libvirt has no clean-traffic filter: install $(package_for nwfilter), then dcvm doctor --fix"
+  elif $FIX && setup_vm_isolation; then
+    # Always re-derived with --fix: a filter can be there with parameters from before a change.
+    report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
+  elif [ -z "$bare" ] && bridge_filtering_on && grep -qw dcvm-private <<<"$filters" && grep -qw dcvm-shared <<<"$filters"; then
+    report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
+  else
+    report fail "VM isolation" "$([ -n "$bare" ] && echo "no owner filter on $bare: other users' VMs can reach them" || echo "bridge filtering off or dcvm's filters missing"): --fix sets it up"
   fi
 }
 

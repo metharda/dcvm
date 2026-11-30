@@ -634,6 +634,8 @@ for d in list(devices):
         keep = d.get("type") in ("network", "bridge")
         d.set("type", "network")
         ET.SubElement(d, "source", {"network": network})
+        # No traffic until refresh_vm_filters gives it its owner's filter.
+        ET.SubElement(d, "filterref", {"filter": "dcvm-new"})
         model = d.find("model")
         if model is not None:
             mtype = model.get("type")
@@ -1613,6 +1615,192 @@ ip_held_by_other_vm() {
     [ -f "$f" ] && [ "${f##*/}" != "$vm.conf" ] && grep -qE "^IP=\"?${ip//./\\.}\"?$" "$f" && return 0
   done
   return 1
+}
+
+# Fixed UUIDs: libvirt refuses a filter redefined under its name with a new one.
+define_vm_filters() {
+  local t f rc=0
+  t=$(mktemp -d) || return 1
+  awk -v d="$t" '/^<filter /{ n++ } n { print > (d "/" n ".xml") }' <<'XML'
+<filter name='dcvm-new' chain='root'>
+  <uuid>92a85f3f-b855-4316-9ed1-9e87301795d1</uuid>
+  <rule action='drop' direction='inout' priority='1000'/>
+</filter>
+<filter name='dcvm-hairpin' chain='ipv4-dcvm' priority='-680'>
+  <uuid>87ed911c-4ecf-40a5-9fff-cd6a3cedb150</uuid>
+  <rule action='return' direction='out' priority='100'>
+    <ip dstipaddr='$DHCPSERVER'/>
+  </rule>
+  <rule action='drop' direction='out' priority='200'>
+    <ip dstmacaddr='$DCVM_GW_MAC' dstipaddr='$DCVM_SUBNET' dstipmask='24'/>
+  </rule>
+</filter>
+<filter name='dcvm-private-arp' chain='arp-dcvm' priority='-505'>
+  <uuid>dba56be0-737b-4804-b548-3eda67ef3d3f</uuid>
+  <rule action='return' direction='in' priority='100'>
+    <arp srcmacaddr='$DCVM_GW_MAC'/>
+  </rule>
+  <rule action='return' direction='in' priority='200'>
+    <arp srcmacaddr='$DCVM_ARP'/>
+  </rule>
+  <rule action='drop' direction='in' priority='1000'/>
+</filter>
+<filter name='dcvm-base' chain='root'>
+  <uuid>e05d2736-511b-43ba-86a3-3523ccff23a2</uuid>
+  <filterref filter='clean-traffic'/>
+  <filterref filter='dcvm-hairpin'/>
+</filter>
+<filter name='dcvm-private' chain='root'>
+  <uuid>09556b8a-fa38-4ade-801c-f3b4aa028350</uuid>
+  <filterref filter='dcvm-base'/>
+  <filterref filter='dcvm-private-arp'/>
+  <rule action='accept' direction='out' priority='100'>
+    <all/>
+  </rule>
+  <rule action='accept' direction='inout' priority='200'>
+    <all state='ESTABLISHED,RELATED'/>
+  </rule>
+  <rule action='accept' direction='in' priority='300'>
+    <all srcmacaddr='$DCVM_PEERS'/>
+  </rule>
+  <rule action='drop' direction='in' priority='1000' statematch='false'>
+    <all/>
+  </rule>
+</filter>
+<filter name='dcvm-shared' chain='root'>
+  <uuid>36048cab-6aa0-409c-801e-c413b7852927</uuid>
+  <filterref filter='dcvm-base'/>
+</filter>
+XML
+  for f in "$t"/*.xml; do
+    virsh nwfilter-define "$f" >/dev/null 2>&1 || rc=1
+  done
+  rm -rf "$t"
+  return $rc
+}
+
+# The filters' iptables rules see VM-to-VM traffic only when the bridge hands it to iptables.
+bridge_filtering_on() {
+  [ "$(cat /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null)" = 1 ] &&
+    [ -f /etc/modules-load.d/dcvm.conf ] && [ -f /etc/sysctl.d/91-dcvm-bridge.conf ]
+}
+
+enable_bridge_filtering() {
+  modprobe br_netfilter 2>/dev/null
+  sysctl -qw net.bridge.bridge-nf-call-iptables=1 >/dev/null 2>&1 || return 1
+  echo br_netfilter >/etc/modules-load.d/dcvm.conf &&
+    echo "net.bridge.bridge-nf-call-iptables=1" >/etc/sysctl.d/91-dcvm-bridge.conf
+}
+
+# Prints "<relink> <mac> <interface>" for each changed NIC of the domain XML on stdin; relink is 1 when the guest must ask DHCP again.
+nic_filter_updates() {
+  python3 -I -S -c '
+import sys, xml.etree.ElementTree as ET
+vm, net, gw, gwmac, subnet, ip, table = sys.argv[1:8]
+rows = [r.split() for r in table.splitlines() if len(r.split()) == 4]
+owners = {}
+for name, uid, shared, mac in rows:
+    owners.setdefault(mac, set()).add(uid)
+# A MAC on VMs of two owners would pass both owners filters, so it passes neither.
+dup = {m for m, o in owners.items() if len(o) > 1}
+mine = [r for r in rows if r[0] == vm]
+if not mine:
+    sys.exit(0)
+uid, shared = mine[0][1], mine[0][2] == "1"
+peers = sorted({r[3] for r in rows if r[1] == uid} - dup)
+arp = sorted((set(peers) | {r[3] for r in rows if r[2] == "1"}) - dup)
+# An empty list leaves the filter unresolvable; the broadcast address is never a frame source.
+peers, arp = peers or ["ff:ff:ff:ff:ff:ff"], arp or ["ff:ff:ff:ff:ff:ff"]
+first = True
+for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
+    src = nic.find("source")
+    if nic.get("type") != "network" or src is None or src.get("network") != net:
+        continue
+    params = [("DHCPSERVER", gw), ("DCVM_GW_MAC", gwmac), ("DCVM_SUBNET", subnet + ".0")]
+    params.append(("IP", ip) if first and ip else ("CTRL_IP_LEARNING", "dhcp"))
+    first = False
+    name = "dcvm-shared" if shared else "dcvm-private"
+    if not shared:
+        params += [("DCVM_PEERS", m) for m in peers] + [("DCVM_ARP", m) for m in arp]
+    old = nic.find("filterref")
+    mac = (nic.find("mac").get("address") if nic.find("mac") is not None else "").lower()
+    # DHCP learning sees only new leases: a running guest from before the filter must ask again.
+    relink = int("CTRL_IP_LEARNING" in dict(params) and (old is None or not (old.get("filter") or "").startswith("dcvm-")))
+    if old is not None and old.get("filter") == name and \
+            sorted((p.get("name"), (p.get("value") or "").lower()) for p in old.findall("parameter")) == sorted(params):
+        continue
+    if old is not None:
+        nic.remove(old)
+    ref = ET.SubElement(nic, "filterref", {"filter": name})
+    for k, v in params:
+        ET.SubElement(ref, "parameter", {"name": k, "value": v})
+    for el in nic.iter():
+        el.tail = None
+        if el.text is not None and not el.text.strip():
+            el.text = None
+    print(relink, mac or "-", ET.tostring(nic, encoding="unicode"))
+' "$@"
+}
+
+# Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
+refresh_vm_filters() {
+  local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
+  local table="" xml out nic flag tmp lockfd relink relinked="" rc=0
+  locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
+  locks=${locks:-/run/dcvm/locks}
+  # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
+  gwmac=$(cat "/sys/class/net/${BRIDGE_NAME:-virbr-dc}/address" 2>/dev/null)
+  [[ "$gwmac" =~ ^[0-9a-fA-F:]{17}$ ]] ||
+    gwmac=$(virsh net-dumpxml "$net" 2>/dev/null | sed -n "s/.*<mac address=['\"]\([0-9a-fA-F:]\{17\}\)['\"].*/\1/p" | head -1)
+  [ -n "$gwmac" ] || return 1
+  # Computed under the lock, so the last of two concurrent refreshes sees both changes.
+  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 60 "$lockfd" || return 1
+  vms=$(virsh list --all --name 2>/dev/null) || rc=1
+  # A few virsh calls per VM on every change; batch them if a host carries hundreds of VMs.
+  while read -r vm; do
+    [ -n "$vm" ] || continue
+    for mac in $(vm_network_macs "$vm" "$net"); do
+      table+="$vm $(vm_owner_uid "$vm") $([ "$(registry_get "$vm" shared)" = 1 ] && echo 1 || echo 0) ${mac,,}"$'\n'
+    done
+  done <<<"$vms"
+  tmp=$(mktemp) || rc=1
+  while read -r vm; do
+    [ -n "$vm" ] && [ -n "$tmp" ] || continue
+    ip=$(sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "${DATACENTER_BASE:-/srv/datacenter}/config/network/$vm.conf" 2>/dev/null | head -1)
+    valid_ipv4 "$ip" || ip=""
+    for flag in --config --live; do
+      [ "$flag" = --config ] || [ "$(get_vm_state "$vm")" = running ] || continue
+      if ! xml=$(virsh dumpxml $([ "$flag" = --config ] && echo --inactive) -- "$vm" 2>/dev/null); then
+        check_vm_exists "$vm" && rc=1
+        continue
+      fi
+      out=$(nic_filter_updates "$vm" "$net" "$subnet.1" "${gwmac,,}" "$subnet" "$ip" "$table" <<<"$xml") || rc=1
+      while read -r relink mac nic; do
+        [ -n "$nic" ] || continue
+        printf '%s\n' "$nic" >"$tmp"
+        if virsh update-device -- "$vm" "$tmp" "$flag" >/dev/null 2>&1; then
+          [ "$flag$relink" = --live1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac"$'\n'
+        elif check_vm_exists "$vm"; then
+          # A VM deleted meanwhile needs no filter.
+          rc=1
+        fi
+      done <<<"$out"
+    done
+  done <<<"$vms"
+  rm -f "$tmp"
+  # NetworkManager ignores a link cut shorter than 4 s.
+  if [ -n "$relinked" ]; then
+    sleep 5
+    while read -r vm mac; do
+      [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || rc=1
+    done <<<"$relinked"
+  fi
+  exec {lockfd}>&-
+  return $rc
+}
+
+setup_vm_isolation() {
+  { bridge_filtering_on || enable_bridge_filtering; } && define_vm_filters && refresh_vm_filters
 }
 
 # `shift 2` fails without shifting when the value is missing; looping on it never ends.

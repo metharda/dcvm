@@ -55,6 +55,7 @@ On their own VMs:
 | `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key |
 | `delete` | Without a terminal it needs `--yes` |
 | `protect`, `unprotect` | A protected VM refuses `delete` and `restore`; its TTL still deletes it |
+| `share`, `unshare` | A shared VM accepts connections from every user's VMs; by default only the owner's VMs reach it. `create --shared` too |
 | `ttl` | `ttl <vm>` shows the expiry, `ttl <vm> 2h` renews it from now, `ttl <vm> off` removes it (refused under `max_ttl`); `--json` |
 | `backup create`, `list`, `delete`, `restore`, `export` | Only their own backups. `delete <vm>` picks from a list (needs a terminal); `delete <vm> <id>` takes a backup ID or `latest` and doesn't ask; restoring over a VM without a terminal needs `--yes`. `export` writes to a file in the user's own folder and keeps the VM's `authorized_keys` (root never opens a user's disk) |
 | `network ports add`, `remove`, `show` | Forwards SSH and HTTP for one VM from dcvm's port ranges; `add` and `remove` take `--dry-run` |
@@ -81,6 +82,12 @@ they own. Root and admins see an OWNER column in `dcvm list` and
 `dcvm status`, and `dcvm list --json` has an `owner` field. VMs from before 0.9.10 belong to root, so only admins see them;
 `sudo dcvm owner <vm> <user>` hands one over to a dcvm user. VM names stay global: two users
 can't both have a VM called `web`.
+
+The owner also decides who reaches a VM on the network: VMs of different
+owners can't connect to each other, a user's own VMs can (and root's can),
+unless the owner shares the VM (`dcvm share`). `dcvm owner` and `dcvm user
+remove` move the VM into its new owner's group at once. See
+[Isolation between VMs](security.md#isolation-between-vms).
 
 Backups record the owner of the VM they were taken from, in an `owner` file
 next to the backup. A later VM with the same name never sees, restores or

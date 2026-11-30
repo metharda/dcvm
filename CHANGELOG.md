@@ -18,12 +18,15 @@ history, so the commit or PR is listed for each release.
 - `max_ttl` in `/etc/dcvm/limits.conf` (global or `user.<name>.max_ttl`, e.g. `7d`): users' VMs then need a `--ttl` of at most that, renewals are capped and `dcvm ttl <vm> off` is refused (#206)
 - Every `--json` output carries `"api": 1`; `dcvm version --json` prints the version, the API level and the optional features (`extensions`) (#203)
 - A `--json` command that fails prints `{"api": 1, "error": {"code": "...", "message": "..."}}` on stdout, with a fixed error code such as `not-found`, `denied` or `quota-exceeded` (#204)
+- `dcvm share <vm>` and `dcvm unshare <vm>`, and `--shared` for `create` and `create-iso`: a shared VM accepts connections from every user's VMs; users can share their own VMs (#208)
 
 ### Changed
 
 - The reaper deletes an expired VM even when it is protected; `protect` only guards against a manual `delete` or `restore` (#206)
 - Exit statuses are fixed and documented in docs/compatibility.md: 2 for a bad argument or usage, 69 when libvirt doesn't answer, 70 when the dcvm service fails, 75 when a VM is busy, 77 when refused or over quota, 1 for other failures such as a missing VM (which used to exit 77 for group users) (#204)
 - The dcvm client and service check each other's protocol version and refuse a mismatched one with a message that says which side is older (#204)
+- dcvm loads `br_netfilter` and sets `net.bridge.bridge-nf-call-iptables=1` (`/etc/modules-load.d/dcvm.conf`, `/etc/sysctl.d/91-dcvm-bridge.conf`), so traffic between VMs on every bridge of the host passes iptables; the installer also installs `ebtables` (Debian, Ubuntu) and `libvirt-daemon-config-nwfilter` (Fedora) (#208)
+- A VM with an address set by hand inside the guest (an ISO install without `--ip`) has no network once it is filtered: give it DHCP, or record the address (see docs/networking.md) (#208)
 
 ### Fixed
 
@@ -35,6 +38,7 @@ history, so the commit or PR is listed for each release.
 ### Security
 
 - A VM whose SSH never answers no longer keeps the first cloud-init seed (password hashes, keys) attached: dcvm swaps in the copy without `user-data` after 30 minutes anyway (#211)
+- VMs of different owners can no longer reach each other on the dcvm network, at the IP or the Ethernet level; a user's own VMs, and root's, still reach each other. Every VM gets a libvirt network filter that also stops it from using another address (IP, MAC or ARP) than its own. `self-update`, the installer and `dcvm doctor --fix` put existing VMs under it; a running VM on DHCP has its link cut for 5 seconds then (#208)
 
 ## [0.9.13] - 2026-11-25
 

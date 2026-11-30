@@ -347,8 +347,8 @@ def new_vm_name(vm):
 
 
 CREATE_FLAGS = {"-f", "--force", "--enable-root", "--disable-root", "--with-ssh-key", "--without-ssh-key",
-                "--json", "--wait", "--uefi"}
-ISO_FLAGS = {"-f", "--force", "--json", "--wait", "--uefi"}
+                "--json", "--wait", "--uefi", "--shared"}
+ISO_FLAGS = {"-f", "--force", "--json", "--wait", "--uefi", "--shared"}
 CLOUD_INIT_ONLY = {"-k", "--packages", "--enable-root", "--disable-root", "--with-ssh-key", "--without-ssh-key"}
 
 
@@ -533,7 +533,7 @@ def decide_user(ctx, argv):
                 raise Denied("your VMs must keep a TTL of at most %s (max_ttl in %s): dcvm ttl %s %s" % (cap, LIMITS, plain[0], cap), "quota-exceeded")
             ctx.update(vm=plain[0], mutating=True)
         return [cmd] + plain + json_flag
-    if cmd in ("protect", "unprotect") and len(plain) == 1:
+    if cmd in ("protect", "unprotect", "share", "unshare") and len(plain) == 1:
         own_vm(ctx, plain[0])
         ctx.update(vm=plain[0], mutating=True)
         return [cmd] + plain
@@ -571,7 +571,7 @@ def decide_user(ctx, argv):
 # Every command the dcvm script routes, so a typo is told apart from an admin's command.
 COMMANDS = {"create", "create-iso", "delete", "list", "status", "start", "stop", "restart", "console", "network",
             "backup", "restore", "storage", "storage-cleanup", "template", "mirror", "fix-lock", "info", "whoami",
-            "protect", "unprotect", "ttl", "reap", "user", "owner", "doctor", "self-update", "update", "uninstall"}
+            "protect", "unprotect", "share", "unshare", "ttl", "reap", "user", "owner", "doctor", "self-update", "update", "uninstall"}
 TEMPLATE_SUBS = {"list", "check", "best", "download", "status", "verify"}
 SUBCOMMANDS = {
     "network": {"show", "info", "status", "start", "stop", "restart", "leases", "bridge", "ip-forwarding", "ipfwd",
@@ -588,6 +588,8 @@ USAGE = {
     "info": "dcvm info <vm> [--json]",
     "protect": "dcvm protect <vm>",
     "unprotect": "dcvm unprotect <vm>",
+    "share": "dcvm share <vm>",
+    "unshare": "dcvm unshare <vm>",
     "ttl": "dcvm ttl <vm> [<90m|2h|3d>|off] [--json]",
     "fix-lock": "dcvm fix-lock <vm> [--verbose]",
     "network ports add": "dcvm network ports add <vm> [--dry-run]",
@@ -1152,7 +1154,7 @@ def admin_vms(argv):
     names = []
     if argv[:1] in (["create"], ["create-iso"]) and len(argv) > 1 and not argv[1].startswith("-"):
         names = argv[1].split(",")
-    elif pos[:1] in (["delete"], ["owner"], ["protect"], ["unprotect"], ["start"], ["stop"], ["restart"], ["fix-lock"]):
+    elif pos[:1] in (["delete"], ["owner"], ["protect"], ["unprotect"], ["share"], ["unshare"], ["start"], ["stop"], ["restart"], ["fix-lock"]):
         names = pos[1:2]
     elif pos[:1] == ["ttl"] and len(pos) == 3:
         names = pos[1:2]
