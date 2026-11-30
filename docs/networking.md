@@ -8,6 +8,8 @@ This guide explains DCVM networking and how to operate it.
 - DHCP range: `10.10.10.10` – `10.10.10.200` (dnsmasq, run by libvirt).
 - VMs reach the internet through NAT on the host. Nothing outside the host
   can reach a VM until you [forward a port](#port-forwarding).
+- VMs of different owners can't reach each other; a user's own VMs can
+  ([Isolation between owners](#isolation-between-owners)).
 
 See also: [Architecture](architecture.md#networking) ·
 [Security](security.md#network-exposure)
@@ -45,6 +47,62 @@ dcvm create myvm -f -p password123 --ip 10.10.10.50
 
 ### Custom ISO VMs
 For custom ISO installations, static IP is noted during creation but must be configured manually inside the VM during OS installation.
+Set the same address you gave with `--ip`: the VM's network filter lets it
+use only that address, or one the host's DHCP leased to it. A guest
+configured by hand without `--ip` has no network; use DHCP in it instead.
+
+## Isolation between owners
+
+Every VM's network card carries a libvirt network filter (`virsh
+nwfilter-list` shows dcvm's six, all named `dcvm-*`). With it:
+
+| From \ to | the host | own VMs | other owners' VMs | a shared VM |
+| :--- | :--- | :--- | :--- | :--- |
+| a VM | yes (host firewall decides) | yes | no (not even ARP) | yes |
+| a shared VM | yes | yes (its owner's) | only replies to their connections | yes |
+| the host, port forwards | | yes | yes | yes |
+
+Root's VMs are one owner; each admin and each user is another. Every VM is
+also held to its own MAC and IP (from `--ip`, else from its DHCP lease), and
+everything but IPv4 and ARP is dropped, IPv6 included.
+
+```bash
+dcvm share web       # every user's VMs may connect to web
+dcvm unshare web     # only its owner's again (the default)
+dcvm create web -f -p "$VM_PASSWORD" --shared
+```
+
+`dcvm info <vm>` shows whether a VM is shared (`"shared"` in `--json`).
+
+**Requirements.** libvirt's nwfilter driver with its standard filters
+(`clean-traffic`; package `libvirt-daemon-config-nwfilter` on Debian, Ubuntu
+and Fedora), `ebtables`, and bridge filtering: dcvm loads `br_netfilter` and
+sets `net.bridge.bridge-nf-call-iptables=1`, persisted in
+`/etc/modules-load.d/dcvm.conf` and `/etc/sysctl.d/91-dcvm-bridge.conf`.
+Without bridge filtering only the address checks work, and traffic between
+owners passes. `sudo dcvm doctor` checks all of it ("VM isolation") and
+`--fix` sets it up and re-applies every VM's filter.
+
+**Upgrading from 0.9.** `dcvm self-update` puts every existing VM under its
+filter, running VMs included, without a restart; a running guest on DHCP
+has its link cut for 5 seconds so that it asks for its lease again, which is
+how libvirt learns its address. A VM whose guest set its
+address by hand (not from `--ip`) loses its network then. Either switch the
+guest to DHCP, or record the address it uses (outside the DHCP range,
+`.2`-`.9` or `.201`-`.254`) and re-apply the filters:
+
+```bash
+echo 'IP="10.10.10.5"' | sudo tee /srv/datacenter/config/network/<vm>.conf
+sudo chmod 600 /srv/datacenter/config/network/<vm>.conf
+sudo dcvm doctor --fix
+```
+
+**When a VM has no network.** A new or restored VM starts on the filter
+`dcvm-new`, which drops everything, until dcvm gives it its own. If that
+failed (dcvm says so), `sudo dcvm doctor --fix` repairs it.
+`virsh dumpxml <vm> | grep -A12 filterref` shows a VM's filter and its
+parameters: `DCVM_PEERS` (its owner's VMs' MACs), `DCVM_ARP` (those plus
+shared VMs), and `IP` or `CTRL_IP_LEARNING=dhcp`.
 
 ## VNC Management
 
