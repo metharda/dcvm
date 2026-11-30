@@ -1610,13 +1610,23 @@ no_input() {
   exit 1
 }
 
+# The address's lock stays held until this run ends, past save_static_ip, so two creates can't both find it free.
 claim_static_ip() {
-  local vm="$1" ip="$2"
+  local vm="$1" ip="$2" locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
+  locks=${locks:-/run/dcvm/locks}
   validate_ip_in_subnet "$ip" || return 1
-  if ip_held_by_other_vm "$ip" "$vm"; then
+  [ -z "${IP_LOCK_FD:-}" ] || exec {IP_LOCK_FD}>&-
+  IP_LOCK_FD=""
+  if ! { mkdir -p -m 700 "$locks" && exec {IP_LOCK_FD}>>"$locks/ip-$ip" && flock -n "$IP_LOCK_FD"; }; then
+    print_error "Another create is claiming $ip; try again once it is done"
+  elif ip_held_by_other_vm "$ip" "$vm"; then
     print_error "$ip is already used by another VM"
-    return 1
+  else
+    return 0
   fi
+  [ -z "${IP_LOCK_FD:-}" ] || exec {IP_LOCK_FD}>&-
+  IP_LOCK_FD=""
+  return 1
 }
 
 # Only once the VM is defined: a record left by a cancelled create would hold the address forever.
@@ -1669,17 +1679,18 @@ run_detached() {
       "$(realpath "${BASH_SOURCE[0]}")" "$@" >/dev/null 2>&1; then
     return 0
   fi
-  # It outlives this run, so it must not keep the VM's lock.
-  ({ [ -z "${VM_LOCK_FD:-}" ] || exec {VM_LOCK_FD}>&-; } && "$@") </dev/null >/dev/null 2>&1 3>&- &
+  # It outlives this run, so it must not keep the VM's or the address's lock.
+  ({ [ -z "${VM_LOCK_FD:-}" ] || exec {VM_LOCK_FD}>&-; } && { [ -z "${IP_LOCK_FD:-}" ] || exec {IP_LOCK_FD}>&-; } && "$@") </dev/null >/dev/null 2>&1 3>&- &
 }
 
-# QEMU keeps the old seed open across guest reboots; SSH answers only after cloud-init has read it.
+# QEMU keeps the old seed open across reboots; cloud-init reads it in its first stage, before SSH answers or the 30 minutes of tries run out.
 # Gives up once the VM it was started for (by UUID) is gone, so a later VM of that name is left alone.
 swap_cloud_init_seed() {
   local tries=60
   until wait_for_vm "$1" 30 >/dev/null; do
     tries=$((tries - 1))
-    [ "$tries" -gt 0 ] && [ "$(virsh domuuid "$1" 2>/dev/null)" = "$4" ] || return 1
+    [ "$(virsh domuuid "$1" 2>/dev/null)" = "$4" ] || return 1
+    [ "$tries" -gt 0 ] || break
   done
   [ "$(virsh domuuid "$1" 2>/dev/null)" = "$4" ] && virsh change-media "$1" "$2" --eject --live --force &&
     virsh change-media "$1" "$2" "$3" --insert --live

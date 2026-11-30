@@ -2658,6 +2658,38 @@ test_static_ip_reservation() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # globals read by claim_static_ip; stubs
+test_static_ip_concurrent_claim() {
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/config/network"
+  create() {
+    (
+      DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state" NETWORK_SUBNET=10.10.10
+      virsh() { :; }
+      get_vm_mac() { :; }
+      claim_static_ip "$1" 10.10.10.50 2>/dev/null || exit 1
+      sleep 1
+      echo 'IP="10.10.10.50"' >"$t/config/network/$1.conf"
+      echo "$1" >>"$t/won"
+    )
+  }
+  create vm1 &
+  create vm2 &
+  wait
+  [ "$(grep -c . "$t/won" 2>/dev/null)" = 1 ] && r+="one "
+  ! create vm3 && r+="held "
+  # The lock goes with the create that held it: once the address is free again, it can be claimed.
+  rm -f "$t"/config/network/*.conf
+  create vm3 && r+="freed"
+  if [ "$r" = "one held freed" ]; then
+    log_test "PASS" "two creates naming the same new --ip at once: only one gets it (#212)"
+  else
+    log_test "FAIL" "two creates naming the same new --ip at once: only one gets it (#212)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 installer_packages() {
   local line
   line=$(grep -m1 "^  local $1_packages=(" "$SCRIPT_DIR/../installation/install-dcvm.sh") || return 1
@@ -5401,17 +5433,26 @@ test_create_scrubs_seed() {
     # A VM of the same name made later has another UUID: the old job leaves its CD-ROM alone.
     echo u-2 >"$t/uuid"
     swap_cloud_init_seed seedtest sda "$t/vms/seedtest/cloud-init.iso" u-1 || echo gone >"$t/gone"
+    # SSH never answers: once the tries run out the seed is swapped all the same, unless the VM is gone.
+    mv "$t/virsh" "$t/virsh-ssh"
+    wait_for_vm() { return 1; }
+    echo u-1 >"$t/uuid"
+    swap_cloud_init_seed seedtest sda "$t/vms/seedtest/cloud-init.iso" u-1
+    echo u-2 >"$t/uuid"
+    swap_cloud_init_seed seedtest sda "$t/vms/seedtest/cloud-init.iso" u-1 || echo gone >"$t/gone-nossh"
   )
   grep -q 'instance-id: seedtest-1' "$t/vms/seedtest/cloud-init.iso" && ! grep -q 'secret-hash\|first-seed' "$t/vms/seedtest/cloud-init.iso" &&
     grep -q secret-hash "$t/vms/seedtest/cloud-init/user-data" && r+="iso "
-  [ "$(cat "$t/virsh" 2>/dev/null)" = "change-media seedtest sda --eject --live --force
-change-media seedtest sda $t/vms/seedtest/cloud-init.iso --insert --live" ] && [ "$(cat "$t/detached")" = swap_cloud_init_seed ] && [ -f "$t/gone" ] && r+="swap "
+  local swapped="change-media seedtest sda --eject --live --force
+change-media seedtest sda $t/vms/seedtest/cloud-init.iso --insert --live"
+  [ "$(cat "$t/virsh-ssh" 2>/dev/null)" = "$swapped" ] && [ "$(cat "$t/detached")" = swap_cloud_init_seed ] && [ -f "$t/gone" ] && r+="swap "
+  [ "$(cat "$t/virsh" 2>/dev/null)" = "$swapped" ] && [ -f "$t/gone-nossh" ] && r+="nossh "
   generate_test_userdata tester n "" "$t/ud"
   grep -q '^  - rm -f /var/lib/cloud/instance/user-data.txt\* .*obj.pkl' "$t/ud" && r+="guest"
-  if [ "$r" = "iso swap guest" ]; then
-    log_test "PASS" "create: the cloud-init seed loses its user-data once the guest has read it"
+  if [ "$r" = "iso swap nossh guest" ]; then
+    log_test "PASS" "create: the cloud-init seed loses its user-data once the guest has read it, even if SSH never answers (#211)"
   else
-    log_test "FAIL" "create: the cloud-init seed loses its user-data once the guest has read it" "$r"
+    log_test "FAIL" "create: the cloud-init seed loses its user-data once the guest has read it, even if SSH never answers (#211)" "$r"
   fi
   rm -rf "$t"
 }
@@ -6942,6 +6983,7 @@ test_common_functions() {
   test_dhcp_release_client_id
   test_dhcp_renew_link
   test_static_ip_reservation
+  test_static_ip_concurrent_claim
   test_ip_forward_last_wins
   test_installer_packages
   test_ui_output
