@@ -4943,7 +4943,7 @@ test_help_never_acts() {
   done
   for f in "delete web --help" "start web -h" "stop all --help" "backup create web --help" "restore web --help" \
     "network stop --help" "network ports clear --help" "network dhcp renew --help" "network vnc enable web -h" \
-    "fix-lock web --help" "storage --help" "uninstall --help" "reap --help" "owner web bob --help" \
+    "fix-lock web --help" "storage --help" "uninstall --help" "reap --help" "ttl web 2h --help" "owner web bob --help" \
     "template download ubuntu --help" "create web -p x --help" "self-update --help" "list --help" \
     "delete web -- --help" "cp web:/etc/hosts --help" "exec web --help" "ssh web -h"; do
     # shellcheck disable=SC2086
@@ -6029,6 +6029,149 @@ test_static_ip_reason() {
 }
 
 # shellcheck disable=SC2317 # stubs
+test_ttl_command() {
+  local t r="" out now e
+  t=$(mktemp -d)
+  now=$(date +%s)
+  out=$(
+    DCVM_STATE_DIR="$t"
+    unset DCVM_CALLER_ROLE
+    eval "$(sed -n '/^json_str()/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    check_vm_exists() { [ "$1" != ghost ]; }
+    is_vm_in_network() { :; }
+    vm_ttl web 2h --json
+    registry_get web owner
+    registry_set web protected=1
+    vm_ttl web "" --json
+    vm_ttl web off --json
+    registry_get web protected
+    vm_ttl web 99999d 2>/dev/null || echo cap
+    vm_ttl web 2x 2>/dev/null || echo bad
+    vm_ttl ghost 2h 2>/dev/null || echo ghost
+  )
+  e=$(sed -n '1s/.*"expires":\([0-9]*\)}/\1/p' <<<"$out")
+  [[ "$e" =~ ^[0-9]+$ ]] && [ $((e - now - 7200)) -ge 0 ] && [ $((e - now - 7200)) -le 5 ] && r+="renew "
+  [ "$(sed -n 2p <<<"$out")" = root ] && [ "$(sed -n 3p <<<"$out")" = "{\"name\":\"web\",\"expires\":$e}" ] && r+="show "
+  [ "$(sed -n 4,5p <<<"$out" | tr '\n' ' ')" = '{"name":"web","expires":null} 1 ' ] && [ -z "$(DCVM_STATE_DIR="$t" registry_get web expires)" ] && r+="off "
+  [ "$(sed -n 6,8p <<<"$out" | tr '\n' ' ')" = "cap bad ghost " ] && r+="refused "
+  out=$(
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    _dcvm_vm_list() { echo web; }
+    COMP_WORDS=(dcvm ttl web o) COMP_CWORD=3
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+    _dcvm_commands
+  )
+  [ "$(head -1 <<<"$out")" = off ] && tail -1 <<<"$out" | tr ' ' '\n' | grep -qx ttl && r+="completion "
+  if [ "$r" = "renew show off refused completion " ]; then
+    log_test "PASS" "dcvm ttl renews a VM's expiry from now, shows it and removes it with off, keeping protection (#206)"
+  else
+    log_test "FAIL" "dcvm ttl renews a VM's expiry from now, shows it and removes it with off, keeping protection (#206)" "$r; $(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_ttl_reaper_beats_protect() {
+  local t r="" out access="$SCRIPT_DIR/../core/access.sh"
+  t=$(mktemp -d)
+  printf '#!/bin/bash\necho "$1" >>"%s/deleted"\n' "$t" >"$t/delete-vm.sh"
+  chmod +x "$t/delete-vm.sh"
+  out=$(
+    DCVM_STATE_DIR="$t"
+    SCRIPT_DIR="$t"
+    eval "$(sed -n '/^reap_expired()/,/^}/p' "$access")"
+    virsh() { :; }
+    log_to_file() { :; }
+    registry_set prot "expires=1" "protected=1"
+    registry_set renewed "expires=1"
+    registry_set later "expires=$(($(date +%s) + 3600))"
+    # A dcvm ttl that finishes between the reaper's first look and its lock.
+    flock() {
+      [ "$vm" != renewed ] || registry_set renewed "expires=$(($(date +%s) + 3600))"
+      command flock "$@"
+    }
+    reap_expired >/dev/null
+    sort "$t/deleted" | tr '\n' ' '
+  )
+  [ "$out" = "prot " ] && r+="reaped "
+  out=$(
+    source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t"
+    check_vm_exists() { return 1; }
+    delete_leftovers() { echo "deleted $1"; }
+    registry_set p1 "protected=1" "expires=1"
+    registry_set p2 "protected=1" "expires=$(($(date +%s) + 3600))"
+    registry_set p3 "protected=1"
+    delete_single_vm p1
+    delete_single_vm p2 2>&1
+    delete_single_vm p3 2>&1
+  )
+  [ "$(sed -n 1p <<<"$out")" = "deleted p1" ] && grep -q "p2 is protected" <<<"$out" && grep -q "p3 is protected" <<<"$out" && r+="delete "
+  if [ "$r" = "reaped delete " ]; then
+    log_test "PASS" "the reaper deletes an expired VM even when protected, and spares one renewed while it waited for the lock (#206)"
+  else
+    log_test "FAIL" "the reaper deletes an expired VM even when protected, and spares one renewed while it waited for the lock (#206)" "$r; $(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+test_ttl_policy() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms"
+  printf 'owner_uid=4242\nowner=u\n' >"$t/h/vms/web"
+  printf 'owner_uid=9999\nowner=x\n' >"$t/h/vms/other"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.domain_known = lambda vm: False
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def du(*argv):
+    ctx = user()
+    try:
+        return "%s %s" % (s.decide_user(ctx, list(argv)), "mut" if ctx.get("mutating") and ctx.get("vm") == argv[1] else "ro")
+    except s.Denied as e:
+        return str(e)
+def pc(*a):
+    try:
+        return "allowed %s" % s.parse_create(user(), list(a), False)
+    except s.Denied as e:
+        return str(e)
+ok = []
+if du("ttl", "web") == "['ttl', 'web'] ro" and du("ttl", "web", "--json", "2h") == "['ttl', 'web', '2h', '--json'] mut" and \
+        du("ttl", "web", "off") == "['ttl', 'web', 'off'] mut" and "at most 3650d" in du("ttl", "web", "99999d") and \
+        "look like 90m" in du("ttl", "web", "2x") and "no VM named other" in du("ttl", "other", "1h") and \
+        du("ttl").startswith("usage: dcvm ttl") and du("ttl", "web", "2h", "x").startswith("usage: dcvm ttl") and \
+        du("ttl", "web", "--force").startswith("usage: dcvm ttl") and pc("xvm", "-f").startswith("allowed"):
+    ok.append("user")
+with open(s.LIMITS, "w") as f:
+    f.write("user.u.max_ttl = 2d\nmax_ttl=1d\nuser.bob.max_ttl=7\n")
+if "at most 2d for you" in du("ttl", "web", "3d") and du("ttl", "web", "2d").endswith("mut") and \
+        "must keep a TTL of at most 2d" in du("ttl", "web", "off") and du("ttl", "web").endswith("ro") and \
+        "need --ttl, at most 2d" in pc("xvm", "-f") and "at most 2d for you" in pc("xvm", "--ttl", "49h") and \
+        pc("xvm", "--ttl=48h").startswith("allowed") and s.limits_for("alice")["max_ttl"] == "1d" and \
+        s.limits_for("bob")["max_ttl"] == "1d" and s.limits_for("alice")["vms"] == 5:
+    ok.append("max-ttl")
+if s.admin_vms(["ttl", "web", "2h", "--json"]) == ["web"] and s.admin_vms(["ttl", "web", "--json"]) == []:
+    ok.append("admin-lock")
+print(" ".join(ok))
+PY
+  )
+  if [ "$out" = "user max-ttl admin-lock" ]; then
+    log_test "PASS" "users set, renew and show the TTL of their own VMs through the socket; max_ttl caps it, requires one at create and refuses off; admins' renewals lock the VM (#206)"
+  else
+    log_test "FAIL" "users set, renew and show the TTL of their own VMs through the socket; max_ttl caps it, requires one at create and refuses off; admins' renewals lock the VM (#206)" "$out"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
 test_reap_needs_libvirt() {
   local t r=""
   t=$(mktemp -d)
@@ -6037,9 +6180,8 @@ test_reap_needs_libvirt() {
     eval "$(sed -n '/^reap_expired()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
     registry_set gone "expires=1"
     registry_set alive "expires=1"
-    mkdir() { :; }
     flock() {
-      echo "${*: -1}" >>"$t/flocked"
+      echo "$vm" >>"$t/flocked"
       return 1
     }
     virsh() { return 1; }
@@ -6989,6 +7131,9 @@ test_common_functions() {
   test_doctor_lock_checks
   test_doctor_fix_guards
   test_reap_needs_libvirt
+  test_ttl_command
+  test_ttl_reaper_beats_protect
+  test_ttl_policy
   test_info_and_connect_exit
   test_fix_lock_definition
   test_create_os_choice_and_batch

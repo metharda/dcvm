@@ -55,7 +55,8 @@ delete_single_vm() {
     print_error "Invalid VM name: $VM_NAME"
     return 1
   fi
-  if [ "$(registry_get "$VM_NAME" protected)" = 1 ]; then
+  # TTL wins over protect, so the reaper can delete a protected VM whose time ran out.
+  if [ "$(registry_get "$VM_NAME" protected)" = 1 ] && ! ttl_ended "$VM_NAME"; then
     print_error "$VM_NAME is protected: dcvm unprotect $VM_NAME first"
     return 1
   fi

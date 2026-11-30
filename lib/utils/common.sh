@@ -1661,6 +1661,12 @@ ttl_seconds() {
   [ "$secs" -le $((3650 * 86400)) ] && echo "$secs"
 }
 
+ttl_ended() {
+  local e
+  e=$(registry_get "$1" expires)
+  [[ "$e" =~ ^[0-9]+$ ]] && [ "$e" -le "$(date +%s)" ]
+}
+
 # A socket request's service is stopped with every process left in it, so a job that must outlive
 # the request gets a transient unit of its own; it runs with dcvm's config loaded.
 run_detached() {

@@ -37,7 +37,7 @@ USER_GROUP = "dcvm"
 DRY_RUN = False
 ROLE_MAP = {}
 
-DEFAULT_LIMITS = {"vms": 5, "vcpus": 8, "memory_mb": 16384, "disk_gb": 200}
+DEFAULT_LIMITS = {"vms": 5, "vcpus": 8, "memory_mb": 16384, "disk_gb": 200, "max_ttl": None}
 
 NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{2,63}\Z")
 RESERVED = {"all", "latest", "help"}
@@ -213,18 +213,35 @@ def limits_for(user):
                 line = line.split("#", 1)[0].strip()
                 k, _, v = line.partition("=")
                 k, v = k.strip(), v.strip()
-                if not v.isdigit():
-                    continue
                 prefix, _, name = k.rpartition(".")
+                if name != "max_ttl" and v.isdigit():
+                    v = int(v)
+                elif name != "max_ttl" or not ttl_seconds(v):
+                    continue
                 if k in limits:
-                    limits[k] = int(v)
+                    limits[k] = v
                 elif prefix == "user." + user and name in limits:
-                    mine[name] = int(v)
+                    mine[name] = v
     except OSError:
         pass
     # A user's own line wins over a global one wherever either stands in the file.
     limits.update(mine)
     return limits
+
+
+def ttl_seconds(value):
+    m = TTL.match(value)
+    return int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400}[m.group(2)] if m else None
+
+
+def check_ttl(ctx, value, what):
+    secs, cap = ttl_seconds(value), limits_for(ctx["user"])["max_ttl"]
+    if secs is None:
+        raise Denied("%s must look like 90m, 2h or 3d" % what)
+    if secs > MAX_TTL_DAYS * 86400:
+        raise Denied("%s is at most %dd" % (what, MAX_TTL_DAYS))
+    if cap and secs > ttl_seconds(cap):
+        raise Denied("%s is at most %s for you (max_ttl in %s)" % (what, cap, LIMITS))
 
 
 def size_gb(value, default):
@@ -328,7 +345,7 @@ CLOUD_INIT_ONLY = {"-k", "--packages", "--enable-root", "--disable-root", "--wit
 def parse_create(ctx, args, iso_mode):
     out, vm, i = [], None, 0
     cpus, memory, disk = 2, 2048, 20 if iso_mode else 30
-    disk_given = os_given = False
+    disk_given = os_given = ttl_given = False
     while i < len(args):
         a = args[i]
         opt = a.split("=", 1)[0]
@@ -379,11 +396,8 @@ def parse_create(ctx, args, iso_mode):
             out += ["--graphics", v]
         elif opt == "--ttl":
             v, i = take_value(args, i, opt)
-            m = TTL.match(v)
-            if not m:
-                raise Denied("--ttl must look like 90m, 2h or 3d")
-            if int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400}[m.group(2)] > MAX_TTL_DAYS * 86400:
-                raise Denied("--ttl is at most %dd" % MAX_TTL_DAYS)
+            check_ttl(ctx, v, "--ttl")
+            ttl_given = True
             out += ["--ttl", v]
         elif opt in ("-o", "--os") and not iso_mode:
             if os_given:
@@ -420,6 +434,9 @@ def parse_create(ctx, args, iso_mode):
         i += 1
     if vm is None:
         raise Denied("VM name required")
+    cap = limits_for(ctx["user"])["max_ttl"]
+    if cap and not ttl_given:
+        raise Denied("your VMs need --ttl, at most %s (max_ttl in %s)" % (cap, LIMITS))
     if ctx.get("iso_fd") is not None:
         out = (["--iso"] if iso_mode else ["-o"]) + ["@ISO@"] + out
         if not disk_given:
@@ -496,6 +513,16 @@ def decide_user(ctx, argv):
         protected(rest[0])
         ctx.update(vm=rest[0], mutating=True)
         return ["delete", rest[0]]
+    if cmd == "ttl" and len(plain) in (1, 2) and not any(a.startswith("-") for a in plain):
+        own_vm(ctx, plain[0])
+        if len(plain) == 2:
+            cap = limits_for(ctx["user"])["max_ttl"]
+            if plain[1] != "off":
+                check_ttl(ctx, plain[1], "the TTL")
+            elif cap:
+                raise Denied("your VMs must keep a TTL of at most %s (max_ttl in %s): dcvm ttl %s %s" % (cap, LIMITS, plain[0], cap))
+            ctx.update(vm=plain[0], mutating=True)
+        return [cmd] + plain + json_flag
     if cmd in ("protect", "unprotect") and len(plain) == 1:
         own_vm(ctx, plain[0])
         ctx.update(vm=plain[0], mutating=True)
@@ -534,7 +561,7 @@ def decide_user(ctx, argv):
 # Every command the dcvm script routes, so a typo is told apart from an admin's command.
 COMMANDS = {"create", "create-iso", "delete", "list", "status", "start", "stop", "restart", "console", "network",
             "backup", "restore", "storage", "storage-cleanup", "template", "mirror", "fix-lock", "info", "whoami",
-            "protect", "unprotect", "reap", "user", "owner", "doctor", "self-update", "update", "uninstall"}
+            "protect", "unprotect", "ttl", "reap", "user", "owner", "doctor", "self-update", "update", "uninstall"}
 TEMPLATE_SUBS = {"list", "check", "best", "download", "status", "verify"}
 SUBCOMMANDS = {
     "network": {"show", "info", "status", "start", "stop", "restart", "leases", "bridge", "ip-forwarding", "ipfwd",
@@ -551,6 +578,7 @@ USAGE = {
     "info": "dcvm info <vm> [--json]",
     "protect": "dcvm protect <vm>",
     "unprotect": "dcvm unprotect <vm>",
+    "ttl": "dcvm ttl <vm> [<90m|2h|3d>|off] [--json]",
     "fix-lock": "dcvm fix-lock <vm> [--verbose]",
     "network ports add": "dcvm network ports add <vm> [--dry-run]",
     "network ports remove": "dcvm network ports remove <vm> [--dry-run]",
@@ -1108,6 +1136,8 @@ def admin_vms(argv):
     if argv[:1] in (["create"], ["create-iso"]) and len(argv) > 1 and not argv[1].startswith("-"):
         names = argv[1].split(",")
     elif pos[:1] in (["delete"], ["owner"], ["protect"], ["unprotect"], ["start"], ["stop"], ["restart"], ["fix-lock"]):
+        names = pos[1:2]
+    elif pos[:1] == ["ttl"] and len(pos) == 3:
         names = pos[1:2]
     elif pos[:2] == ["backup", "create"]:
         names = pos[2:3]
