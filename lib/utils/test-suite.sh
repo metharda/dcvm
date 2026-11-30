@@ -3415,6 +3415,61 @@ test_backup_import_static_ip() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2030,SC2031,SC2034 # each run is a subshell; the quota vars are read by within_quota
+test_backup_restore_lock_and_iso() {
+  local t ts=20260101_120000 r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1" "$t/st/vms" "$t/pkg"
+  echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <memory unit='KiB'>1048576</memory>\n  <vcpu>1</vcpu>\n  <devices>\n    <disk type='file' device='disk'><source file='x'/></disk>\n  </devices>\n</domain>\n" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  truncate -s $((1024 * 1024 * 1024 + 1)) "$t/vms/vm1/installer.iso"
+  printf 'owner_uid=1001\ndisk_gb=22\n' >"$t/st/vms/vm1"
+  echo 1001 >"$t/backups/vm1-$ts/owner"
+  echo "shut off" >"$t/state"
+  printf ' -    vm1    shut off\n' >"$t/list"
+  (
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    qemu-img() { echo '{"virtual-size": 10737418240}'; }
+    DCVM_STATE_DIR="$t/st" DCVM_CALLER_ROLE=user DCVM_CALLER_UID=1001 DCVM_QUOTA_LIMITS="8 16384 200" DCVM_VM_LOCKS=vm1
+    restore_vm vm1 "$ts" true </dev/null >"$t/out-iso" 2>&1
+  )
+  [ "$(DCVM_STATE_DIR="$t/st" registry_get vm1 disk_gb)" = 12 ] && r+="iso-kept "
+  cp "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2" "$t/pkg/vm9-disk-$ts.qcow2"
+  sed 's/vm1/vm9/' "$t/backups/vm1-$ts/vm1-config-$ts.xml" >"$t/pkg/vm9-config-$ts.xml"
+  tar -czf "$t/pkg.tar.gz" -C "$t/pkg" .
+  import() {
+    rm -rf "$t/backups/vm9-$ts" "$t/defined.xml"
+    (
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      flock() { command flock -n "${@: -1}"; }
+      ssh_setup_vm() { :; }
+      DCVM_STATE_DIR="$t/st" DCVM_CALLER_ROLE=admin
+      eval "$1"
+      import_backup "$t/pkg.tar.gz" </dev/null >"$t/out" 2>&1
+    )
+  }
+  if command -v flock >/dev/null 2>&1; then
+    mkdir -p "$t/st/run/locks"
+    flock "$t/st/run/locks/vm-vm9" sleep 2 &
+    sleep 0.5
+    import 'unset DCVM_VM_LOCKS'
+    [ ! -e "$t/defined.xml" ] && grep -q 'Another operation on vm9' "$t/out" && r+="import-waits "
+    import 'DCVM_VM_LOCKS=vm9'
+    [ -e "$t/defined.xml" ] && r+="server-held "
+    wait
+  else
+    r+="import-waits server-held "
+  fi
+  if [ "$r" = "iso-kept import-waits server-held " ]; then
+    log_test "PASS" "backup restore keeps a staged ISO charged; an import without a new name takes its VM's lock (#209 #210)"
+  else
+    log_test "FAIL" "backup restore keeps a staged ISO charged; an import without a new name takes its VM's lock (#209 #210)" "$r; $(tail -2 "$t/out-iso" | tr '\n' ' '); $(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317 # stubs
 test_backup_delete_one_arg_ids() {
   local t a=20260101_100000 b=20260101_120000 ts r=""
@@ -4028,7 +4083,7 @@ test_socket_admin_locks_and_iso() {
     log_test "SKIP" "socket server admin locks and ISO quota (python3 not installed)"
     return
   fi
-  local t out r="" w want="admin-vms admin-locks short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
+  local t out r="" w want="admin-vms admin-locks module-locks short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
   t=$(mktemp -d)
   mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
   printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
@@ -4070,6 +4125,13 @@ def waits(argv):
     return ran[-1] - t0 >= 0.5
 if waits(["create", "zz1,web", "-f"]) and waits(["backup", "restore", "web", "--yes"]) and waits(["start", "web"]):
     print("admin-locks")
+def env(argv):
+    ctx = admin()
+    s.admin_argv(ctx, argv)
+    return s.module_env(ctx, {}).get("DCVM_VM_LOCKS")
+if env(["backup", "import", t + "/pkg.tar.gz"]) is None and env(["backup", "import", t + "/pkg.tar.gz", "new1"]) == "new1" and \
+        env(["create", "zz1,web", "-f"]) == "zz1 web" and s.module_env(dict(user(), vm="web", lock="backup-4242-web"), {}).get("DCVM_VM_LOCKS") is None:
+    print("module-locks")
 real_write = os.write
 os.write = lambda fd, b: real_write(fd, bytes(b[:1000]))
 try:
@@ -6802,8 +6864,8 @@ test_create_undo_and_name_lock() {
     mkdir -p "$t/run/locks"
     flock "$t/run/locks/vm-web" sleep 2 &
     sleep 0.5
-    lock() { (unset DCVM_CALLER_ROLE && DCVM_STATE_DIR="$t" && flock() { command flock -n "${@: -1}"; } && eval "$1") >/dev/null 2>&1; }
-    ! lock 'lock_vm_name web' && lock 'DCVM_CALLER_ROLE=user lock_vm_name web' && r+="held "
+    lock() { (unset DCVM_CALLER_ROLE DCVM_VM_LOCKS && DCVM_STATE_DIR="$t" && flock() { command flock -n "${@: -1}"; } && eval "$1") >/dev/null 2>&1; }
+    ! lock 'lock_vm_name web' && lock 'DCVM_CALLER_ROLE=user DCVM_VM_LOCKS="db web" lock_vm_name web' && r+="held "
     wait
     lock 'lock_vm_name web' && r+="free "
   else
@@ -7027,6 +7089,7 @@ test_common_functions() {
   test_backup_legacy_base_probe
   test_backup_ssh_setup_untrusted_guest
   test_backup_import_static_ip
+  test_backup_restore_lock_and_iso
   test_backup_delete_one_arg_ids
   test_backup_server_quota_and_ids
   test_user_remove_and_owner_hint

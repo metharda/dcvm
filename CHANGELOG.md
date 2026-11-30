@@ -12,6 +12,11 @@ history, so the commit or PR is listed for each release.
 
 ## [Unreleased]
 
+### Fixed
+
+- An admin's `backup import` without a new name, and root's own `backup restore` and `backup import`, wait for the VM's lock, so they can't race a user's command on the same VM (#209)
+- Restoring a VM made from a user's ISO keeps the staged ISO on the user's disk quota (#210)
+
 ## [0.9.13] - 2026-11-25
 
 ### Added
