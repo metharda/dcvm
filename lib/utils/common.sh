@@ -1532,9 +1532,9 @@ within_quota() {
   return $rc
 }
 
-# The server's per-VM lock. Root runs modules directly; for anyone else the server already holds it.
+# The server's per-VM lock, unless the server already holds it for this request.
 lock_vm_name() {
-  [ -z "${DCVM_CALLER_ROLE:-}" ] || return 0
+  [[ " ${DCVM_VM_LOCKS:-} " != *" $1 "* ]] || return 0
   local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   [ -z "${VM_LOCK_FD:-}" ] || exec {VM_LOCK_FD}>&-

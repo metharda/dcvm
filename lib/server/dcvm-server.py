@@ -721,6 +721,9 @@ def module_env(ctx, req):
     env["DCVM_ORIGIN"] = ctx["origin"]
     if ctx.get("quota_limits"):
         env["DCVM_QUOTA_LIMITS"] = ctx["quota_limits"]
+    if ctx.get("vm") and not ctx.get("lock"):
+        # The per-VM locks execute() holds; the module takes any other VM's itself.
+        env["DCVM_VM_LOCKS"] = " ".join(ctx.get("vms") or [ctx["vm"]])
     return env
 
 
@@ -1115,7 +1118,7 @@ def admin_vms(argv):
         rest = pos[1:] if pos[0] == "restore" else pos[2:]
         names = rest[2:3] or rest[:1]
     elif pos[:2] == ["backup", "import"]:
-        # ponytail: without a new name the target is named inside the archive; only the restore's staging is then per-process.
+        # Without a new name the target is named inside the archive; the module's restore takes its lock.
         names = pos[3:4]
     elif pos[:2] == ["network", "ports"] and pos[2:3] in (["add"], ["remove"]) or pos[:2] == ["network", "vnc"] and pos[2:3] in (["enable"], ["disable"]):
         names = pos[3:4]
