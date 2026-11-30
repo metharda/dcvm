@@ -257,6 +257,8 @@ control over libvirt options.
 | [Operations](docs/operations.md) | Reading the checks, reboots, updates, logs, settings, troubleshooting |
 | [Security](docs/security.md) | Threat model, credentials, network exposure, hardening |
 | [Architecture](docs/architecture.md) | Components, the create flow, design decisions |
+| [Compatibility](docs/compatibility.md) | What stays stable through 1.x: commands, flags, JSON, exit statuses and error codes, config, files, the socket protocol |
+| [Non-goals](docs/non-goals.md) | What dcvm will not become, and what to use instead |
 | [Development](docs/development.md) | Repository layout, workflow, re-recording these demos |
 | [Examples](docs/examples/) | Web, database, Docker and networking walkthroughs |
 | [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) | Release notes and how to contribute |

@@ -67,7 +67,9 @@ Admin only: `network` (start, stop, config, DHCP), `ports setup`/`rules`/`test`/
 `restore --base`, `storage`, `doctor`, `self-update`, `uninstall`, `user`, `owner`, `reap`,
 `fix-lock --all`, `delete --all`, and several VMs in one `create`.
 
-A user who tries anything else gets exit status 77 and a message that says why.
+A user who tries anything else is refused with a message that says why: exit
+status 77 when the role may not do it or a quota is in the way, 2 for a bad
+argument (all statuses and error codes: [Compatibility](compatibility.md#errors)).
 A VM that isn't theirs gets the same answer as one that doesn't exist.
 `dcvm <command> --help` works for everyone and never runs the command.
 
@@ -144,7 +146,10 @@ dcvm delete t1 --yes
   protected VM is deleted too, and a VM busy with another command waits for
   the next run). `dcvm ttl <vm> 2h` renews the lease from now.
 - `dcvm list --json`, `dcvm info <vm> --json` and `dcvm whoami --json` give
-  state for scripts.
+  state for scripts. Every JSON object has `"api": 1`; a failed `--json`
+  command prints `{"api":1,"error":{"code":...,"message":...}}` instead, and
+  the exit status and code are stable ([Compatibility](compatibility.md)).
+  `dcvm version --json` lists the optional features (`extensions`).
 - An agent in a sandbox that blocks `sudo` (the "no new privileges" flag)
   still works: dcvm talks to a socket, not to sudo.
 - An agent on another machine can log in to the host over SSH with an
