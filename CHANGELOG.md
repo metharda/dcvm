@@ -12,6 +12,14 @@ history, so the commit or PR is listed for each release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Two creates naming the same new static `--ip` at the same time no longer both get it: the second is refused while the first is still running (#212)
+
+### Security
+
+- A VM whose SSH never answers no longer keeps the first cloud-init seed (password hashes, keys) attached: dcvm swaps in the copy without `user-data` after 30 minutes anyway (#211)
+
 ## [0.9.13] - 2026-11-25
 
 ### Added
