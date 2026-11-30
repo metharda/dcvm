@@ -19,7 +19,9 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   (`dcvm exec t1 -- cloud-init status --wait` waits for them). If SSH doesn't
   answer within 10 minutes it exits 1 with `"ready":false`; the VM still exists.
 - `--ttl` deletes the VM by itself (`90m`, `2h`, `3d`), so a crashed run leaves
-  nothing behind. The reaper runs every 5 minutes.
+  nothing behind. The reaper runs every 5 minutes and deletes protected VMs
+  too. `dcvm ttl t1 2h` renews it from now, `dcvm ttl t1 off` removes it (unless
+  an admin set `max_ttl`), `dcvm ttl t1 --json` shows `{"name","expires"}`.
 - `dcvm exec`, `dcvm ssh` and `dcvm cp` use your own SSH key (`~/.ssh`); dcvm
   creates one if you have none. `exec` joins its arguments into one remote
   command line, so quote it as one string. `cp` of a folder into a folder

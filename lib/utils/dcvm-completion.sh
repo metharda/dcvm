@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 _dcvm_commands() {
-  echo "create create-iso delete list status info start stop restart console ssh exec cp protect unprotect network backup restore template storage doctor fix-lock user owner whoami reap self-update uninstall version help"
+  echo "create create-iso delete list status info start stop restart console ssh exec cp protect unprotect ttl network backup restore template storage doctor fix-lock user owner whoami reap self-update uninstall version help"
 }
 
 # dcvm's own VMs, as the caller may see them (other libvirt domains and other users' VMs are left out).
@@ -100,6 +100,11 @@ _dcvm_completion() {
   case "$cmd" in
   info | protect | unprotect | ssh | exec | fix-lock | restore)
     [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "$(_dcvm_vm_list)" -- "$cur"))
+    ;;
+
+  ttl)
+    [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "$(_dcvm_vm_list)" -- "$cur"))
+    [[ ${COMP_CWORD} -eq 3 ]] && COMPREPLY=($(compgen -W "1h 1d off --json" -- "$cur"))
     ;;
 
   delete | start | stop | restart | console)

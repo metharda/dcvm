@@ -62,6 +62,7 @@ VMs:
   info <vm> [--json]            State, IP, login user, owner of one VM
   ssh | exec | cp               Use a VM over SSH with your key (dcvm ssh --help)
   protect | unprotect <vm>      Refuse delete and restore until unprotected
+  ttl <vm> [2h|off]             Show, renew from now or remove a VM's expiry (--json)
 
 Network:
   network                       Network, DHCP leases, static IPs and port forwards
@@ -133,7 +134,7 @@ route_command() {
   fix-lock)
     exec "$LIB_DIR/utils/fix-lock.sh" "$@"
     ;;
-  info | whoami | protect | unprotect | reap | user | owner)
+  info | whoami | protect | unprotect | ttl | reap | user | owner)
     exec "$LIB_DIR/core/access.sh" "$command" "$@"
     ;;
   ssh | exec | cp)

@@ -12,11 +12,21 @@ history, so the commit or PR is listed for each release.
 
 ## [Unreleased]
 
+### Added
+
+- `dcvm ttl <vm> <90m|2h|3d>` renews a VM's expiry from now, `dcvm ttl <vm> off` removes it and `dcvm ttl <vm>` shows it (`--json` too); users can do this on their own VMs (#206)
+- `max_ttl` in `/etc/dcvm/limits.conf` (global or `user.<name>.max_ttl`, e.g. `7d`): users' VMs then need a `--ttl` of at most that, renewals are capped and `dcvm ttl <vm> off` is refused (#206)
+
+### Changed
+
+- The reaper deletes an expired VM even when it is protected; `protect` only guards against a manual `delete` or `restore` (#206)
+
 ### Fixed
 
 - Two creates naming the same new static `--ip` at the same time no longer both get it: the second is refused while the first is still running (#212)
 - An admin's `backup import` without a new name, and root's own `backup restore` and `backup import`, wait for the VM's lock, so they can't race a user's command on the same VM (#209)
 - Restoring a VM made from a user's ISO keeps the staged ISO on the user's disk quota (#210)
+- The reaper no longer deletes a VM whose TTL was renewed while it waited for the VM's lock (#206)
 
 ### Security
 
