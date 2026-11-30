@@ -40,6 +40,8 @@ dcvm create myvm -f -p password123 --ip 10.10.10.50
   DHCP range; `dcvm delete` removes the reservation. VMs created by older
   versions have no reservation: prefer addresses outside the DHCP range (`.2`-`.9` or
   `.201`-`.254`) for them.
+- While a create is claiming an address, another create naming the same one
+  is refused; run it again once the first is done.
 
 ### Custom ISO VMs
 For custom ISO installations, static IP is noted during creation but must be configured manually inside the VM during OS installation.

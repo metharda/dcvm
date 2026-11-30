@@ -50,9 +50,12 @@ The VM's `cloud-init/` folder is created with mode 700 (root only).
 `cloud-init.iso`, built from it, is the VM's seed CD-ROM. Once the VM is
 created, dcvm replaces it with a copy without `user-data` (same instance-id
 and network config, so cloud-init doesn't run again), and swaps it into the
-running VM as soon as SSH answers; until then (or until the VM is next powered
-off, if SSH never answers) the VM user can read the first seed. At the end of
-its first boot the guest deletes cloud-init's own copies of the `user-data`.
+running VM as soon as SSH answers. cloud-init reads the seed early in the
+first boot, before SSH comes up, so if SSH never answers (a broken image, no
+network) dcvm swaps it in after 30 minutes anyway. Until then the VM user can
+read the first seed; a VM powered off and started again gets the scrubbed copy.
+A later VM of the same name is never touched. At the end of its first boot the
+guest deletes cloud-init's own copies of the `user-data`.
 
 **SSH keys.** Unless you pass `--without-ssh-key`, dcvm adds the creator's
 public key to the VM user's `authorized_keys`: for root, `~/.ssh/id_rsa.pub`
