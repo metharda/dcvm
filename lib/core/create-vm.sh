@@ -1754,7 +1754,7 @@ main() {
     if ! validate_vm_name "$VM_NAME"; then
       exit 1
     fi
-    lock_vm_name "$VM_NAME" || exit 1
+    lock_vm_name "$VM_NAME" || exit
     if check_vm_exists "$VM_NAME"; then
       print_error "VM $VM_NAME already exists"
       exit 1

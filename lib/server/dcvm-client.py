@@ -203,7 +203,7 @@ def recv_exact(conn, n):
 
 def main(argv):
     global JSON
-    JSON = argv[:1] in (["create"], ["create-iso"], ["info"], ["list"], ["whoami"]) and "--json" in argv
+    JSON = argv[:1] in (["create"], ["create-iso"], ["info"], ["list"], ["ttl"], ["whoami"]) and "--json" in argv
     argv, secrets = pull_secrets(argv)
     files = Files()
     argv = attach_files(argv, files)

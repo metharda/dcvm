@@ -54,7 +54,8 @@ On their own VMs:
 | `start`, `stop`, `restart` | One VM, or `--all` of theirs; `stop <vm> --force` powers off a guest that ignores the shutdown request |
 | `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key |
 | `delete` | Without a terminal it needs `--yes` |
-| `protect`, `unprotect` | A protected VM refuses `delete` and `restore` |
+| `protect`, `unprotect` | A protected VM refuses `delete` and `restore`; its TTL still deletes it |
+| `ttl` | `ttl <vm>` shows the expiry, `ttl <vm> 2h` renews it from now, `ttl <vm> off` removes it (refused under `max_ttl`); `--json` |
 | `backup create`, `list`, `delete`, `restore`, `export` | Only their own backups. `delete <vm>` picks from a list (needs a terminal); `delete <vm> <id>` takes a backup ID or `latest` and doesn't ask; restoring over a VM without a terminal needs `--yes`. `export` writes to a file in the user's own folder and keeps the VM's `authorized_keys` (root never opens a user's disk) |
 | `network ports add`, `remove`, `show` | Forwards SSH and HTTP for one VM from dcvm's port ranges; `add` and `remove` take `--dry-run` |
 | `network vnc enable`, `disable`, `status` | VNC gets a random password, shown only to the VM's owner |
@@ -100,17 +101,30 @@ disk_gb=200
 # one user
 user.alice.vms=10
 user.alice.memory_mb=32768
+
+# optional: every VM of a user must expire within this time
+max_ttl=7d
+user.alice.max_ttl=30d
 ```
 
-The values above are the defaults when the file doesn't exist. A request that
+The values above are the defaults when the file doesn't exist (`max_ttl` is
+unset by default: users may create VMs that never expire). A request that
 would go over a limit is refused before anything is created.
+
+`max_ttl` takes a duration like `--ttl` (`90m`, `2h`, `3d`). With it set, a
+user's `create` and `create-iso` need a `--ttl` of at most that,
+`dcvm ttl <vm> <duration>` is capped at it, and `dcvm ttl <vm> off` is refused.
+It doesn't change VMs that already exist: one created without a TTL before
+`max_ttl` was set keeps none until its owner or an admin sets one. Admins and
+root are not limited.
 
 `disk_gb` covers a user's backups too: the VMs' disk sizes plus what their
 backups take on disk (compressed, rounded up to whole GB). `dcvm backup create`
 needs room for the VM disk's allocated size until the backup is written (the
 finished backup is usually much smaller), and is checked before the oldest
 backup is rotated away. When it doesn't fit, free space with
-`dcvm backup delete <vm>`.
+`dcvm backup delete <vm>`. The installer ISO of a `create-iso` VM stays in the
+VM's folder and counts as well, also after the VM is restored.
 
 ## Agents
 
@@ -127,8 +141,8 @@ dcvm delete t1 --yes
   the option. The password comes from `DCVM_PASSWORD`.
 - `--ttl` (`90m`, `2h`, `3d`) deletes the VM by itself; `dcvm-reaper.timer`
   checks every 5 minutes, so a crashed agent leaves nothing behind (a
-  protected VM is skipped, and a VM busy with another command waits for the
-  next run).
+  protected VM is deleted too, and a VM busy with another command waits for
+  the next run). `dcvm ttl <vm> 2h` renews the lease from now.
 - `dcvm list --json`, `dcvm info <vm> --json` and `dcvm whoami --json` give
   state for scripts.
 - An agent in a sandbox that blocks `sudo` (the "no new privileges" flag)
@@ -161,7 +175,8 @@ and progress look the same as for root; Ctrl-C asks the server to stop, and
 a command that changes a VM finishes safely first.
 
 Root doesn't use the socket: `sudo -i` then `dcvm …` runs the scripts
-directly, as before.
+directly, as before. They take the same per-VM locks, so root's create,
+restore or import waits for a user's command on that VM.
 
 ## Audit log
 

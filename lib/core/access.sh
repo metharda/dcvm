@@ -58,29 +58,61 @@ set_protected() {
   fi
 }
 
+vm_ttl() {
+  local vm="$1" value="$2" json="$3" secs expires
+  if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
+    die not-found "No VM named $vm"
+  fi
+  if [ -n "$value" ]; then
+    if [ "$value" = off ]; then
+      expires=""
+    elif secs=$(ttl_seconds "$value"); then
+      expires=$(($(date +%s) + secs))
+    else
+      die invalid-argument "The TTL must look like 90m, 2h or 3d (at most 3650d), or off"
+    fi
+    lock_vm_name "$vm" || return 1
+    [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
+    registry_set "$vm" "expires=$expires" || return 1
+  else
+    expires=$(registry_get "$vm" expires)
+  fi
+  if [ "$json" = --json ]; then
+    printf '{"api":%s,"name":%s,"expires":%s}\n' "$DCVM_API" "$(json_str "$vm")" "${expires:-null}"
+  elif [ -z "$value" ]; then
+    echo ""
+    ui_kv "VM" "$vm" "Expires" "$([ -n "$expires" ] && date -d "@$expires" '+%Y-%m-%d %H:%M' || echo never)"
+    echo ""
+  elif [ -n "$expires" ]; then
+    ui_done ok "$vm expires $(date -d "@$expires" '+%Y-%m-%d %H:%M')" "then the reaper deletes it, even if protected; renew with: dcvm ttl $vm <duration>"
+  else
+    ui_done ok "$vm no longer expires"
+  fi
+}
+
 reap_expired() {
-  local f vm expires now count=0
+  local f vm expires lockfd count=0
+  local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
+  locks=${locks:-/run/dcvm/locks}
   # Without libvirt every VM looks gone, and its folder and record would be lost.
   virsh list --all --name >/dev/null 2>&1 || {
     echo "dcvm reap: libvirt is not answering; trying again next run" >&2
     return 1
   }
-  now=$(date +%s)
+  mkdir -p -m 700 "$locks" || return 1
   for f in "${DCVM_STATE_DIR:-/var/lib/dcvm}"/vms/*; do
     [ -f "$f" ] || continue
     vm=${f##*/}
-    expires=$(registry_get "$vm" expires)
-    [[ "$expires" =~ ^[0-9]+$ ]] && [ "$expires" -le "$now" ] || continue
-    if [ "$(registry_get "$vm" protected)" = 1 ]; then
-      continue
-    fi
+    ttl_ended "$vm" || continue
     # The server holds this lock while a user works on the VM; a busy VM waits for the next run.
+    # Checked again under the lock: a dcvm ttl that renewed it meanwhile wins.
     # delete-vm.sh also clears what a VM already gone from libvirt left: folder, static IP, port forwards.
-    mkdir -p -m 700 /run/dcvm/locks
-    if flock -n "/run/dcvm/locks/vm-$vm" "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
+    exec {lockfd}>>"$locks/vm-$vm"
+    if flock -n "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) && "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
       count=$((count + 1))
       log_to_file "/var/log/dcvm-reaper.log" "deleted $vm (ttl ended $(date -d "@$expires" -Is))" 2>/dev/null
     fi
+    exec {lockfd}>&-
   done
   [ "$count" -gt 0 ] && echo "dcvm reap: deleted $(plural "$count" VM) whose time ran out"
   return 0
@@ -188,7 +220,8 @@ usage() {
   info) echo "Usage: dcvm info <vm> [--json]     State, IP, login user, owner, resources, expiry" ;;
   whoami) echo "Usage: dcvm whoami [--json]        Your dcvm user and role (root, admin or user)" ;;
   protect | unprotect) echo "Usage: dcvm protect <vm> | dcvm unprotect <vm>    A protected VM refuses delete and restore" ;;
-  reap) echo "Usage: dcvm reap                  Delete VMs whose --ttl has passed (admins; the timer runs it every 5 minutes)" ;;
+  ttl) echo "Usage: dcvm ttl <vm> [<90m|2h|3d>|off] [--json]    Show the VM's expiry, renew it from now, or remove it; the reaper deletes the VM then, even if protected" ;;
+  reap) echo "Usage: dcvm reap                  Delete VMs whose TTL has passed, protected or not (admins; the timer runs it every 5 minutes)" ;;
   user) echo "Usage: dcvm user add <user> [--admin] | remove <user> | list    Who may use dcvm without root (admins)" ;;
   owner) echo "Usage: dcvm owner <vm> <user>     Hand a VM to another user (admins)" ;;
   esac
@@ -210,6 +243,16 @@ main() {
     ;;
   protect) set_protected "${1:?Usage: dcvm protect <vm>}" 1 ;;
   unprotect) set_protected "${1:?Usage: dcvm unprotect <vm>}" 0 ;;
+  ttl)
+    local a args=() json=""
+    for a in "$@"; do
+      if [ "$a" = --json ]; then json=--json; else args+=("$a"); fi
+    done
+    if [ ${#args[@]} -lt 1 ] || [ ${#args[@]} -gt 2 ]; then
+      die invalid-argument "Usage: dcvm ttl <vm> [<90m|2h|3d>|off] [--json]"
+    fi
+    vm_ttl "${args[0]}" "${args[1]:-}" "$json"
+    ;;
   reap)
     require_admin
     reap_expired

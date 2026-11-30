@@ -2658,6 +2658,38 @@ test_static_ip_reservation() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # globals read by claim_static_ip; stubs
+test_static_ip_concurrent_claim() {
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/config/network"
+  create() {
+    (
+      DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state" NETWORK_SUBNET=10.10.10
+      virsh() { :; }
+      get_vm_mac() { :; }
+      claim_static_ip "$1" 10.10.10.50 2>/dev/null || exit 1
+      sleep 1
+      echo 'IP="10.10.10.50"' >"$t/config/network/$1.conf"
+      echo "$1" >>"$t/won"
+    )
+  }
+  create vm1 &
+  create vm2 &
+  wait
+  [ "$(grep -c . "$t/won" 2>/dev/null)" = 1 ] && r+="one "
+  ! create vm3 && r+="held "
+  # The lock goes with the create that held it: once the address is free again, it can be claimed.
+  rm -f "$t"/config/network/*.conf
+  create vm3 && r+="freed"
+  if [ "$r" = "one held freed" ]; then
+    log_test "PASS" "two creates naming the same new --ip at once: only one gets it (#212)"
+  else
+    log_test "FAIL" "two creates naming the same new --ip at once: only one gets it (#212)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 installer_packages() {
   local line
   line=$(grep -m1 "^  local $1_packages=(" "$SCRIPT_DIR/../installation/install-dcvm.sh") || return 1
@@ -3415,6 +3447,61 @@ test_backup_import_static_ip() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2030,SC2031,SC2034 # each run is a subshell; the quota vars are read by within_quota
+test_backup_restore_lock_and_iso() {
+  local t ts=20260101_120000 r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1" "$t/st/vms" "$t/pkg"
+  echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <memory unit='KiB'>1048576</memory>\n  <vcpu>1</vcpu>\n  <devices>\n    <disk type='file' device='disk'><source file='x'/></disk>\n  </devices>\n</domain>\n" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  truncate -s $((1024 * 1024 * 1024 + 1)) "$t/vms/vm1/installer.iso"
+  printf 'owner_uid=1001\ndisk_gb=22\n' >"$t/st/vms/vm1"
+  echo 1001 >"$t/backups/vm1-$ts/owner"
+  echo "shut off" >"$t/state"
+  printf ' -    vm1    shut off\n' >"$t/list"
+  (
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    qemu-img() { echo '{"virtual-size": 10737418240}'; }
+    DCVM_STATE_DIR="$t/st" DCVM_CALLER_ROLE=user DCVM_CALLER_UID=1001 DCVM_QUOTA_LIMITS="8 16384 200" DCVM_VM_LOCKS=vm1
+    restore_vm vm1 "$ts" true </dev/null >"$t/out-iso" 2>&1
+  )
+  [ "$(DCVM_STATE_DIR="$t/st" registry_get vm1 disk_gb)" = 12 ] && r+="iso-kept "
+  cp "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2" "$t/pkg/vm9-disk-$ts.qcow2"
+  sed 's/vm1/vm9/' "$t/backups/vm1-$ts/vm1-config-$ts.xml" >"$t/pkg/vm9-config-$ts.xml"
+  tar -czf "$t/pkg.tar.gz" -C "$t/pkg" .
+  import() {
+    rm -rf "$t/backups/vm9-$ts" "$t/defined.xml"
+    (
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      flock() { command flock -n "${@: -1}"; }
+      ssh_setup_vm() { :; }
+      DCVM_STATE_DIR="$t/st" DCVM_CALLER_ROLE=admin
+      eval "$1"
+      import_backup "$t/pkg.tar.gz" </dev/null >"$t/out" 2>&1
+    )
+  }
+  if command -v flock >/dev/null 2>&1; then
+    mkdir -p "$t/st/run/locks"
+    flock "$t/st/run/locks/vm-vm9" sleep 2 &
+    sleep 0.5
+    import 'unset DCVM_VM_LOCKS'
+    [ ! -e "$t/defined.xml" ] && grep -q 'Another operation on vm9' "$t/out" && r+="import-waits "
+    import 'DCVM_VM_LOCKS=vm9'
+    [ -e "$t/defined.xml" ] && r+="server-held "
+    wait
+  else
+    r+="import-waits server-held "
+  fi
+  if [ "$r" = "iso-kept import-waits server-held " ]; then
+    log_test "PASS" "backup restore keeps a staged ISO charged; an import without a new name takes its VM's lock (#209 #210)"
+  else
+    log_test "FAIL" "backup restore keeps a staged ISO charged; an import without a new name takes its VM's lock (#209 #210)" "$r; $(tail -2 "$t/out-iso" | tr '\n' ' '); $(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317 # stubs
 test_backup_delete_one_arg_ids() {
   local t a=20260101_100000 b=20260101_120000 ts r=""
@@ -4028,7 +4115,7 @@ test_socket_admin_locks_and_iso() {
     log_test "SKIP" "socket server admin locks and ISO quota (python3 not installed)"
     return
   fi
-  local t out r="" w want="admin-vms admin-locks short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
+  local t out r="" w want="admin-vms admin-locks module-locks short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
   t=$(mktemp -d)
   mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
   printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
@@ -4070,6 +4157,13 @@ def waits(argv):
     return ran[-1] - t0 >= 0.5
 if waits(["create", "zz1,web", "-f"]) and waits(["backup", "restore", "web", "--yes"]) and waits(["start", "web"]):
     print("admin-locks")
+def env(argv):
+    ctx = admin()
+    s.admin_argv(ctx, argv)
+    return s.module_env(ctx, {}).get("DCVM_VM_LOCKS")
+if env(["backup", "import", t + "/pkg.tar.gz"]) is None and env(["backup", "import", t + "/pkg.tar.gz", "new1"]) == "new1" and \
+        env(["create", "zz1,web", "-f"]) == "zz1 web" and s.module_env(dict(user(), vm="web", lock="backup-4242-web"), {}).get("DCVM_VM_LOCKS") is None:
+    print("module-locks")
 real_write = os.write
 os.write = lambda fd, b: real_write(fd, bytes(b[:1000]))
 try:
@@ -4943,7 +5037,7 @@ test_help_never_acts() {
   done
   for f in "delete web --help" "start web -h" "stop all --help" "backup create web --help" "restore web --help" \
     "network stop --help" "network ports clear --help" "network dhcp renew --help" "network vnc enable web -h" \
-    "fix-lock web --help" "storage --help" "uninstall --help" "reap --help" "owner web bob --help" \
+    "fix-lock web --help" "storage --help" "uninstall --help" "reap --help" "ttl web 2h --help" "owner web bob --help" \
     "template download ubuntu --help" "create web -p x --help" "self-update --help" "list --help" \
     "delete web -- --help" "cp web:/etc/hosts --help" "exec web --help" "ssh web -h"; do
     # shellcheck disable=SC2086
@@ -5401,17 +5495,26 @@ test_create_scrubs_seed() {
     # A VM of the same name made later has another UUID: the old job leaves its CD-ROM alone.
     echo u-2 >"$t/uuid"
     swap_cloud_init_seed seedtest sda "$t/vms/seedtest/cloud-init.iso" u-1 || echo gone >"$t/gone"
+    # SSH never answers: once the tries run out the seed is swapped all the same, unless the VM is gone.
+    mv "$t/virsh" "$t/virsh-ssh"
+    wait_for_vm() { return 1; }
+    echo u-1 >"$t/uuid"
+    swap_cloud_init_seed seedtest sda "$t/vms/seedtest/cloud-init.iso" u-1
+    echo u-2 >"$t/uuid"
+    swap_cloud_init_seed seedtest sda "$t/vms/seedtest/cloud-init.iso" u-1 || echo gone >"$t/gone-nossh"
   )
   grep -q 'instance-id: seedtest-1' "$t/vms/seedtest/cloud-init.iso" && ! grep -q 'secret-hash\|first-seed' "$t/vms/seedtest/cloud-init.iso" &&
     grep -q secret-hash "$t/vms/seedtest/cloud-init/user-data" && r+="iso "
-  [ "$(cat "$t/virsh" 2>/dev/null)" = "change-media seedtest sda --eject --live --force
-change-media seedtest sda $t/vms/seedtest/cloud-init.iso --insert --live" ] && [ "$(cat "$t/detached")" = swap_cloud_init_seed ] && [ -f "$t/gone" ] && r+="swap "
+  local swapped="change-media seedtest sda --eject --live --force
+change-media seedtest sda $t/vms/seedtest/cloud-init.iso --insert --live"
+  [ "$(cat "$t/virsh-ssh" 2>/dev/null)" = "$swapped" ] && [ "$(cat "$t/detached")" = swap_cloud_init_seed ] && [ -f "$t/gone" ] && r+="swap "
+  [ "$(cat "$t/virsh" 2>/dev/null)" = "$swapped" ] && [ -f "$t/gone-nossh" ] && r+="nossh "
   generate_test_userdata tester n "" "$t/ud"
   grep -q '^  - rm -f /var/lib/cloud/instance/user-data.txt\* .*obj.pkl' "$t/ud" && r+="guest"
-  if [ "$r" = "iso swap guest" ]; then
-    log_test "PASS" "create: the cloud-init seed loses its user-data once the guest has read it"
+  if [ "$r" = "iso swap nossh guest" ]; then
+    log_test "PASS" "create: the cloud-init seed loses its user-data once the guest has read it, even if SSH never answers (#211)"
   else
-    log_test "FAIL" "create: the cloud-init seed loses its user-data once the guest has read it" "$r"
+    log_test "FAIL" "create: the cloud-init seed loses its user-data once the guest has read it, even if SSH never answers (#211)" "$r"
   fi
   rm -rf "$t"
 }
@@ -6029,6 +6132,149 @@ test_static_ip_reason() {
 }
 
 # shellcheck disable=SC2317 # stubs
+test_ttl_command() {
+  local t r="" out now e
+  t=$(mktemp -d)
+  now=$(date +%s)
+  out=$(
+    DCVM_STATE_DIR="$t"
+    unset DCVM_CALLER_ROLE
+    eval "$(sed -n '/^json_str()/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    check_vm_exists() { [ "$1" != ghost ]; }
+    is_vm_in_network() { :; }
+    vm_ttl web 2h --json
+    registry_get web owner
+    registry_set web protected=1
+    vm_ttl web "" --json
+    vm_ttl web off --json
+    registry_get web protected
+    (vm_ttl web 99999d 2>/dev/null) || echo cap
+    (vm_ttl web 2x 2>/dev/null) || echo bad
+    (vm_ttl ghost 2h 2>/dev/null) || echo ghost
+  )
+  e=$(sed -n '1s/.*"expires":\([0-9]*\)}/\1/p' <<<"$out")
+  [[ "$e" =~ ^[0-9]+$ ]] && [ $((e - now - 7200)) -ge 0 ] && [ $((e - now - 7200)) -le 5 ] && r+="renew "
+  [ "$(sed -n 2p <<<"$out")" = root ] && [ "$(sed -n 3p <<<"$out")" = "{\"api\":1,\"name\":\"web\",\"expires\":$e}" ] && r+="show "
+  [ "$(sed -n 4,5p <<<"$out" | tr '\n' ' ')" = '{"api":1,"name":"web","expires":null} 1 ' ] && [ -z "$(DCVM_STATE_DIR="$t" registry_get web expires)" ] && r+="off "
+  [ "$(sed -n 6,8p <<<"$out" | tr '\n' ' ')" = "cap bad ghost " ] && r+="refused "
+  out=$(
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    _dcvm_vm_list() { echo web; }
+    COMP_WORDS=(dcvm ttl web o) COMP_CWORD=3
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+    _dcvm_commands
+  )
+  [ "$(head -1 <<<"$out")" = off ] && tail -1 <<<"$out" | tr ' ' '\n' | grep -qx ttl && r+="completion "
+  if [ "$r" = "renew show off refused completion " ]; then
+    log_test "PASS" "dcvm ttl renews a VM's expiry from now, shows it and removes it with off, keeping protection (#206)"
+  else
+    log_test "FAIL" "dcvm ttl renews a VM's expiry from now, shows it and removes it with off, keeping protection (#206)" "$r; $(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_ttl_reaper_beats_protect() {
+  local t r="" out access="$SCRIPT_DIR/../core/access.sh"
+  t=$(mktemp -d)
+  printf '#!/bin/bash\necho "$1" >>"%s/deleted"\n' "$t" >"$t/delete-vm.sh"
+  chmod +x "$t/delete-vm.sh"
+  out=$(
+    DCVM_STATE_DIR="$t"
+    SCRIPT_DIR="$t"
+    eval "$(sed -n '/^reap_expired()/,/^}/p' "$access")"
+    virsh() { :; }
+    log_to_file() { :; }
+    registry_set prot "expires=1" "protected=1"
+    registry_set renewed "expires=1"
+    registry_set later "expires=$(($(date +%s) + 3600))"
+    # A dcvm ttl that finishes between the reaper's first look and its lock.
+    flock() {
+      [ "$vm" != renewed ] || registry_set renewed "expires=$(($(date +%s) + 3600))"
+      command flock "$@"
+    }
+    reap_expired >/dev/null
+    sort "$t/deleted" | tr '\n' ' '
+  )
+  [ "$out" = "prot " ] && r+="reaped "
+  out=$(
+    source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t"
+    check_vm_exists() { return 1; }
+    delete_leftovers() { echo "deleted $1"; }
+    registry_set p1 "protected=1" "expires=1"
+    registry_set p2 "protected=1" "expires=$(($(date +%s) + 3600))"
+    registry_set p3 "protected=1"
+    delete_single_vm p1
+    delete_single_vm p2 2>&1
+    delete_single_vm p3 2>&1
+  )
+  [ "$(sed -n 1p <<<"$out")" = "deleted p1" ] && grep -q "p2 is protected" <<<"$out" && grep -q "p3 is protected" <<<"$out" && r+="delete "
+  if [ "$r" = "reaped delete " ]; then
+    log_test "PASS" "the reaper deletes an expired VM even when protected, and spares one renewed while it waited for the lock (#206)"
+  else
+    log_test "FAIL" "the reaper deletes an expired VM even when protected, and spares one renewed while it waited for the lock (#206)" "$r; $(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+test_ttl_policy() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms"
+  printf 'owner_uid=4242\nowner=u\n' >"$t/h/vms/web"
+  printf 'owner_uid=9999\nowner=x\n' >"$t/h/vms/other"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.domain_known = lambda vm: False
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def du(*argv):
+    ctx = user()
+    try:
+        return "%s %s" % (s.decide_user(ctx, list(argv)), "mut" if ctx.get("mutating") and ctx.get("vm") == argv[1] else "ro")
+    except s.Denied as e:
+        return str(e)
+def pc(*a):
+    try:
+        return "allowed %s" % s.parse_create(user(), list(a), False)
+    except s.Denied as e:
+        return str(e)
+ok = []
+if du("ttl", "web") == "['ttl', 'web'] ro" and du("ttl", "web", "--json", "2h") == "['ttl', 'web', '2h', '--json'] mut" and \
+        du("ttl", "web", "off") == "['ttl', 'web', 'off'] mut" and "at most 3650d" in du("ttl", "web", "99999d") and \
+        "look like 90m" in du("ttl", "web", "2x") and "no VM named other" in du("ttl", "other", "1h") and \
+        du("ttl").startswith("usage: dcvm ttl") and du("ttl", "web", "2h", "x").startswith("usage: dcvm ttl") and \
+        du("ttl", "web", "--force").startswith("usage: dcvm ttl") and pc("xvm", "-f").startswith("allowed"):
+    ok.append("user")
+with open(s.LIMITS, "w") as f:
+    f.write("user.u.max_ttl = 2d\nmax_ttl=1d\nuser.bob.max_ttl=7\n")
+if "at most 2d for you" in du("ttl", "web", "3d") and du("ttl", "web", "2d").endswith("mut") and \
+        "must keep a TTL of at most 2d" in du("ttl", "web", "off") and du("ttl", "web").endswith("ro") and \
+        "need --ttl, at most 2d" in pc("xvm", "-f") and "at most 2d for you" in pc("xvm", "--ttl", "49h") and \
+        pc("xvm", "--ttl=48h").startswith("allowed") and s.limits_for("alice")["max_ttl"] == "1d" and \
+        s.limits_for("bob")["max_ttl"] == "1d" and s.limits_for("alice")["vms"] == 5:
+    ok.append("max-ttl")
+if s.admin_vms(["ttl", "web", "2h", "--json"]) == ["web"] and s.admin_vms(["ttl", "web", "--json"]) == []:
+    ok.append("admin-lock")
+print(" ".join(ok))
+PY
+  )
+  if [ "$out" = "user max-ttl admin-lock" ]; then
+    log_test "PASS" "users set, renew and show the TTL of their own VMs through the socket; max_ttl caps it, requires one at create and refuses off; admins' renewals lock the VM (#206)"
+  else
+    log_test "FAIL" "users set, renew and show the TTL of their own VMs through the socket; max_ttl caps it, requires one at create and refuses off; admins' renewals lock the VM (#206)" "$out"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
 test_reap_needs_libvirt() {
   local t r=""
   t=$(mktemp -d)
@@ -6037,9 +6283,8 @@ test_reap_needs_libvirt() {
     eval "$(sed -n '/^reap_expired()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
     registry_set gone "expires=1"
     registry_set alive "expires=1"
-    mkdir() { :; }
     flock() {
-      echo "${*: -1}" >>"$t/flocked"
+      echo "$vm" >>"$t/flocked"
       return 1
     }
     virsh() { return 1; }
@@ -6135,7 +6380,7 @@ STUB
   chmod +x "$t/bin/virsh"
   {
     (
-      eval "$(sed -n '/^show_whoami()/,/^}/p; /^show_info()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+      eval "$(sed -n '/^show_whoami()/,/^}/p; /^show_info()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
       check_vm_exists() { :; }
       is_vm_in_network() { :; }
       get_vm_state() { echo running; }
@@ -6145,6 +6390,7 @@ STUB
       vm_login() { echo u; }
       show_whoami --json
       show_info web --json
+      vm_ttl web "" --json
     )
     (PATH="$t/bin:$PATH" DCVM_STATE_DIR="$t/state" NETWORK_NAME=datacenter-net && source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null && show_vm_table --json)
     "$SCRIPT_DIR/../../dcvm" version --json
@@ -6153,8 +6399,8 @@ STUB
 import json, sys
 docs = [json.loads(l) for l in open(sys.argv[1])]
 objs = [o for d in docs for o in (d if isinstance(d, list) else [d])]
-assert len(docs) == 4 and len(objs) == 4 and all(o.get("api") == 1 for o in objs), docs
-assert docs[3]["version"] == sys.argv[2] and "dry-run" in docs[3]["extensions"], docs[3]
+assert len(docs) == 5 and len(objs) == 5 and all(o.get("api") == 1 for o in objs), docs
+assert docs[4]["version"] == sys.argv[2] and "dry-run" in docs[4]["extensions"], docs[4]
 PY
   grep -q "printf '{\"api\":%s,\"name\".*\"\$DCVM_API\" \"\$VM_NAME\"" "$SCRIPT_DIR/../core/create-vm.sh" &&
     grep -A1 "printf '{\"api\":%s,\"name\"" "$SCRIPT_DIR/../core/custom-iso.sh" | grep -q '"$DCVM_API" "$VM_NAME"' && r+="create-api "
@@ -6948,8 +7194,8 @@ test_create_undo_and_name_lock() {
     mkdir -p "$t/run/locks"
     flock "$t/run/locks/vm-web" sleep 2 &
     sleep 0.5
-    lock() { (unset DCVM_CALLER_ROLE && DCVM_STATE_DIR="$t" && flock() { command flock -n "${@: -1}"; } && eval "$1") >/dev/null 2>&1; }
-    ! lock 'lock_vm_name web' && lock 'DCVM_CALLER_ROLE=user lock_vm_name web' && r+="held "
+    lock() { (unset DCVM_CALLER_ROLE DCVM_VM_LOCKS && DCVM_STATE_DIR="$t" && flock() { command flock -n "${@: -1}"; } && eval "$1") >/dev/null 2>&1; }
+    ! lock 'lock_vm_name web' && lock 'DCVM_CALLER_ROLE=user DCVM_VM_LOCKS="db web" lock_vm_name web' && r+="held "
     wait
     lock 'lock_vm_name web' && r+="free "
   else
@@ -7088,6 +7334,7 @@ test_common_functions() {
   test_dhcp_release_client_id
   test_dhcp_renew_link
   test_static_ip_reservation
+  test_static_ip_concurrent_claim
   test_ip_forward_last_wins
   test_installer_packages
   test_ui_output
@@ -7135,6 +7382,9 @@ test_common_functions() {
   test_doctor_lock_checks
   test_doctor_fix_guards
   test_reap_needs_libvirt
+  test_ttl_command
+  test_ttl_reaper_beats_protect
+  test_ttl_policy
   test_info_and_connect_exit
   test_json_contract
   test_fix_lock_definition
@@ -7174,6 +7424,7 @@ test_common_functions() {
   test_backup_legacy_base_probe
   test_backup_ssh_setup_untrusted_guest
   test_backup_import_static_ip
+  test_backup_restore_lock_and_iso
   test_backup_delete_one_arg_ids
   test_backup_server_quota_and_ids
   test_user_remove_and_owner_hint

@@ -66,7 +66,7 @@ clone without a config file. It then `exec`s one script per command:
 | `template`, `mirror` | `utils/mirror-manager.sh` |
 | `fix-lock` | `utils/fix-lock.sh` |
 | `doctor` | `utils/doctor.sh` |
-| `info`, `whoami`, `protect`, `unprotect`, `reap`, `user`, `owner` | `core/access.sh` |
+| `info`, `whoami`, `protect`, `unprotect`, `ttl`, `reap`, `user`, `owner` | `core/access.sh` |
 | `ssh`, `exec`, `cp` | `core/connect.sh` |
 | `self-update`, `update`, `uninstall` | `installation/` |
 

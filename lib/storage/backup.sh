@@ -1220,9 +1220,8 @@ restore_vm() {
   local skip_auto_start=false
   local start_error=""
 
-  if [ "$vm_name" != "$source_name" ] && ! validate_vm_name "$vm_name"; then
-    return 1
-  fi
+  # Checked before the name reaches the lock file: an import's name comes from the archive.
+  validate_vm_name "$vm_name" && lock_vm_name "$vm_name" || return 1
 
   if [ "$vm_name" != "$source_name" ]; then
     print_info "Starting restore of '$source_name' backup as new VM: $vm_name"
@@ -1354,6 +1353,8 @@ restore_vm() {
   mem_kib=$(sed -n 's/.*<memory[^>]*>\([0-9]*\)<\/memory>.*/\1/p' "$temp_config" | head -1)
   disk_bytes=$(qemu-img info -U --output=json "$staged" 2>/dev/null | python3 -I -S -c 'import json, sys; print(json.load(sys.stdin)["virtual-size"])' 2>/dev/null)
   mem_mb=$((${mem_kib:-0} / 1024)) disk_gb=$(((${disk_bytes:-0} + 1073741823) / 1073741824))
+  # A staged installer stays in the VM's folder, so it stays charged with the restored disk.
+  [ -f "$vm_dir/installer.iso" ] && [ ! -L "$vm_dir/installer.iso" ] && disk_gb=$((disk_gb + ($(file_bytes "$vm_dir/installer.iso") + 1073741823) / 1073741824))
   if [ -n "${DCVM_QUOTA_LIMITS:-}" ] && { [ -z "$cpus" ] || [ -z "$mem_kib" ] || [ -z "$disk_bytes" ]; }; then
     print_error "Could not read the backup's size to check your quota"
     rm -f "$temp_config" "$staged"

@@ -581,7 +581,7 @@ main() {
 
   check_iso_dependencies
   prompt_iso_path
-  lock_vm_name "$VM_NAME" || exit 1
+  lock_vm_name "$VM_NAME" || exit
   validate_vm_not_exists
   if [ -e "$DATACENTER_BASE/vms/$VM_NAME/$VM_NAME-disk.qcow2" ]; then
     print_error "$DATACENTER_BASE/vms/$VM_NAME already has a disk; remove it or pick another name"
@@ -598,7 +598,6 @@ main() {
   [ "$FORCE_MODE" = true ] || confirm_creation
   within_quota "$CPUS" "$MEMORY" "$(size_gb "$DISK_SIZE")" "$VM_NAME" || exit 1
   if [ -n "$STATIC_IP" ]; then
-    # ponytail: two creates naming the same new --ip at once can both pass; lock on the address if that matters.
     claim_static_ip "$VM_NAME" "$STATIC_IP" || exit 1
   fi
   STARTED=true

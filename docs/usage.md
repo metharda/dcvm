@@ -44,7 +44,8 @@ dcvm create t1 --ttl 2h --wait --json    # deleted after 2 hours; returns once S
 ```
 
 - `--ttl 90m|2h|3d` deletes the VM when the time is up (at most 3650d;
-  checked every 5 minutes by `dcvm-reaper.timer`).
+  checked every 5 minutes by `dcvm-reaper.timer`), even if it is protected.
+  `dcvm ttl` changes it later (see [Time to live](#time-to-live)).
 - `--wait` returns only once the VM answers on SSH.
 - `--json` prints one JSON object per VM on stdout (`name`, `state`, `ip`,
   `user`, `expires`, `ready`); progress goes to stderr.
@@ -241,6 +242,29 @@ dcvm delete --all    # every dcvm VM; asks you to type yes and a random number
 > (for example, because it has snapshots), the VM stays defined and stopped
 > with its disk, without its forwards and lease, and delete exits 1 with
 > libvirt's reason.
+
+### Time to live
+
+```bash
+dcvm ttl myvm            # when it expires (or never)
+dcvm ttl myvm 2h         # expires 2 hours from now, whatever it was before
+dcvm ttl myvm off        # never expires
+dcvm ttl myvm 3d --json  # {"name":"myvm","expires":1767225600}
+```
+
+The duration is `90m`, `2h` or `3d` (at most 3650d), counted from now, so an
+agent or CI job renews its lease by running the same command again. A VM
+created without `--ttl` gets one this way too. `expires` is a Unix time, or
+`null` when the VM never expires; `dcvm info` shows it as well.
+
+`dcvm-reaper.timer` deletes an expired VM within 5 minutes, even when it is
+protected: `protect` guards against a manual `delete` or `restore`, not
+against the TTL. A VM busy with another command is deleted on the next run,
+and a renewal that finishes first saves it.
+
+Users can do this on their own VMs. When an admin sets `max_ttl` in
+`/etc/dcvm/limits.conf`, a user's renewal is capped at it and `off` is
+refused (see [users.md](users.md#quotas)).
 
 ## Network Management
 
