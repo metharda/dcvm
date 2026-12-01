@@ -13,6 +13,7 @@ removed or given a new meaning before 2.0.
 - [Errors](#errors): exit statuses and error codes
 - [Retries](#retries): running create or delete again
 - [Configuration](#configuration)
+- [Host packages](#host-packages): versions some features need
 - [Files on disk](#files-on-disk)
 - [Socket protocol](#socket-protocol)
 
@@ -273,6 +274,15 @@ gets exactly this answer too. Without `--json`, a missing VM is still a
 Environment settings: `DCVM_VERBOSE=1`, `NO_COLOR`, `SSH_PORT_START` (2221) and
 `HTTP_PORT_START` (8081) for `network ports setup`, `DCVM_SOCKET` (the
 client's socket path).
+
+## Host packages
+
+dcvm uses the packages of the host's distribution. Some features need a
+version that not every supported host has:
+
+| Package | Needed for | On an older one |
+| :------ | :--------- | :-------------- |
+| dnsmasq 2.81 or later | `dhcp-ignore-clid` on the dcvm network: a VM can't get several addresses by sending different client-ids ([Networking](networking.md#overview)) | dcvm leaves the option out, since dnsmasq would not start with it, and warns. Ubuntu 20.04 ships 2.80 in its release pocket, and so did its updates before 2024-02-26 ([Launchpad](https://launchpad.net/ubuntu/focal/+source/dnsmasq)): `apt install dnsmasq-base` gets 2.90 from focal-updates, then `sudo dcvm self-update --force` adds the option |
 
 ## Files on disk
 

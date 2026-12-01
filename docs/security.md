@@ -341,6 +341,12 @@ off every VM, removes them and dcvm's udev rule first: after a revert to
 - Two VMs of different owners with the same MAC (possible with an imported
   backup) reach neither owner's other VMs.
 - Within one owner nothing is filtered between VMs except spoofing.
+- A guest can still fill the DHCP lease table by putting made-up hardware
+  addresses in its DHCP requests. It can't use those addresses (the filter
+  learns only replies to its own MAC), but new leases then fail for every VM
+  until it stops. VMs with `--ip` are unaffected. Ignoring client-ids, which
+  stops a VM from getting several usable addresses, needs dnsmasq 2.81 or
+  later on the host.
 
 ## Hardening checklist
 

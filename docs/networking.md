@@ -7,10 +7,13 @@ This guide explains DCVM networking and how to operate it.
 - Host IP on the bridge: `10.10.10.1`.
 - DHCP range: `10.10.10.10` – `10.10.10.200` (dnsmasq, run by libvirt).
   dnsmasq hands out leases by MAC and ignores the DHCP client-id
-  (`dhcp-ignore-clid`), so a guest can't take many addresses by making up
-  client-ids. Networks created before 1.0 get the option in their saved
-  config at `self-update`, so it applies from the network's next start (a
-  reboot): restarting the network would cut every VM off.
+  (`dhcp-ignore-clid`), so a VM can no longer get and use several addresses
+  by sending different client-ids. Networks created before 1.0 get the
+  option in their saved config at `self-update`, so it applies from the
+  network's next start (a reboot): restarting the network would cut every VM
+  off. It needs dnsmasq 2.81 or later; with an older one (Ubuntu 20.04
+  without updates) dcvm leaves it out and warns, and the next `self-update`
+  after a dnsmasq upgrade adds it.
 - VMs reach the internet through NAT on the host. Nothing outside the host
   can reach a VM until you [forward a port](#port-forwarding).
 - VMs of different owners can't reach each other; a user's own VMs can
