@@ -86,8 +86,8 @@ or a dcvm admin.
 | `fix-lock <vm>` | `--verbose`; `--all [--yes]` instead of a name (admins) | user (one VM) |
 
 Environment variables read by `create`: `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD`,
-`DCVM_TAILSCALE_AUTHKEY` (cloud images only), `DCVM_ORIGIN`
-(`terminal`/`agent`). `create -o` names the OS by number: 1 Debian 13,
+`DCVM_TAILSCALE_AUTHKEY` (cloud images only; root's own `create` reads only
+`DCVM_PASSWORD`), `DCVM_ORIGIN` (`terminal`/`agent`). `create -o` names the OS by number: 1 Debian 13,
 2 Debian 12, 3 Debian 11, 4 Ubuntu 24.04 (default), 5 Ubuntu 22.04,
 6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44. A number keeps its OS
 in 1.x; new OSes get new numbers.
