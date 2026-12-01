@@ -7794,6 +7794,29 @@ PY
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC1091 # globals are read by the sourced create-vm.sh
+test_spec_secret_long_keys() {
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    command -v openssl >/dev/null || generate_password_hash() { printf '$6$%s$%s\n' "${2:-salt}" "$(printf '%s%s' "${2:-salt}" "${1:0:256}" | sha256sum | cut -c1-40)"; }
+    export DCVM_STATE_DIR="$t" DCVM_CALLER_UID=4242
+    FORCE_MODE=true FLAG_PASSWORD=pw VM_NAMES=(n1) BASE_STATIC_IP=""
+    create_secrets | grep -qE '^[0-9a-f]{64}$' && echo digest
+    FLAG_TAILSCALE_AUTHKEY="$(printf '%0300d' 0)a"
+    registry_set n1 owner_uid=4242 "spec=$(create_spec 0)" "spec_secret=$(generate_password_hash "$(create_secrets)")"
+    FLAG_TAILSCALE_AUTHKEY="$(printf '%0300d' 0)b"
+    (DCVM_ERROR_FILE="$t/err" && same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)" >/dev/null 2>&1) || head -1 "$t/err"
+  )
+  if [ "$(tr '\n' ' ' <<<"$out")" = "digest exists-different " ]; then
+    log_test "PASS" "a create retry with secrets that differ only after 256 bytes (a long Tailscale key) gets exists-different (#228)"
+  else
+    log_test "FAIL" "a create retry with secrets that differ only after 256 bytes (a long Tailscale key) gets exists-different (#228)" "$(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -7977,6 +8000,7 @@ test_common_functions() {
   test_vm_name_not_virsh_id
   test_bulk_start_stop_locks
   test_libvirt_down_is_not_missing
+  test_spec_secret_long_keys
   test_idempotent_socket
   test_fix_lock_definition
   test_create_os_choice_and_batch

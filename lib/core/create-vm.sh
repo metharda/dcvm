@@ -298,9 +298,9 @@ create_spec() {
     "$ip" "$FLAG_USERNAME" "${ADDITIONAL_PACKAGES//[[:space:]]/}" "$root" "$ssh_key" "$FLAG_GRAPHICS" "$FLAG_UEFI" "$FLAG_TTL" "$FLAG_SHARED"
 }
 
-# Length-prefixed, so no two different sets of secrets join to the same text.
+# Length-prefixed, so no two different sets of secrets join to the same text; a digest, as openssl passwd reads only 256 bytes.
 create_secrets() {
-  printf '%s:%s%s:%s%s' "${#FLAG_PASSWORD}" "$FLAG_PASSWORD" "${#FLAG_ROOT_PASSWORD}" "$FLAG_ROOT_PASSWORD" "$FLAG_TAILSCALE_AUTHKEY"
+  printf '%s:%s%s:%s%s' "${#FLAG_PASSWORD}" "$FLAG_PASSWORD" "${#FLAG_ROOT_PASSWORD}" "$FLAG_ROOT_PASSWORD" "$FLAG_TAILSCALE_AUTHKEY" | sha256sum | cut -d' ' -f1
 }
 
 select_os() {

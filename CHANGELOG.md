@@ -44,6 +44,7 @@ history, so the commit or PR is listed for each release.
 - A `--json` error a group user gets through the socket is byte for byte what root gets locally: compact, without spaces after `:` and `,` (#204)
 - `dcvm start|stop|restart --all` takes each VM's lock and skips (and names) a VM another command is using, such as a backup copying its disk, then exits 1; `start|stop|restart <vm>` run as root waits for the VM's lock too (#225)
 - While libvirt doesn't answer, a user's `create`, and `info`, `ttl`, `protect`, `share` and `owner`, fail with `libvirt-unavailable` (69) instead of `exists` or `not-found` (#226)
+- A create retry whose passwords or Tailscale key differ from the first only after 256 bytes gets `exists-different` instead of the existing VM (#228)
 
 ### Security
 
