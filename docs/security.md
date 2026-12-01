@@ -304,7 +304,7 @@ the VM has no network, and `dcvm doctor --fix` repairs it. A restored or
 imported VM never keeps a filter from its backup.
 The rule for new connections uses iptables, which sees traffic between VMs
 only when the bridge hands it over: dcvm sets `nf_call_iptables` on its own
-bridge only, from a libvirt network hook at every start of the network
+bridge only, from a udev rule each time the bridge is created
 (details in [Networking](networking.md#isolation-between-owners)), and leaves
 the host-wide `bridge-nf-call-*` switches, and so the host's other bridges,
 as they were. Of the traffic a private VM didn't start, it accepts replies
@@ -321,7 +321,7 @@ asks for its lease again and libvirt learns its address). `sudo dcvm doctor` rep
 `--fix` applies it. If libvirt's `clean-traffic` filter or `ebtables` is
 missing, the update changes no VM and names the packages to install. Older
 versions never update the filters, so `dcvm self-update --revert` takes them
-off every VM, removes them and dcvm's libvirt hook first: after a revert to
+off every VM, removes them and dcvm's udev rule first: after a revert to
 0.9 VMs of different owners reach each other again.
 
 **Limits.**

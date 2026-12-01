@@ -82,22 +82,30 @@ dcvm create web -f -p "$VM_PASSWORD" --shared
 **Requirements.** libvirt's nwfilter driver with its standard filters
 (`clean-traffic`; package `libvirt-daemon-config-nwfilter` on Debian, Ubuntu
 and Fedora), `ebtables`, and bridge filtering on dcvm's bridge:
-`/sys/class/net/virbr-dc/bridge/nf_call_iptables` set to 1. A libvirt network
-hook sets it at every start of the dcvm network, boot included:
-`/etc/libvirt/hooks/network`, or `/etc/libvirt/hooks/network.d/dcvm` when the
-host already has a hook of its own (libvirt 6.5 or later reads that folder;
-on older libvirt `dcvm-boot.service` and `dcvm doctor --fix` set it instead).
-libvirt notices a new hook only when it starts, so after an install or
-update the hook runs from the next boot or libvirt restart on; dcvm sets the
-flag itself meanwhile. The hook also loads `br_netfilter` if nothing has.
+`/sys/class/net/virbr-dc/bridge/nf_call_iptables` set to 1. A udev rule,
+`/etc/udev/rules.d/90-dcvm-bridge.rules`, sets it each time the bridge is
+created (boot, `virsh net-start`, `dcvm network restart`) by running
+`/etc/dcvm/bridge-netfilter`; the installer, `self-update` and
+`dcvm doctor --fix` also set it on the bridge that is up. Only root may be
+able to change that script and its folder, as udev runs it as root: doctor
+reports a folder or script owned by another user, writable by a group or
+others, or a symlink. The script also loads `br_netfilter` if nothing has.
 Loading it turns the host-wide switches (`net.bridge.bridge-nf-call-iptables`,
 `-ip6tables`, `-arptables`) on, which would send every bridge's traffic
-through iptables; when it was dcvm that loaded the module, the hook turns
+through iptables; when it was dcvm that loaded the module, the script turns
 them back off, unless the host's own sysctl.d sets them. When something else
 loaded it first (Docker does, and sets `bridge-nf-call-iptables=1` itself),
 dcvm leaves them alone. Without bridge filtering only the address checks
 work, and traffic between owners passes. `sudo dcvm doctor` checks all of it
 ("VM isolation") and `--fix` sets it up and re-applies every VM's filter.
+libvirt checks only the host-wide switch, so its journal may say "To enable
+iptables filtering for the VM do 'echo 1 >
+/proc/sys/net/bridge/bridge-nf-call-iptables'": that is expected, and don't
+follow it, as it sends every bridge of the host through iptables.
+`br_netfilter` is deprecated upstream; dcvm's isolation needs it until
+libvirt can filter with nftables.
+`self-update --revert` to 0.9 and `uninstall` remove the rule and the script
+and set the bridge's flag back to 0.
 If the nwfilter package or `ebtables` is missing, the installer,
 `self-update` and `doctor --fix` leave every VM as it is and name the
 packages to install.
