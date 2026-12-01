@@ -6166,6 +6166,51 @@ test_refresh_vm_filters() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # stubs are called by network_ignore_clid and create_network
+test_network_ignore_clid() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "dhcp-ignore-clid (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  printf "<network>\n  <name>net</name>\n  <ip address='10.10.10.1' netmask='255.255.255.0'>\n    <dhcp>\n      <range start='10.10.10.10' end='10.10.10.200'/>\n      <host mac='52:54:00:00:00:01' ip='10.10.10.50'/>\n    </dhcp>\n  </ip>\n</network>\n" >"$t/net.xml"
+  r=$(
+    virsh() {
+      echo "virsh $*" >>"$t/calls"
+      case "$1" in
+      net-dumpxml) cat "$t/net.xml" ;;
+      net-define) cp "$3" "$t/net.xml" ;;
+      esac
+    }
+    network_ignore_clid net && echo added
+    python3 -I -S -c 'import sys, xml.etree.ElementTree as ET
+r = ET.parse(sys.argv[1]).getroot()
+print(" ".join(o.get("value") for o in r.iter("{http://libvirt.org/schemas/network/dnsmasq/1.0}option")), len(r.findall("./ip/dhcp/host")))' "$t/net.xml"
+    grep -q '<network xmlns:dnsmasq="http://libvirt.org/schemas/network/dnsmasq/1.0">' "$t/net.xml" && echo prefixed
+    : >"$t/calls"
+    network_ignore_clid net && [ "$(cat "$t/calls")" = "virsh net-dumpxml --inactive -- net" ] && echo once
+    eval "$(sed -n '/^create_network()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
+    print_status_log() { :; }
+    uuidgen() { echo u; }
+    network_ignore_clid() { echo "clid $1" >>"$t/calls"; }
+    virsh() {
+      case $1 in
+      net-info) return 1 ;;
+      net-start) echo start >>"$t/calls" ;;
+      esac
+    }
+    : >"$t/calls"
+    create_network n virbr-n && [ "$(tr '\n' ' ' <"$t/calls")" = "clid n start " ] && echo new-network
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "added dhcp-ignore-clid 1 prefixed once new-network " ]; then
+    log_test "PASS" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once (#233)"
+  else
+    log_test "FAIL" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once (#233)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317 # stubs are called by the access.sh functions
 test_share_and_owner_refresh_filters() {
   local t r=""
@@ -7888,6 +7933,7 @@ test_common_functions() {
   test_vm_filter_definitions
   test_nic_filter_updates
   test_refresh_vm_filters
+  test_network_ignore_clid
   test_share_and_owner_refresh_filters
   test_share_policy
   test_delete_names_and_leftovers

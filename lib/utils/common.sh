@@ -1891,6 +1891,28 @@ save_static_ip() {
   virsh net-update "$net" add ip-dhcp-host "$host" --live >/dev/null 2>&1 || true
 }
 
+# dnsmasq keys leases on the client-id a guest makes up, so one guest could take many addresses.
+# Saved config only (libvirt 5.6+): it applies at the network's next start, as a restart cuts every VM off.
+network_ignore_clid() {
+  local net="${1:-${NETWORK_NAME:-datacenter-net}}" xml tmp rc=0
+  xml=$(virsh net-dumpxml --inactive -- "$net" 2>/dev/null) || return 1
+  grep -q "value=['\"]dhcp-ignore-clid['\"]" <<<"$xml" && return 0
+  tmp=$(mktemp) || return 1
+  python3 -I -S -c '
+import sys, xml.etree.ElementTree as ET
+ns = "http://libvirt.org/schemas/network/dnsmasq/1.0"
+ET.register_namespace("dnsmasq", ns)
+root = ET.fromstring(sys.stdin.read())
+opts = root.find("{%s}options" % ns)
+if opts is None:
+    opts = ET.SubElement(root, "{%s}options" % ns)
+ET.SubElement(opts, "{%s}option" % ns, {"value": "dhcp-ignore-clid"})
+sys.stdout.write(ET.tostring(root, encoding="unicode"))
+' <<<"$xml" >"$tmp" && virsh net-define -- "$tmp" >/dev/null 2>&1 || rc=1
+  rm -f "$tmp"
+  return $rc
+}
+
 size_gb() {
   local v="${1^^}"
   [[ "$v" =~ ^[0-9]+[MGT]?$ ]] || {

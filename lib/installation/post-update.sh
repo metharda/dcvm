@@ -22,4 +22,5 @@ dcvm_services_ok || install_dcvm_services
 if [ -f /etc/dcvm-install.conf ]; then
   load_dcvm_config
   setup_vm_isolation || print_warning "Could not set up the VMs' network filters; sudo dcvm doctor shows what is missing"
+  network_ignore_clid || print_warning "Could not add dhcp-ignore-clid to $NETWORK_NAME; one VM can take several addresses"
 fi
