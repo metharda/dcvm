@@ -86,7 +86,9 @@ can't both have a VM called `web`.
 The owner also decides who reaches a VM on the network: VMs of different
 owners can't connect to each other, a user's own VMs can (and root's can),
 unless the owner shares the VM (`dcvm share`). `dcvm owner` and `dcvm user
-remove` move the VM into its new owner's group at once. See
+remove` move the VM into its new owner's group at once. This keeps VMs apart
+from each other only: from a shell on the host, any account (a dcvm user or
+not) can connect to any VM's ports, other users' VMs included. See
 [Isolation between VMs](security.md#isolation-between-vms).
 
 Backups record the owner of the VM they were taken from, in an `owner` file
@@ -208,7 +210,9 @@ journalctl -u 'dcvm@*' --since today
 From 0.9.9, `sudo dcvm self-update` sets up the `dcvm` and `dcvm-admin`
 groups, the socket and the `--ttl` timer. Existing VMs belong to root. Then
 add users with `sudo dcvm user add`. `dcvm self-update --revert` removes the
-socket before going back to 0.9.9, so an older version never runs behind it.
+socket before going back to 0.9.9, so an older version never runs behind it,
+and from 1.0 also the VMs' network filters, which older versions don't keep
+up to date (VMs of different owners then reach each other again).
 
 From 0.9.10-0.9.13 to 1.0, VMs of different owners stop reaching each other
 as soon as the update has run: share the ones other users' VMs need

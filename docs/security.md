@@ -251,7 +251,11 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
   anyone who can reach the host (see
   [Isolation between VMs](#isolation-between-vms)). dcvm refuses a static
   `--ip` or a port forward to an address another VM holds; that refusal tells
-  a user an address is taken. For port forwards, deletes, the storage check
+  a user an address is taken. A forwarded VM's address stays reserved for it
+  in DHCP while it has forwards, so a stopped VM's forwards never lead to
+  another user's VM that took its address. Every account with a host shell
+  can connect to every VM (see the limits under
+  [Isolation between VMs](#isolation-between-vms)). For port forwards, deletes, the storage check
   and `backup ssh-setup` dcvm takes a VM's address only from host-side
   records (its port mapping, its DHCP lease by MAC or its static IP), never
   from what the guest agent reports. The optional NFS share is one folder for
@@ -299,8 +303,14 @@ dcvm re-derives every VM's parameters. A new or restored VM starts on
 the VM has no network, and `dcvm doctor --fix` repairs it. A restored or
 imported VM never keeps a filter from its backup.
 The rule for new connections uses iptables, which sees traffic between VMs
-only with `br_netfilter` loaded and `net.bridge.bridge-nf-call-iptables=1`;
-dcvm sets both, also at boot. A guest can't route through the host to
+only when the bridge hands it over: dcvm sets `nf_call_iptables` on its own
+bridge only, from a libvirt network hook at every start of the network
+(details in [Networking](networking.md#isolation-between-owners)), and leaves
+the host-wide `bridge-nf-call-*` switches, and so the host's other bridges,
+as they were. Of the traffic a private VM didn't start, it accepts replies
+to its own connections from anyone, but related packets (ICMP errors) only
+from the host and its owner's VMs: a VM of another owner can't forge an
+error about the VM's connections. A guest can't route through the host to
 another VM either: frames to the host's MAC for another address in the
 subnet are dropped.
 
@@ -308,8 +318,11 @@ subnet are dropped.
 filters and puts every existing VM under one; running VMs get it at once,
 without a restart (a guest on DHCP has its link cut for 5 seconds, so it
 asks for its lease again and libvirt learns its address). `sudo dcvm doctor` reports a VM without one, and
-`--fix` applies it. Reverting to an older version keeps the filters on the
-VMs that have them, but VMs created after the revert get none.
+`--fix` applies it. If libvirt's `clean-traffic` filter or `ebtables` is
+missing, the update changes no VM and names the packages to install. Older
+versions never update the filters, so `dcvm self-update --revert` takes them
+off every VM, removes them and dcvm's libvirt hook first: after a revert to
+0.9 VMs of different owners reach each other again.
 
 **Limits.**
 
@@ -319,10 +332,12 @@ VMs that have them, but VMs created after the revert get none.
 - Port forwards are open to anyone who reaches the host, so a forwarded port
   is reachable from other users' VMs too if they go out through the internet
   and back.
+- The filters act only between VMs. The host reaches every VM (dcvm needs it
+  for `ssh`, backups and port forwards), so any account with a shell on the
+  host, dcvm user or not, can connect to any VM's ports, other users' VMs
+  included. Give host shells only to people the VMs needn't be protected
+  from, or protect the services inside the VMs (passwords, keys).
 - The NFS share, when enabled, is one folder for every VM.
-- With `br_netfilter`, bridged traffic on every bridge of the host passes
-  iptables: a host bridge for other machines then needs `FORWARD` rules that
-  let its traffic through (Docker hosts already work this way).
 - Two VMs of different owners with the same MAC (possible with an imported
   backup) reach neither owner's other VMs.
 - Within one owner nothing is filtered between VMs except spoofing.

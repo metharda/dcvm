@@ -84,7 +84,7 @@ It takes a few seconds; `--fast` skips the two slow checks.
 | IP forwarding | Off (VMs have no internet), or on but not applied at boot. dcvm asks systemd which files it loads: Debian 13 no longer reads `/etc/sysctl.conf` |
 | Port forwards | Saved mappings without live iptables rules, as after every reboot; a VM whose address changed since the mapping was saved |
 | DHCP leases | Leases that expired or belong to VMs that no longer exist |
-| VM isolation | libvirt's `clean-traffic` filter, dcvm's `dcvm-*` filters, bridge filtering (`br_netfilter`, `bridge-nf-call-iptables`, persisted) and an owner filter on every VM's NIC ([Isolation between owners](networking.md#isolation-between-owners)) |
+| VM isolation | libvirt's `clean-traffic` filter and `ebtables`, dcvm's `dcvm-*` filters, bridge filtering on dcvm's bridge (`br_netfilter` loaded, the bridge's `nf_call_iptables`, dcvm's libvirt network hook) and an owner filter on every VM's NIC ([Isolation between owners](networking.md#isolation-between-owners)) |
 
 ### VMs
 
@@ -132,7 +132,7 @@ nothing. See [Base images](base-images.md#builds).
 | IP forwarding off or not persisted | Turned on and written to `/etc/sysctl.d/90-dcvm.conf` |
 | Port forward rules missing | `dcvm network ports apply` |
 | Stale DHCP leases | `dcvm network dhcp cleanup` |
-| VM isolation | Bridge filtering turned on and persisted, dcvm's filters defined, every VM's filter re-applied (always with `--fix`, so filters out of date are corrected too) |
+| VM isolation | Bridge filtering turned on for dcvm's bridge and its libvirt hook installed, dcvm's filters defined, every VM's filter re-applied (always with `--fix`, so filters out of date are corrected too) |
 | Old `alias dcvm=` lines | Removed (a `.bak` copy of the file is kept); open a new shell afterwards |
 | Services missing or outdated | Installed and enabled, with the `dcvm` and `dcvm-admin` groups |
 | dcvm's files changeable by others | Made root-owned and not group- or world-writable (folders above them are only reported) |
