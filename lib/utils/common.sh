@@ -597,7 +597,7 @@ if osel is not None:
             osel.remove(child)
         elif child.tag == "loader" and (not text.startswith("/usr/share/") or ".." in text):
             osel.remove(child)
-        elif child.tag == "nvram" and (renamed or not text.startswith("/var/lib/libvirt/qemu/nvram/") or ".." in text or not child.get("template", "/usr/share/").startswith("/usr/share/")):
+        elif child.tag == "nvram" and (renamed or text != "/var/lib/libvirt/qemu/nvram/%s_VARS.fd" % name or not child.get("template", "/usr/share/").startswith("/usr/share/")):
             osel.remove(child)
     t = osel.find("type")
     if t is not None:

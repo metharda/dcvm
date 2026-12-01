@@ -7192,6 +7192,22 @@ test_import_tmp_and_yes() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317 # stubs
+test_sanitize_nvram_own_vars() {
+  local t r="" f
+  t=$(mktemp -d)
+  for f in web_VARS.fd other_VARS.fd ../nvram/web_VARS.fd; do
+    printf "<domain><name>old</name><os><nvram template='/usr/share/OVMF/OVMF_VARS.fd'>/var/lib/libvirt/qemu/nvram/%s</nvram></os><devices><disk type='file' device='disk'><target dev='vda'/></disk></devices></domain>\n" "$f" >"$t/vm.xml"
+    sanitize_domain_xml "$t/vm.xml" web /x/web-disk.qcow2 false && grep -q '<nvram' "$t/vm.xml" && r+="kept:$f "
+  done
+  if [ "$r" = "kept:web_VARS.fd " ]; then
+    log_test "PASS" "domain XML sanitizer keeps an NVRAM file only when it is the VM's own <name>_VARS.fd (#235)"
+  else
+    log_test "FAIL" "domain XML sanitizer keeps an NVRAM file only when it is the VM's own <name>_VARS.fd (#235)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317,SC1091 # stubs
 test_uninstall_leftovers() {
   local r="" main_text
@@ -7845,6 +7861,7 @@ test_common_functions() {
   test_dhcp_renew_interrupted
   test_cli_args_and_completion
   test_import_tmp_and_yes
+  test_sanitize_nvram_own_vars
   test_uninstall_leftovers
   test_ui_escapes_guest_text
   test_doctor_seed_permissions
