@@ -1723,55 +1723,69 @@ XML
 }
 
 DCVM_NET_HOOK=/etc/libvirt/hooks/network
+DCVM_BRIDGE_RULE=/etc/udev/rules.d/90-dcvm-bridge.rules
+DCVM_BRIDGE_SCRIPT=/etc/dcvm/bridge-netfilter
 
-# An admin's own hook stays; ours then goes beside it in network.d, which libvirt reads from 6.5 on.
-bridge_hook_file() {
-  if [ ! -e "$DCVM_NET_HOOK" ] || grep -qs '^# dcvm:' "$DCVM_NET_HOOK"; then
-    echo "$DCVM_NET_HOOK"
-  else
-    echo "$DCVM_NET_HOOK.d/dcvm"
-  fi
+# Not a libvirt hook: under SELinux virtnetworkd may not run one, and a hook that fails stops every network.
+bridge_rule() {
+  cat <<EOF
+# dcvm: iptables, and so the VM filters, on ${BRIDGE_NAME:-virbr-dc} only; set each time the bridge is created
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="${BRIDGE_NAME:-virbr-dc}", RUN+="/bin/sh $DCVM_BRIDGE_SCRIPT"
+EOF
 }
 
 # Loading br_netfilter turns iptables on for every bridge, which a FORWARD DROP host (ufw, firewalld) then drops:
-# only dcvm's bridge gets it, and the globals go back off only when it was this hook that loaded the module.
+# only dcvm's bridge gets it, and the globals go back off only when it was this script that loaded the module.
 bridge_hook_script() {
   cat <<EOF
 #!/bin/sh
-# dcvm: iptables, and so the VM filters, on ${BRIDGE_NAME:-virbr-dc} only; set at each start of ${NETWORK_NAME:-datacenter-net}
-[ "\$1" = '${NETWORK_NAME:-datacenter-net}' ] && [ "\$2" = started ] || exit 0
+# dcvm: iptables, and so the VM filters, on ${BRIDGE_NAME:-virbr-dc} only; set each time the bridge is created
 if [ ! -d /proc/sys/net/bridge ]; then
   modprobe br_netfilter 2>/dev/null || exit 0
   for k in iptables ip6tables arptables; do echo 0 >/proc/sys/net/bridge/bridge-nf-call-\$k; done 2>/dev/null
   # The host's own sysctl.d settings for them still win.
   for s in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do [ -x "\$s" ] && "\$s" --prefix=/net/bridge && break; done 2>/dev/null
 fi
-echo 1 >/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables 2>/dev/null
+# Kernels before 8e63c9e6179a send the add event before the bridge's sysfs files exist.
+for i in 1 2 3 4 5; do echo 1 >/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables && break; sleep 1; done 2>/dev/null
 exit 0
 EOF
+}
+
+# udev runs the script as root, so nobody else may be able to change it.
+bridge_script_safe() {
+  [ -z "$(find "${DCVM_BRIDGE_SCRIPT%/*}" "$DCVM_BRIDGE_SCRIPT" -maxdepth 0 \( -type l -o ! -user root -o -perm /022 \) -print 2>/dev/null)" ]
 }
 
 # The filters' iptables rules see VM-to-VM traffic only when the bridge hands it to iptables.
 bridge_filtering_on() {
   [ -d /proc/sys/net/bridge ] && [ "$(cat "/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables" 2>/dev/null)" = 1 ] &&
-    [ "$(cat "$(bridge_hook_file)" 2>/dev/null)" = "$(bridge_hook_script)" ]
+    [ "$(cat "$DCVM_BRIDGE_RULE" 2>/dev/null)" = "$(bridge_rule)" ] && [ "$(cat "$DCVM_BRIDGE_SCRIPT" 2>/dev/null)" = "$(bridge_hook_script)" ] &&
+    bridge_script_safe
 }
 
 enable_bridge_filtering() {
-  local f
-  f=$(bridge_hook_file)
-  mkdir -p "${f%/*}" && bridge_hook_script >"$f" && chmod 755 "$f" || return 1
-  # Under SELinux libvirt runs only a hook with the hooks' label, which a new file takes from its folder instead.
-  ! command_exists restorecon || restorecon -R "${DCVM_NET_HOOK%/*}" 2>/dev/null
-  # libvirt runs a new hook from its next start on; the network is up already.
-  "$f" "${NETWORK_NAME:-datacenter-net}" started begin - && bridge_filtering_on
+  local d="${DCVM_BRIDGE_SCRIPT%/*}"
+  [ ! -L "$d" ] && install -d -m 0755 -o root "$d" && rm -f "$DCVM_BRIDGE_SCRIPT" && bridge_hook_script >"$DCVM_BRIDGE_SCRIPT" &&
+    chmod 644 "$DCVM_BRIDGE_SCRIPT" && bridge_rule >"$DCVM_BRIDGE_RULE" || return 1
+  udevadm control --reload 2>/dev/null
+  # The rule applies from the bridge's next creation on; the bridge is up already.
+  sh "$DCVM_BRIDGE_SCRIPT" && bridge_filtering_on
 }
 
-remove_bridge_hook() {
+# Release candidates of 1.0 set the flag from a libvirt network hook.
+remove_rc_net_hook() {
   local f
   for f in "$DCVM_NET_HOOK" "$DCVM_NET_HOOK.d/dcvm"; do
     ! grep -qs '^# dcvm:' "$f" || rm -f "$f"
   done
+}
+
+remove_bridge_hook() {
+  remove_rc_net_hook
+  rm -f "$DCVM_BRIDGE_RULE" "$DCVM_BRIDGE_SCRIPT"
+  # The host-wide switch still decides when something else turned it on.
+  { echo 0 >"/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables"; } 2>/dev/null || :
 }
 
 # Prints "<relink> <mac> <interface>" for each changed NIC of the domain XML on stdin; relink is 1 when the guest must ask DHCP again.

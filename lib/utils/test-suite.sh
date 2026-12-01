@@ -6267,48 +6267,84 @@ test_forward_ip_reservation() {
   rm -rf "$t"
 }
 
-# shellcheck disable=SC2034,SC2317 # globals read by the hook functions; stubs
+# shellcheck disable=SC2016,SC2034,SC2317 # globals read by the bridge functions; stubs
 test_bridge_netfilter_hook() {
   local t r
   t=$(mktemp -d)
-  mkdir -p "$t/bin" "$t/sd" "$t/net/virbr-dc/bridge" "$t/hooks"
+  mkdir -p "$t/bin" "$t/sd" "$t/net/virbr-dc/bridge" "$t/hooks" "$t/udev"
   printf '#!/bin/sh\necho "modprobe $*" >>"%s/calls"\nmkdir -p "%s/br"\nfor k in iptables ip6tables arptables; do echo 1 >"%s/br/bridge-nf-call-$k"; done\n' "$t" "$t" "$t" >"$t/bin/modprobe"
   printf '#!/bin/sh\necho "sysctl $*" >>"%s/calls"\n' "$t" >"$t/sd/systemd-sysctl"
-  chmod +x "$t/bin/modprobe" "$t/sd/systemd-sysctl"
+  printf '#!/bin/sh\necho "udevadm $*" >>"%s/calls"\n' "$t" >"$t/bin/udevadm"
+  chmod +x "$t/bin/modprobe" "$t/sd/systemd-sysctl" "$t/bin/udevadm"
   r=$(
-    PATH="$t/bin:$PATH" DCVM_NET_HOOK="$t/hooks/network" NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc
+    PATH="$t/bin:$PATH" DCVM_NET_HOOK="$t/hooks/network" DCVM_BRIDGE_RULE="$t/udev/90-dcvm-bridge.rules" DCVM_BRIDGE_SCRIPT="$t/dcvm/bridge-netfilter" BRIDGE_NAME=virbr-dc
+    s="$t/dcvm/bridge-netfilter"
     flag() { cat "$t/net/virbr-dc/bridge/nf_call_iptables" 2>/dev/null; }
-    # The hook's paths moved under $t: a test run as root must never touch the host's bridges.
+    # Not root here: the user running the test stands in for root.
+    install() { command install "${@/#root/$(id -u)}"; }
+    find() { command find "${@/#root/$(id -u)}"; }
+    # The script's paths moved under $t: a test run as root must never touch the host's bridges.
     eval "real_$(declare -f bridge_hook_script)"
     bridge_hook_script() {
       real_bridge_hook_script | sed -e "s#/proc/sys/net/bridge#$t/br#g; s#/sys/class/net/#$t/net/#g" \
         -e "s#/usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl#$t/sd/systemd-sysctl#"
     }
-    real_bridge_hook_script | grep -q "^\[ \"\$1\" = 'datacenter-net' \] && \[ \"\$2\" = started \]" &&
-      real_bridge_hook_script | grep -q '/sys/class/net/virbr-dc/bridge/nf_call_iptables' && echo real-paths
+    [ "$(DCVM_BRIDGE_SCRIPT=/etc/dcvm/bridge-netfilter bridge_rule | tail -1)" = 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="virbr-dc", RUN+="/bin/sh /etc/dcvm/bridge-netfilter"' ] && echo rule
+    ! real_bridge_hook_script | grep -qF '$1' && real_bridge_hook_script | grep -q '/sys/class/net/virbr-dc/bridge/nf_call_iptables' && echo real-paths
     enable_bridge_filtering >/dev/null 2>&1
-    [ -x "$t/hooks/network" ] && [ "$(cat "$t/hooks/network")" = "$(bridge_hook_script)" ] && echo installed
+    [ "$(cat "$t/udev/90-dcvm-bridge.rules")" = "$(bridge_rule)" ] && [ "$(cat "$s")" = "$(bridge_hook_script)" ] &&
+      [ "$(stat -c %a "$t/dcvm" "$s" | tr '\n' ' ')" = "755 644 " ] && bridge_script_safe && echo installed
+    [ -z "$(ls -A "$t/hooks")" ] && echo no-libvirt-hook
     [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables" "$t/br/bridge-nf-call-ip6tables" "$t/br/bridge-nf-call-arptables" | tr -d '\n')" = 000 ] &&
-      [ "$(tr '\n' ' ' <"$t/calls")" = "modprobe br_netfilter sysctl --prefix=/net/bridge " ] && echo own-bridge-only
+      [ "$(tr '\n' ' ' <"$t/calls")" = "udevadm control --reload modprobe br_netfilter sysctl --prefix=/net/bridge " ] && echo own-bridge-only
     # Loaded before (docker): the global values are someone else's.
     echo 1 >"$t/br/bridge-nf-call-iptables"
     echo 0 >"$t/net/virbr-dc/bridge/nf_call_iptables"
     : >"$t/calls"
-    "$t/hooks/network" datacenter-net started begin - && [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables")" = 1 ] && [ ! -s "$t/calls" ] && echo others-kept
-    echo 0 >"$t/net/virbr-dc/bridge/nf_call_iptables"
-    "$t/hooks/network" default started begin - && "$t/hooks/network" datacenter-net stopped end - && [ "$(flag)" = 0 ] && echo other-events
-    remove_bridge_hook
-    [ ! -e "$t/hooks/network" ] && echo removed
-    echo '#!/bin/sh' >"$t/hooks/network"
+    sh "$s" && [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables")" = 1 ] && [ ! -s "$t/calls" ] && echo others-kept
+    rm -r "$t/net/virbr-dc/bridge"
+    { sleep 1 && mkdir "$t/net/virbr-dc/bridge"; } &
+    sh "$s"
+    wait
+    [ "$(flag)" = 1 ] && echo late-sysfs
+    chmod 775 "$t/dcvm"
+    bridge_script_safe || echo writable-refused
     enable_bridge_filtering >/dev/null 2>&1
-    [ "$(cat "$t/hooks/network")" = '#!/bin/sh' ] && [ "$(cat "$t/hooks/network.d/dcvm")" = "$(bridge_hook_script)" ] && echo beside-admin
-    remove_bridge_hook
-    [ -e "$t/hooks/network" ] && [ ! -e "$t/hooks/network.d/dcvm" ] && echo admin-kept
+    [ "$(stat -c %a "$t/dcvm")" = 755 ] && bridge_script_safe && echo mode-fixed
+    mv "$s" "$s.real" && ln -s "$s.real" "$s"
+    bridge_script_safe || echo link-refused
+    echo '#!/bin/sh' >"$t/hooks/network"
+    mkdir "$t/hooks/network.d"
+    printf '#!/bin/sh\n# dcvm: old\n' >"$t/hooks/network.d/dcvm"
+    BRIDGE_NAME=dcvm-test-no-bridge remove_bridge_hook
+    [ ! -e "$t/udev/90-dcvm-bridge.rules" ] && [ ! -e "$s" ] && [ ! -e "$t/hooks/network.d/dcvm" ] && [ "$(cat "$t/hooks/network")" = '#!/bin/sh' ] && echo removed-admin-kept
+    printf '#!/bin/sh\n# dcvm: old\n' >"$t/hooks/network"
+    remove_rc_net_hook
+    [ ! -e "$t/hooks/network" ] && echo rc-hook-removed
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "real-paths installed own-bridge-only others-kept other-events removed beside-admin admin-kept " ]; then
-    log_test "PASS" "bridge netfilter: a libvirt network hook turns iptables on for dcvm's bridge only; the global switches go back off only when dcvm loaded the module; an admin's own hook stays (#220)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "rule real-paths installed no-libvirt-hook own-bridge-only others-kept late-sysfs writable-refused mode-fixed link-refused removed-admin-kept rc-hook-removed " ]; then
+    log_test "PASS" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change; the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220)"
   else
-    log_test "FAIL" "bridge netfilter: a libvirt network hook turns iptables on for dcvm's bridge only; the global switches go back off only when dcvm loaded the module; an admin's own hook stays (#220)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change; the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_remove_bridge_hook_flag() {
+  if [ ! -d /sys/class/net ]; then
+    log_test "SKIP" "removing dcvm's bridge rule turns the bridge's iptables flag back off (no /sys/class/net)"
+    return
+  fi
+  local t
+  t=$(mktemp -d)
+  mkdir -p "$t/br/bridge"
+  echo 1 >"$t/br/bridge/nf_call_iptables"
+  # /sys/class/net/../../.. is /, so the flag lives under $t and no host bridge is touched.
+  BRIDGE_NAME="../../..$t/br" DCVM_NET_HOOK="$t/network" DCVM_BRIDGE_RULE="$t/rule" DCVM_BRIDGE_SCRIPT="$t/script" remove_bridge_hook
+  if [ "$(cat "$t/br/bridge/nf_call_iptables")" = 0 ]; then
+    log_test "PASS" "removing dcvm's bridge rule (uninstall, revert) turns the bridge's iptables flag back off (#220)"
+  else
+    log_test "FAIL" "removing dcvm's bridge rule (uninstall, revert) turns the bridge's iptables flag back off (#220)" "$(cat "$t/br/bridge/nf_call_iptables")"
   fi
   rm -rf "$t"
 }
@@ -8593,6 +8629,7 @@ test_common_functions() {
   test_refresh_vm_filters
   test_forward_ip_reservation
   test_bridge_netfilter_hook
+  test_remove_bridge_hook_flag
   test_isolation_prerequisites
   test_pre_revert_filters
   test_network_ignore_clid

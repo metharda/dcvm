@@ -267,7 +267,7 @@ check_network() {
   elif [ -z "$bare" ] && bridge_filtering_on && grep -qw dcvm-private <<<"$filters" && grep -qw dcvm-shared <<<"$filters"; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
   else
-    report fail "VM isolation" "$([ -n "$bare" ] && echo "no owner filter on $bare: other users' VMs can reach them" || echo "iptables off on $BRIDGE_NAME (nf_call_iptables), its libvirt hook missing, or dcvm's filters missing"): --fix sets it up"
+    report fail "VM isolation" "$([ -n "$bare" ] && echo "no owner filter on $bare: other users' VMs can reach them" || echo "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule missing or writable by others than root, or dcvm's filters missing"): --fix sets it up"
   fi
 }
 

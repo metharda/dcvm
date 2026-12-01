@@ -28,7 +28,7 @@ history, so the commit or PR is listed for each release.
 - The reaper deletes an expired VM even when it is protected; `protect` only guards against a manual `delete` or `restore` (#206)
 - Exit statuses are fixed and documented in docs/compatibility.md: 2 for a bad argument or usage, 69 when libvirt doesn't answer, 70 when the dcvm service fails, 75 when a VM is busy, 77 when refused or over quota, 1 for other failures such as a missing VM (which used to exit 77 for group users) (#204)
 - The dcvm client and service check each other's protocol version and refuse a mismatched one with a message that says which side is older (#204)
-- Traffic between VMs on dcvm's bridge passes iptables (`nf_call_iptables` on that bridge only, set by a libvirt network hook, `/etc/libvirt/hooks/network` or `network.d/dcvm` when the host has its own hook); other bridges of the host are left as they were. The installer also installs `ebtables` (Debian, Ubuntu) and `libvirt-daemon-config-nwfilter` (Fedora) (#208, #220)
+- Traffic between VMs on dcvm's bridge passes iptables (`nf_call_iptables` on that bridge only, set each time the bridge is created by a udev rule, `/etc/udev/rules.d/90-dcvm-bridge.rules`, which runs `/etc/dcvm/bridge-netfilter`); other bridges of the host are left as they were. The installer also installs `ebtables` (Debian, Ubuntu) and `libvirt-daemon-config-nwfilter` (Fedora) (#208, #220)
 - A VM with an address set by hand inside the guest (an ISO install without `--ip`) has no network once it is filtered: give it DHCP, or record the address (see docs/networking.md) (#208)
 - `dcvm delete` exits 77 for a protected VM (also as root), 69 when libvirt doesn't answer and 2 for a bad name or usage, instead of 1 (#207)
 - A user at their VM quota who retries a create of their own VM no longer gets `quota-exceeded` (#207)
@@ -56,6 +56,7 @@ history, so the commit or PR is listed for each release.
 - `backup restore <vm> <id> <new-name>` refuses a new name taken by your own VM made with `create -f`, as for any taken name, instead of replacing that VM (#232)
 - `self-update`, the installer and `dcvm doctor --fix` no longer put network filters on VMs when libvirt's `clean-traffic` filter or `ebtables` is missing, which kept the VMs from starting; they name the packages to install and change nothing (#221)
 - `self-update --revert` to a version before 1.0 takes dcvm's network filters off every VM and removes them first, so VMs keep their network under the older version (#222)
+- `self-update --revert` and `uninstall` turn iptables back off on dcvm's bridge instead of leaving it on until the next reboot (#220)
 
 ### Security
 
