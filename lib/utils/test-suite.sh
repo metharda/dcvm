@@ -6052,6 +6052,10 @@ p = rules("dcvm-private")
 if ("accept", "in", None, '<all srcmacaddr="$DCVM_PEERS" />') in p and p[-1][:3] == ("drop", "in", "false") and \
         ("accept", "out", None, "<all />") in p and not [x for x in p if x[0] == "accept" and x[1] in ("in", "inout") and "srcmacaddr" not in x[3] and "state=" not in x[3]]:
     ok.append("private")
+# ICMP errors are RELATED whatever sent them: only the host (the internet's errors too) and the owner's VMs.
+if ("accept", "inout", None, '<all state="ESTABLISHED" />') in p and ("accept", "in", None, '<all srcmacaddr="$DCVM_GW_MAC" state="RELATED" />') in p and \
+        not [x for x in p if "RELATED" in x[3] and "srcmacaddr" not in x[3]]:
+    ok.append("related")
 a = rules("dcvm-private-arp")
 if f["dcvm-private-arp"].get("chain").startswith("arp-") and a[-1][:2] == ("drop", "in") and \
         '<arp srcmacaddr="$DCVM_ARP" />' in [x[3] for x in a] and '<arp srcmacaddr="$DCVM_GW_MAC" />' in [x[3] for x in a]:
@@ -6063,10 +6067,10 @@ if h[0][0] == "return" and "dstipaddr=\"$DHCPSERVER\"" in h[0][3] and h[1][0] ==
 print(" ".join(ok))
 PY
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "defined six tree private arp hairpin " ]; then
-    log_test "PASS" "dcvm's nwfilters: clean-traffic for all, private VMs accept new traffic only from their owner's MACs, ARP likewise, no hairpin through the host, quarantine drops all (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "defined six tree private related arp hairpin " ]; then
+    log_test "PASS" "dcvm's nwfilters: clean-traffic for all, private VMs accept new and related traffic only from their owner's MACs (related also from the host), ARP likewise, no hairpin through the host, quarantine drops all (#208, #234)"
   else
-    log_test "FAIL" "dcvm's nwfilters: clean-traffic for all, private VMs accept new traffic only from their owner's MACs, ARP likewise, no hairpin through the host, quarantine drops all (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "dcvm's nwfilters: clean-traffic for all, private VMs accept new and related traffic only from their owner's MACs (related also from the host), ARP likewise, no hairpin through the host, quarantine drops all (#208, #234)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
