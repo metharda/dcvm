@@ -2290,8 +2290,8 @@ lock_port_mappings() {
   [ "$DRY_RUN" = true ] && return 0
   exec {PORT_LOCK_FD}>>"$(get_port_mappings_file).lock"
   flock -w 30 "$PORT_LOCK_FD" && return 0
-  print_error "Another port change is running; try again"
-  return 1
+  print_error "Another port change is running; try again" busy
+  return "$(error_status busy)"
 }
 
 drop_port_mapping() {

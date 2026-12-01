@@ -38,6 +38,7 @@ history, so the commit or PR is listed for each release.
 - A user at their VM quota who retries a create of their own VM no longer gets `quota-exceeded` (#207)
 - An invalid VM name in `create` and `create-iso` exits 2 (`invalid-argument`) instead of 1 (#218)
 - A busy VM in `dcvm ttl`, `share`, `unshare` and `backup restore` exits 75 (`busy`) instead of 1, restoring over a protected VM exits 77 (`denied`) as root too, and `dcvm <unknown command>` exits 2 (#230)
+- `dcvm delete` and `dcvm network ports` exit 75 (`busy`) instead of 1 when another port change holds the port mappings for 30 seconds, and `delete` holds that host-wide lock only while it removes the VM's port forwards, no longer through the VM's shutdown and DHCP cleanup (#239)
 - Ubuntu 20.04 and Debian 11 hosts are end of life: dcvm 1.0 still works on them, best effort, and a 1.x release may drop them with a notice here (docs/compatibility.md) (#214)
 
 ### Fixed

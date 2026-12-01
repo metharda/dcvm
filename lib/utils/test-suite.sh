@@ -5462,6 +5462,61 @@ test_vm_ip_sources() {
   fi
 }
 
+# shellcheck disable=SC2034,SC2317,SC2329,SC1090,SC1091 # stubs
+test_delete_port_lock() {
+  local t r="" rc
+  t=$(mktemp -d)
+  run_delete() {
+    printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\nvm1 10.10.10.5 2221 8081\n' >"$t/port-mappings.txt"
+    rm -f "$t/unlocked" "$t/stopped"
+    (
+      HOME="$t"
+      source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+      DATACENTER_BASE="$t" NETWORK_NAME=datacenter-net BRIDGE_NAME=br DNSMASQ_DIR="$t" NETWORK_SUBNET=10.10.10
+      eval "$2"
+      virsh() { [ "$1" != list ] || printf ' 1    vm1    running\n'; }
+      unlocked() { (command flock -n "$t/port-mappings.txt.lock" true) && echo "$1" >>"$t/unlocked"; }
+      stop_vm_gracefully() { echo >"$t/stopped" && unlocked stop; }
+      cleanup_dhcp_lease() { unlocked dhcp || :; }
+      lock_vm_name() { :; }
+      registry_file() { echo "$t/reg"; }
+      registry_get() { :; }
+      registry_remove() { :; }
+      is_vm_in_network() { :; }
+      get_vm_mac() { echo 52:54:00:00:00:01; }
+      get_vm_disk_path() { :; }
+      get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+      cleanup_port_forwarding_for_vm() { :; }
+      sleep() { :; }
+      "$1" vm1
+    ) >/dev/null 2>&1
+  }
+  touch "$t/reg"
+  run_delete delete_single_vm 'check_vm_exists() { :; }'
+  [ "$(tr '\n' ' ' <"$t/unlocked" 2>/dev/null)" = "stop dhcp " ] && ! grep -q '^vm1 ' "$t/port-mappings.txt" && r+="released "
+  run_delete delete_single_vm 'check_vm_exists() { :; }; flock() { return 1; }'
+  rc=$?
+  [ "$rc" = 75 ] && [ ! -e "$t/stopped" ] && grep -q '^vm1 ' "$t/port-mappings.txt" && r+="single-busy "
+  run_delete delete_leftovers 'flock() { return 1; }'
+  rc=$?
+  [ "$rc" = 75 ] && grep -q '^vm1 ' "$t/port-mappings.txt" && r+="leftovers-busy "
+  (
+    source "$SCRIPT_DIR/../network/port-forward.sh"
+    flock() { return 1; }
+    is_vm_in_network() { :; }
+    get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+    cmd_remove vm1
+  ) >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 75 ] && r+="ports-busy "
+  if [ "$r" = "released single-busy leftovers-busy ports-busy " ]; then
+    log_test "PASS" "a port-mappings lock that stays taken makes delete and ports exit 75 (busy) before changing anything; delete holds it only for the forwards, not through shutdown and DHCP cleanup (#239)"
+  else
+    log_test "FAIL" "a port-mappings lock that stays taken makes delete and ports exit 75 (busy) before changing anything; delete holds it only for the forwards, not through shutdown and DHCP cleanup (#239)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC2329,SC2016,SC1090,SC1091 # stubs
 test_network_trust() {
   local t out r=""
@@ -8932,6 +8987,7 @@ test_common_functions() {
   test_vm_name_reserved
   test_vm_ip_sources
   test_network_trust
+  test_delete_port_lock
   test_sanitize_domain_xml
   test_create_network_by_mac
   test_create_scrubs_seed

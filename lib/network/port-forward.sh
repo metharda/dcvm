@@ -106,7 +106,7 @@ forwarding_on() {
 cmd_setup() {
   no_args "dcvm network ports setup" "$@"
   ui_quiet
-  lock_port_mappings || exit 1
+  lock_port_mappings || exit
   if ! virsh net-info "$NETWORK_NAME" >/dev/null 2>&1; then
     print_error "$NETWORK_NAME network not found"
     echo "Run the dcvm installer to create it."
@@ -219,7 +219,7 @@ cmd_add() {
     return 1
   fi
   map_file=$(get_port_mappings_file)
-  lock_port_mappings || return 1
+  lock_port_mappings || return
   line=$(read_port_mappings 2>/dev/null | awk -v v="$vm" '$1 == v' | head -1)
   if [ -n "$line" ]; then
     read -r _ ip ssh_port http_port <<<"$line"
@@ -268,7 +268,7 @@ cmd_remove() {
     print_error "Usage: dcvm network ports remove <your vm> [--dry-run]"
     return 1
   fi
-  lock_port_mappings || return 1
+  lock_port_mappings || return
   line=$(read_port_mappings 2>/dev/null | awk -v v="$vm" '$1 == v' | head -1)
   if [ -z "$line" ]; then
     ui_done ok "$vm has no port forwards"
@@ -304,7 +304,7 @@ cmd_rules() {
 cmd_clear() {
   no_args "dcvm network ports clear" "$@"
   ui_quiet
-  lock_port_mappings || exit 1
+  lock_port_mappings || exit
   cleanup_port_forwarding
   save_iptables_rules
   if [ "$DRY_RUN" = true ]; then
@@ -324,7 +324,7 @@ cmd_apply() {
     print_error "No saved mappings ($map_file). Run: dcvm network ports setup"
     exit 1
   fi
-  lock_port_mappings || exit 1
+  lock_port_mappings || exit
   forwarding_on
   cleanup_port_forwarding
   local HOST_IP=$(detect_host_ip) count=0 failed=0
