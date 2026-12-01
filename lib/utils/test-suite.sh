@@ -6166,6 +6166,74 @@ test_refresh_vm_filters() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # globals read by the hook functions; stubs
+test_bridge_netfilter_hook() {
+  local t r
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/sd" "$t/net/virbr-dc/bridge" "$t/hooks"
+  printf '#!/bin/sh\necho "modprobe $*" >>"%s/calls"\nmkdir -p "%s/br"\nfor k in iptables ip6tables arptables; do echo 1 >"%s/br/bridge-nf-call-$k"; done\n' "$t" "$t" "$t" >"$t/bin/modprobe"
+  printf '#!/bin/sh\necho "sysctl $*" >>"%s/calls"\n' "$t" >"$t/sd/systemd-sysctl"
+  chmod +x "$t/bin/modprobe" "$t/sd/systemd-sysctl"
+  r=$(
+    PATH="$t/bin:$PATH" DCVM_NET_HOOK="$t/hooks/network" NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc
+    flag() { cat "$t/net/virbr-dc/bridge/nf_call_iptables" 2>/dev/null; }
+    # The hook's paths moved under $t: a test run as root must never touch the host's bridges.
+    eval "real_$(declare -f bridge_hook_script)"
+    bridge_hook_script() {
+      real_bridge_hook_script | sed -e "s#/proc/sys/net/bridge#$t/br#g; s#/sys/class/net/#$t/net/#g" \
+        -e "s#/usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl#$t/sd/systemd-sysctl#"
+    }
+    real_bridge_hook_script | grep -q "^\[ \"\$1\" = 'datacenter-net' \] && \[ \"\$2\" = started \]" &&
+      real_bridge_hook_script | grep -q '/sys/class/net/virbr-dc/bridge/nf_call_iptables' && echo real-paths
+    enable_bridge_filtering >/dev/null 2>&1
+    [ -x "$t/hooks/network" ] && [ "$(cat "$t/hooks/network")" = "$(bridge_hook_script)" ] && echo installed
+    [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables" "$t/br/bridge-nf-call-ip6tables" "$t/br/bridge-nf-call-arptables" | tr -d '\n')" = 000 ] &&
+      [ "$(tr '\n' ' ' <"$t/calls")" = "modprobe br_netfilter sysctl --prefix=/net/bridge " ] && echo own-bridge-only
+    # Loaded before (docker): the global values are someone else's.
+    echo 1 >"$t/br/bridge-nf-call-iptables"
+    echo 0 >"$t/net/virbr-dc/bridge/nf_call_iptables"
+    : >"$t/calls"
+    "$t/hooks/network" datacenter-net started begin - && [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables")" = 1 ] && [ ! -s "$t/calls" ] && echo others-kept
+    echo 0 >"$t/net/virbr-dc/bridge/nf_call_iptables"
+    "$t/hooks/network" default started begin - && "$t/hooks/network" datacenter-net stopped end - && [ "$(flag)" = 0 ] && echo other-events
+    remove_bridge_hook
+    [ ! -e "$t/hooks/network" ] && echo removed
+    echo '#!/bin/sh' >"$t/hooks/network"
+    enable_bridge_filtering >/dev/null 2>&1
+    [ "$(cat "$t/hooks/network")" = '#!/bin/sh' ] && [ "$(cat "$t/hooks/network.d/dcvm")" = "$(bridge_hook_script)" ] && echo beside-admin
+    remove_bridge_hook
+    [ -e "$t/hooks/network" ] && [ ! -e "$t/hooks/network.d/dcvm" ] && echo admin-kept
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "real-paths installed own-bridge-only others-kept other-events removed beside-admin admin-kept " ]; then
+    log_test "PASS" "bridge netfilter: a libvirt network hook turns iptables on for dcvm's bridge only; the global switches go back off only when dcvm loaded the module; an admin's own hook stays (#220)"
+  else
+    log_test "FAIL" "bridge netfilter: a libvirt network hook turns iptables on for dcvm's bridge only; the global switches go back off only when dcvm loaded the module; an admin's own hook stays (#220)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by setup_vm_isolation
+test_isolation_prerequisites() {
+  local r
+  r=$(
+    distro_family() { echo fedora; }
+    bridge_filtering_on() { echo bridge; }
+    define_vm_filters() { echo define; }
+    refresh_vm_filters() { echo refresh; }
+    virsh() { [ "$1" = nwfilter-list ] && printf ' UUID   Name\n---\n 1   %s\n' "${FILTERS:-allow-arp}"; }
+    command_exists() { [ "$1" != ebtables ] || [ -n "${EBT:-}" ]; }
+    out=$(setup_vm_isolation 2>&1) || echo "refused: $out"
+    out=$(FILTERS=clean-traffic setup_vm_isolation 2>&1) || echo "refused: $out"
+    FILTERS=clean-traffic EBT=1 setup_vm_isolation 2>&1
+  )
+  if [ "$(grep -c '^refused: .*VM isolation needs' <<<"$r")" = 2 ] && grep -q 'needs libvirt-daemon-config-nwfilter iptables-nft:' <<<"$r" &&
+    grep -q '^refused: .*needs iptables-nft:' <<<"$r" && [ "$(grep -vc '^refused' <<<"$r")" = 3 ] && [ "$(tail -3 <<<"$r" | tr '\n' ' ')" = "bridge define refresh " ]; then
+    log_test "PASS" "VM isolation changes nothing and names the packages when libvirt's clean-traffic filter or ebtables is missing (#221)"
+  else
+    log_test "FAIL" "VM isolation changes nothing and names the packages when libvirt's clean-traffic filter or ebtables is missing (#221)" "$(tr '\n' '|' <<<"$r")"
+  fi
+}
+
 # shellcheck disable=SC2034,SC2317 # stubs are called by the pre-revert functions
 test_pre_revert_filters() {
   if ! command -v python3 >/dev/null 2>&1; then
@@ -7980,6 +8048,8 @@ test_common_functions() {
   test_vm_filter_definitions
   test_nic_filter_updates
   test_refresh_vm_filters
+  test_bridge_netfilter_hook
+  test_isolation_prerequisites
   test_pre_revert_filters
   test_network_ignore_clid
   test_share_and_owner_refresh_filters

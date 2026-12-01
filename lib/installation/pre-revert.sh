@@ -69,4 +69,5 @@ if [ -f /etc/dcvm-install.conf ]; then
     setup_vm_isolation >/dev/null 2>&1
     exit 1
   fi
+  remove_bridge_hook
 fi

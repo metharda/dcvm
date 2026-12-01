@@ -1149,6 +1149,37 @@ distro_family() {
   done
 }
 
+package_for() {
+  local family
+  family=$(distro_family)
+  case "${family:-debian}:$1" in
+  debian:qemu-img) echo qemu-utils ;;
+  debian:virsh) echo libvirt-clients ;;
+  debian:virt-install) echo virtinst ;;
+  debian:dhcp_release) echo dnsmasq-utils ;;
+  debian:aria2c) echo aria2 ;;
+  debian:virt-customize) echo libguestfs-tools ;;
+  debian:xz) echo xz-utils ;;
+  debian:genisoimage) echo genisoimage ;;
+  debian:nwfilter | fedora:nwfilter) echo libvirt-daemon-config-nwfilter ;;
+  fedora:ebtables) echo iptables-nft ;;
+  arch:nwfilter) echo libvirt ;;
+  arch:qemu-img) echo qemu-img ;;
+  arch:virsh) echo libvirt ;;
+  arch:dhcp_release) echo dnsmasq ;;
+  arch:aria2c) echo aria2 ;;
+  arch:virt-customize) echo guestfs-tools ;;
+  arch:genisoimage) echo cdrtools ;;
+  arch:python3) echo python ;;
+  fedora:virsh) echo libvirt-client ;;
+  fedora:dhcp_release) echo dnsmasq-utils ;;
+  fedora:aria2c) echo aria2 ;;
+  fedora:guestfish) echo libguestfs ;;
+  fedora:virt-customize) echo guestfs-tools ;;
+  *) echo "$1" ;;
+  esac
+}
+
 check_dependencies() {
   local missing_deps=()
   for cmd in "$@"; do
@@ -1682,17 +1713,56 @@ XML
   return $rc
 }
 
+DCVM_NET_HOOK=/etc/libvirt/hooks/network
+
+# An admin's own hook stays; ours then goes beside it in network.d, which libvirt reads from 6.5 on.
+bridge_hook_file() {
+  if [ ! -e "$DCVM_NET_HOOK" ] || grep -qs '^# dcvm:' "$DCVM_NET_HOOK"; then
+    echo "$DCVM_NET_HOOK"
+  else
+    echo "$DCVM_NET_HOOK.d/dcvm"
+  fi
+}
+
+# Loading br_netfilter turns iptables on for every bridge, which a FORWARD DROP host (ufw, firewalld) then drops:
+# only dcvm's bridge gets it, and the globals go back off only when it was this hook that loaded the module.
+bridge_hook_script() {
+  cat <<EOF
+#!/bin/sh
+# dcvm: iptables, and so the VM filters, on ${BRIDGE_NAME:-virbr-dc} only; set at each start of ${NETWORK_NAME:-datacenter-net}
+[ "\$1" = '${NETWORK_NAME:-datacenter-net}' ] && [ "\$2" = started ] || exit 0
+if [ ! -d /proc/sys/net/bridge ]; then
+  modprobe br_netfilter 2>/dev/null || exit 0
+  for k in iptables ip6tables arptables; do echo 0 >/proc/sys/net/bridge/bridge-nf-call-\$k; done 2>/dev/null
+  # The host's own sysctl.d settings for them still win.
+  for s in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do [ -x "\$s" ] && "\$s" --prefix=/net/bridge && break; done 2>/dev/null
+fi
+echo 1 >/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables 2>/dev/null
+exit 0
+EOF
+}
+
 # The filters' iptables rules see VM-to-VM traffic only when the bridge hands it to iptables.
 bridge_filtering_on() {
-  [ "$(cat /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null)" = 1 ] &&
-    [ -f /etc/modules-load.d/dcvm.conf ] && [ -f /etc/sysctl.d/91-dcvm-bridge.conf ]
+  [ -d /proc/sys/net/bridge ] && [ "$(cat "/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables" 2>/dev/null)" = 1 ] &&
+    [ "$(cat "$(bridge_hook_file)" 2>/dev/null)" = "$(bridge_hook_script)" ]
 }
 
 enable_bridge_filtering() {
-  modprobe br_netfilter 2>/dev/null
-  sysctl -qw net.bridge.bridge-nf-call-iptables=1 >/dev/null 2>&1 || return 1
-  echo br_netfilter >/etc/modules-load.d/dcvm.conf &&
-    echo "net.bridge.bridge-nf-call-iptables=1" >/etc/sysctl.d/91-dcvm-bridge.conf
+  local f
+  f=$(bridge_hook_file)
+  mkdir -p "${f%/*}" && bridge_hook_script >"$f" && chmod 755 "$f" || return 1
+  # Under SELinux libvirt runs only a hook with the hooks' label, which a new file takes from its folder instead.
+  ! command_exists restorecon || restorecon -R "${DCVM_NET_HOOK%/*}" 2>/dev/null
+  # libvirt runs a new hook from its next start on; the network is up already.
+  "$f" "${NETWORK_NAME:-datacenter-net}" started begin - && bridge_filtering_on
+}
+
+remove_bridge_hook() {
+  local f
+  for f in "$DCVM_NET_HOOK" "$DCVM_NET_HOOK.d/dcvm"; do
+    ! grep -qs '^# dcvm:' "$f" || rm -f "$f"
+  done
 }
 
 # Prints "<relink> <mac> <interface>" for each changed NIC of the domain XML on stdin; relink is 1 when the guest must ask DHCP again.
@@ -1802,7 +1872,21 @@ refresh_vm_filters() {
   return $rc
 }
 
+# Packages the filters need that are missing: a VM whose filter refers to a missing one can't start.
+isolation_missing() {
+  local m=""
+  virsh nwfilter-list 2>/dev/null | grep -qw clean-traffic || m+="$(package_for nwfilter) "
+  command_exists ebtables || m+="$(package_for ebtables) "
+  printf '%s' "${m% }"
+}
+
 setup_vm_isolation() {
+  local missing
+  missing=$(isolation_missing)
+  if [ -n "$missing" ]; then
+    print_warning "VM isolation needs $missing: install it, then sudo dcvm doctor --fix (no VM was changed)"
+    return 1
+  fi
   { bridge_filtering_on || enable_bridge_filtering; } && define_vm_filters && refresh_vm_filters
 }
 
