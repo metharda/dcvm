@@ -882,10 +882,10 @@ import_backup() {
   trap - EXIT
   ui_step ok "Imported" "backup $(pretty_ts "$date_part") into $backup_folder"
 
-  if ! IMPORT_STATIC_IP=$static_ip restore_vm "$vm_target" "$date_part" "$ASSUME_YES" "from_import"; then
-    rm -rf "$backup_folder"
-    return 1
-  fi
+  local rc=0
+  IMPORT_STATIC_IP=$static_ip restore_vm "$vm_target" "$date_part" "$ASSUME_YES" "from_import" || rc=$?
+  [ "$rc" = 0 ] || rm -rf "$backup_folder"
+  return "$rc"
 }
 
 # Writes a stopped VM's disk, base record, owner, login and config into a new <folder>.
