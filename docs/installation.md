@@ -13,7 +13,9 @@ This guide will walk you through installing dcvm, a VM manager, on your system.
 
 ### Software Requirements
 
-- **Operating System**: Ubuntu 20.04+, Debian 11+, Arch Linux, Fedora
+- **Operating System**: Ubuntu 20.04, 22.04 or 24.04, Debian 11, 12 or 13,
+  Arch Linux (current), Fedora 45. Ubuntu 20.04 and Debian 11 are end of life
+  and supported best effort; see [End-of-life hosts](#end-of-life-hosts).
 - **Privileges**: Root access required
 - **Virtualization**: KVM/QEMU support
 
@@ -108,7 +110,7 @@ In a terminal, the installer asks (press Enter for the default):
 - Network name (default: `datacenter-net`)
 - Bridge name (default: `virbr-dc`)
 - Network subnet (default: `10.10.10`, for `10.10.10.0/24`)
-- Whether to download all eight cloud images now, or each one on its first
+- Whether to download all nine cloud images now, or each one on its first
   `dcvm create`
 - Whether to enable tab completion in your shell (default: yes)
 - Whether to set up the NFS shared folder (default: no; see
@@ -124,8 +126,11 @@ The installer will:
 
 1. Install the packages with `apt` (Debian, Ubuntu and derivatives),
    `pacman` (Arch and derivatives) or `dnf` (Fedora): QEMU/KVM, libvirt, virt-install,
-   genisoimage/cdrtools, libguestfs-tools, NFS utilities, `jq`, dnsmasq tools,
-   `aria2` (fast image downloads), Python 3 (the socket for users without root)
+   genisoimage/cdrtools, libguestfs and its tools, NFS utilities, `jq`, dnsmasq tools,
+   iptables and ebtables (VM isolation), `aria2` (fast image downloads),
+   Python 3 (the socket for users without root). On Debian 11 and Ubuntu 20.04
+   it first prints that the host is end of life (see
+   [End-of-life hosts](#end-of-life-hosts))
 2. Check that the CPU supports KVM and `/dev/kvm` exists
 3. Install `dcvm` to `/usr/local/bin` and its libraries to `/usr/local/lib/dcvm`
 4. Start libvirtd
@@ -133,14 +138,19 @@ The installer will:
 6. Offer to download the cloud images
 7. Enable IP forwarding (and persist it in `/etc/sysctl.d/90-dcvm.conf`)
 8. Create the NAT network (DHCP `.10`-`.200`, autostart on)
-9. Offer tab completion and the NFS share
-10. Start stopped VMs on the dcvm network (other VMs on the host are left alone)
-11. Install `datacenter-storage.timer`, which runs `dcvm storage-cleanup` and a
+9. Set up VM isolation: libvirt network filters (`dcvm-*`) that keep each
+   owner's VMs apart and stop a VM from using another address, and a udev
+   rule (`/etc/udev/rules.d/90-dcvm-bridge.rules`) that turns on bridge
+   netfilter for dcvm's bridge only, so other bridges on the host are left
+   as they were ([Networking](networking.md))
+10. Offer tab completion and the NFS share
+11. Start stopped VMs on the dcvm network (other VMs on the host are left alone)
+12. Install `datacenter-storage.timer`, which runs `dcvm storage-cleanup` and a
     quiet `dcvm doctor` hourly, `dcvm-boot.service`, which brings the dcvm
     network and port forwards back after a reboot, `dcvm.socket` with the
     `dcvm` and `dcvm-admin` groups, for users without root, and
     `dcvm-reaper.timer`, which deletes VMs whose `--ttl` has passed
-12. Offer to make the user who ran `sudo` a dcvm admin, so they can use dcvm
+13. Offer to make the user who ran `sudo` a dcvm admin, so they can use dcvm
     without sudo from their next login ([Users and agents](users.md))
 
 On a fresh Ubuntu 24.04 host (a GitHub runner, when recording the README
@@ -149,6 +159,44 @@ demo) the package install took 47 seconds and the rest a few more.
 The NFS share, if you enable it, is exported to the dcvm subnet only. On a
 host installed before 0.9.8 it was exported to every host; run the installer
 again and answer `y` to the NFS question to limit it.
+
+### End-of-life hosts
+
+dcvm supports a host release while its distribution still gives it free
+security updates: Debian until its LTS ends, Ubuntu until its standard support
+ends. After that dcvm keeps working on it, best effort, for as long as the host
+can install dcvm's packages, but no fixes are promised for it and a 1.x release
+may drop it; the changelog says so first
+([Compatibility](compatibility.md#what-is-stable)). Ubuntu 20.04 (standard
+support ended May 2025) and Debian 11 (LTS ended 31 August 2026) are past that
+date. The installer says so before it installs packages. It never changes your
+package sources.
+
+**Debian 11.** Since its LTS ended, security.debian.org no longer has the
+bullseye-security packages, so the package install fails with `404 Not Found`
+errors. Upgrade to Debian 12 or 13 (recommended). Otherwise point apt at
+Debian's archive, which gets no more updates: replace the deb.debian.org and
+security.debian.org lines in `/etc/apt/sources.list` with these, then run the
+installer again:
+
+```
+deb http://archive.debian.org/debian bullseye main
+deb http://archive.debian.org/debian bullseye-updates main
+deb http://archive.debian.org/debian-security bullseye-security main
+```
+
+Freexian's [Extended LTS](https://wiki.debian.org/LTS/Extended) keeps some
+bullseye packages patched until June 2031.
+
+**Ubuntu 20.04.** Its packages are still on archive.ubuntu.com, so the
+installer works. Install the updates (`sudo apt update && sudo apt upgrade`)
+first: dnsmasq-base 2.90 from focal-updates is needed for the
+`dhcp-ignore-clid` option that stops a VM from taking many DHCP addresses;
+with 2.80 from the release pocket dcvm leaves the option out and warns.
+Security updates for QEMU and libvirt, and for virt-install, osinfo-db and
+libguestfs, which come from universe, need [Ubuntu Pro](https://ubuntu.com/pro)
+(free on up to five personal machines: `sudo pro attach`). Upgrade to 22.04 or
+24.04 when you can.
 
 ## Post-Installation
 
@@ -236,16 +284,18 @@ Manually install dependencies:
 # Ubuntu/Debian
 sudo apt update
 sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients \
-    bridge-utils virt-manager nfs-kernel-server jq dnsmasq-utils aria2
+    bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc \
+    libguestfs-tools jq dnsmasq-utils iptables ebtables aria2 python3 ovmf
 
-# Arch Linux
-sudo pacman -S qemu-full libvirt virt-install virt-viewer \
-    bridge-utils nfs-utils cdrtools dnsmasq ebtables iptables dmidecode jq aria2
+# Arch Linux (iptables provides ebtables)
+sudo pacman -S qemu-full libvirt virt-install wget curl nfs-utils cdrtools dnsmasq \
+    iptables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf
 
 # Fedora
 sudo dnf install qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network \
-    libvirt-client virt-install bridge-utils nfs-utils genisoimage libguestfs guestfs-tools \
-    jq dnsmasq dnsmasq-utils iptables-nft aria2
+    libvirt-daemon-config-nwfilter libvirt-client bridge-utils virt-install wget curl \
+    nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils \
+    iptables-nft aria2 xz python3 edk2-ovmf
 ```
 
 ## Uninstallation
@@ -267,7 +317,8 @@ sudo bash /usr/local/lib/dcvm/installation/uninstall-dcvm.sh
 >
 > - **Permanently delete every DCVM VM** (all VMs attached to the dcvm network, `datacenter-net` by default), including their disks and storage (`virsh undefine --remove-all-storage`). Disk volumes the domain references are removed wherever they live on the host.
 > - **Remove the entire `DATACENTER_BASE` directory** (`rm -rf "$DATACENTER_BASE"`), which includes **all VM backups** stored in `$DATACENTER_BASE/backups`. It is left alone if it has no `vms/` and `storage/` folders or is a system folder such as `/`, `/var` or `/home`.
-> - Remove the dcvm network, port-forwarding rules, DHCP leases, the NFS share's line in `/etc/exports`, the storage service, the `dcvm` command/libraries, and `/etc/dcvm-install.conf`.
+> - Remove the dcvm network, port-forwarding rules, DHCP leases, the NFS share's line in `/etc/exports`, the `dcvm` command/libraries, and `/etc/dcvm-install.conf`.
+> - Stop and remove dcvm's services (`datacenter-storage.timer`, `dcvm-boot.service`, `dcvm.socket` and `dcvm-reaper.timer`), delete the `dcvm` and `dcvm-admin` groups, undefine dcvm's network filters (`dcvm-*`) and remove the udev rule that turns on bridge netfilter for dcvm's bridge.
 > - Delete `/etc/dcvm` (user limits), `/var/log/dcvm` (the audit log), `/var/log/datacenter-startup.log` and `/var/log/datacenter-storage.log`, and `/var/lib/dcvm` unless it kept a VM.
 > - Leave the NFS server enabled (it may serve other exports) and IP forwarding on until the next boot (its `/etc/sysctl.d/90-dcvm.conf` is removed).
 > - A VM it could not delete keeps its owner record, and the storage pools it removes are only those inside the dcvm data folder.
