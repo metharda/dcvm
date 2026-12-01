@@ -991,7 +991,9 @@ main() {
   fi
 
   ui_title "Installing dcvm" "${DCVM_REPO_SLUG}@${DCVM_REPO_BRANCH} ${SYM_DOT} $DATACENTER_BASE"
-  local log_start installed
+  local log_start installed eol
+  eol=$(host_eol)
+  [ -z "$eol" ] || step warn "Host" "$eol"
   log_start=$(($(wc -l <"$LOG_FILE" 2>/dev/null || echo 0) + 1))
   if UI_RUN_DETAIL=package_progress run_step "Packages" install_required_packages; then
     installed=$(tail -n +"$log_start" "$LOG_FILE" 2>/dev/null |

@@ -3539,6 +3539,28 @@ test_backup_import_static_ip() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317 # stubs are called by import_backup
+test_backup_import_no_terminal() {
+  local t ts=20260101_120000
+  t=$(mktemp -d)
+  mkdir -p "$t/pkg" "$t/vms"
+  echo disk >"$t/pkg/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices>\n    <disk type='file' device='disk'><source file='x'/></disk>\n  </devices>\n</domain>\n" >"$t/pkg/vm1-config-$ts.xml"
+  tar -czf "$t/pkg.tar.gz" -C "$t/pkg" .
+  (
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    ssh_setup_vm() { echo called >"$t/ssh"; }
+    echo y | import_backup "$t/pkg.tar.gz" vm2 >"$t/out" 2>&1
+  )
+  if [ ! -e "$t/ssh" ] && grep -q 'no terminal.*dcvm backup ssh-setup vm2' "$t/out"; then
+    log_test "PASS" "backup import without a terminal skips the SSH prompt and prints the ssh-setup hint"
+  else
+    log_test "FAIL" "backup import without a terminal skips the SSH prompt and prints the ssh-setup hint" "$(tail -3 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2030,SC2031,SC2034 # each run is a subshell; the quota vars are read by within_quota
 test_backup_restore_lock_and_iso() {
   local t ts=20260101_120000 r=""
@@ -3810,6 +3832,21 @@ test_delete_without_iptables_dir() {
     log_test "FAIL" "delete saves iptables rules only where iptables-persistent keeps them (#54)" "$(tr '\n' '|' <<<"$out")"
   fi
   rm -rf "$t"
+}
+
+test_python38_grammar() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "socket server and client parse as Python 3.8 (python3 not installed)"
+    return
+  fi
+  local out
+  # Ubuntu 20.04 hosts run the service with Python 3.8.
+  if out=$(python3 -I -c 'import ast, sys; [ast.parse(open(f).read(), f, feature_version=(3, 8)) for f in sys.argv[1:]]' \
+    "$SCRIPT_DIR/../server/dcvm-server.py" "$SCRIPT_DIR/../server/dcvm-client.py" 2>&1); then
+    log_test "PASS" "socket server and client parse as Python 3.8"
+  else
+    log_test "FAIL" "socket server and client parse as Python 3.8" "$(tail -2 <<<"$out" | tr '\n' ' ')"
+  fi
 }
 
 # shellcheck disable=SC2317,SC2034 # stubs; globals read by do_update
@@ -5775,6 +5812,50 @@ test_distro_family() {
     log_test "PASS" "distro detection works without ID_LIKE (Fedora) under set -u"
   else
     log_test "FAIL" "distro detection works without ID_LIKE (Fedora) under set -u" "$out"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by the installer's main
+test_host_eol() {
+  local t out r="" f
+  t=$(mktemp -d)
+  printf 'ID=debian\nVERSION_ID="11"\n' >"$t/debian11"
+  printf 'ID=debian\nVERSION_ID="12"\n' >"$t/debian12"
+  printf 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="20.04"\n' >"$t/ubuntu2004"
+  printf 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="22.04"\n' >"$t/ubuntu2204"
+  printf 'ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_ID="20.3"\n' >"$t/mint"
+  printf 'ID=kali\nID_LIKE=debian\nVERSION_ID="2026.3"\n' >"$t/kali"
+  out=$(set -euo pipefail && host_eol "$t/debian11")
+  grep -q 'archive.debian.org' <<<"$out" && grep -q 'bullseye-security' <<<"$out" && r+="debian11 "
+  out=$(set -euo pipefail && host_eol "$t/ubuntu2004")
+  grep -q 'Ubuntu Pro' <<<"$out" && r+="ubuntu2004 "
+  out=$(set -euo pipefail && for f in debian12 ubuntu2204 mint kali missing; do host_eol "$t/$f"; done && echo rc0)
+  [ "$out" = rc0 ] && r+="others-silent "
+  inst() {
+    (
+      eval "$(sed -n '/^main()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
+      LOG_FILE="$t/log" NETWORK_ONLY=0
+      print_status_log() { :; }
+      ui_title() { :; }
+      step() { echo "step $1 $2: $3"; }
+      run_step() {
+        echo "run_step $1"
+        exit 0
+      }
+      eval "$1"
+      main
+    ) </dev/null 2>&1
+  }
+  out=$(inst 'host_eol() { echo EOL-NOTICE; }')
+  [ "$(printf '%s\n' "$out" | head -2 | tr '\n' '|')" = "step warn Host: EOL-NOTICE|run_step Packages|" ] && r+="installer-warns "
+  out=$(inst 'host_eol() { :; }')
+  [ "$out" = "run_step Packages" ] && r+="installer-quiet "
+  grep -qE 'sources\.list|sed -i.*sources' "$SCRIPT_DIR/../installation/install-dcvm.sh" || r+="no-apt-sources "
+  if [ "$r" = "debian11 ubuntu2004 others-silent installer-warns installer-quiet no-apt-sources " ]; then
+    log_test "PASS" "end-of-life hosts: Debian 11 and Ubuntu 20.04 get a notice before the packages step, derivatives and others none, apt sources untouched"
+  else
+    log_test "FAIL" "end-of-life hosts: Debian 11 and Ubuntu 20.04 get a notice before the packages step, derivatives and others none, apt sources untouched" "$r"
   fi
   rm -rf "$t"
 }
@@ -8485,6 +8566,7 @@ test_common_functions() {
   test_ui_region_rows
   test_remove_old_alias
   test_distro_family
+  test_host_eol
   test_ui_width_injection
   test_build_names_and_sums
   test_vm_name_reserved
@@ -8496,6 +8578,7 @@ test_common_functions() {
   test_numbers_leading_zeros
   test_check_disk_image
   test_import_rejects_hostile_archives
+  test_python38_grammar
   test_socket_policy
   test_socket_hardening
   test_socket_admin_locks_and_iso
@@ -8582,6 +8665,7 @@ test_common_functions() {
   test_backup_legacy_base_probe
   test_backup_ssh_setup_untrusted_guest
   test_backup_import_static_ip
+  test_backup_import_no_terminal
   test_backup_restore_lock_and_iso
   test_backup_delete_one_arg_ids
   test_backup_server_quota_and_ids

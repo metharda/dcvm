@@ -22,6 +22,7 @@ history, so the commit or PR is listed for each release.
 - `install-dcvm.sh --help` (or `-h`) lists the installer's options (#217)
 - Running the same `create -f` again returns your existing VM with exit 0 (`"created": false` in JSON, `"created": true` for a new one) instead of failing, as long as it was made with the same options and password; your own VM made with other options fails with `exists-different` (#207)
 - `dcvm delete <vm> --json` prints `{"api":1,"name":...,"deleted":true}`, and `"deleted":false` with exit 0 for a VM that doesn't exist or isn't yours, so a retried delete doesn't fail (#207)
+- The installer says when the host is end of life (Debian 11, Ubuntu 20.04) and what to do; it never changes the package sources (#214)
 
 ### Changed
 
@@ -34,6 +35,7 @@ history, so the commit or PR is listed for each release.
 - A user at their VM quota who retries a create of their own VM no longer gets `quota-exceeded` (#207)
 - An invalid VM name in `create` and `create-iso` exits 2 (`invalid-argument`) instead of 1 (#218)
 - A busy VM in `dcvm ttl`, `share`, `unshare` and `backup restore` exits 75 (`busy`) instead of 1, restoring over a protected VM exits 77 (`denied`) as root too, and `dcvm <unknown command>` exits 2 (#230)
+- Ubuntu 20.04 and Debian 11 hosts are end of life: dcvm 1.0 still works on them, best effort, and a 1.x release may drop them with a notice here (docs/compatibility.md) (#214)
 
 ### Fixed
 
@@ -56,6 +58,7 @@ history, so the commit or PR is listed for each release.
 - `backup restore <vm> <id> <new-name>` refuses a new name taken by your own VM made with `create -f`, as for any taken name, instead of replacing that VM (#232)
 - `self-update`, the installer and `dcvm doctor --fix` no longer put network filters on VMs when libvirt's `clean-traffic` filter or `ebtables` is missing, which kept the VMs from starting; they name the packages to install and change nothing (#221)
 - `self-update --revert` to a version before 1.0 takes dcvm's network filters off every VM and removes them first, so VMs keep their network under the older version (#222)
+- `backup import` without a terminal (an agent, a script) no longer waits for an answer to the SSH key question; it prints the `dcvm backup ssh-setup` hint instead (#215)
 
 ### Security
 
