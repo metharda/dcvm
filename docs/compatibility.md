@@ -86,8 +86,8 @@ or a dcvm admin.
 | `fix-lock <vm>` | `--verbose`; `--all [--yes]` instead of a name (admins) | user (one VM) |
 
 Environment variables read by `create`: `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD`,
-`DCVM_TAILSCALE_AUTHKEY` (cloud images only), `DCVM_ORIGIN`
-(`terminal`/`agent`). `create -o` names the OS by number: 1 Debian 13,
+`DCVM_TAILSCALE_AUTHKEY` (cloud images only; root's own `create` reads only
+`DCVM_PASSWORD`), `DCVM_ORIGIN` (`terminal`/`agent`). `create -o` names the OS by number: 1 Debian 13,
 2 Debian 12, 3 Debian 11, 4 Ubuntu 24.04 (default), 5 Ubuntu 22.04,
 6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44. A number keeps its OS
 in 1.x; new OSes get new numbers.
@@ -153,6 +153,9 @@ to stderr. Times are Unix seconds; a value dcvm doesn't know is `null`.
 
 `state` is libvirt's domain state as `virsh domstate` prints it (`running`,
 `shut off`, `paused`, ...). `list --json` prints `[]` when there are no VMs.
+
+Every other command has no JSON output: given `--json`, it runs nothing and
+fails with `invalid-argument` (the error object above, exit 2).
 
 `extensions` names optional features, so a client can check for one instead
 of comparing versions. 1.0 has `dry-run` (`--dry-run` on network commands) and
@@ -246,6 +249,10 @@ when it is made with `-f`, and compared as text:
 - Not part of it: `-f`, `--wait`, `--json`, and anything changed after the
   create (`dcvm ttl`, `dcvm share`, `dcvm owner`). Options are compared as
   given: `-u ubuntu` and no `-u` differ even where `ubuntu` is the default.
+  A user's `-m` and `-c` are compared as numbers: `-m 0512` is `-m 512`.
+
+The name is checked before the quota: a taken name gets `exists`, and your own
+VM made with another spec `exists-different`, also when you are at your quota.
 
 A multi-name create returns the names that exist with `"created": false` and
 makes the rest; if one name is taken by a VM that doesn't match, nothing is

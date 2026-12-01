@@ -40,6 +40,11 @@ history, so the commit or PR is listed for each release.
 - A busy VM in `dcvm ttl`, `share`, `unshare` and `backup restore` exits 75 (`busy`) instead of 1, restoring over a protected VM exits 77 (`denied`) as root too, and `dcvm <unknown command>` exits 2 (#230)
 - `dcvm delete` and `dcvm network ports` exit 75 (`busy`) instead of 1 when another port change holds the port mappings for 30 seconds, and `delete` holds that host-wide lock only while it removes the VM's port forwards, no longer through the VM's shutdown and DHCP cleanup (#239)
 - Ubuntu 20.04 and Debian 11 hosts are end of life: dcvm 1.0 still works on them, best effort, and a 1.x release may drop them with a notice here (docs/compatibility.md) (#214)
+- Commands without JSON output (`start`, `stop`, `share`, `status`, `network`, `backup` and the others) refuse `--json` with `invalid-argument` (exit 2) and the JSON error envelope, for users and root, instead of running and printing text (#241)
+- Usage errors of `ssh`, `exec`, `cp`, `status`, `start`, `stop` and `restart`, and `whoami` or `version` with extra arguments, exit 2 (`invalid-argument`, with the JSON error under `--json`) instead of 1 or a normal answer (#243)
+- `create` and `create-iso` answer an `--ip` outside the dcvm subnet or on its network, gateway or broadcast address, a missing or invalid password without a terminal, and a disk below the OS's minimum with `invalid-argument` (exit 2) and the exact reason, instead of `failed` (#243)
+- Going over your vCPU, memory or disk quota in `create`, `create-iso` or `backup restore` exits 77 (`quota-exceeded`) instead of 1 (#243)
+- A user's `create` of a taken name gets `exists`, and a retry of their own VM with other options `exists-different`, also at their quota, instead of `quota-exceeded` (#243)
 
 ### Fixed
 
@@ -73,6 +78,8 @@ history, so the commit or PR is listed for each release.
 - A `backup import` refused because the VM exists and nobody can answer (no terminal) no longer leaves the imported backup behind as that VM's newest one (#242)
 - Restoring a VM made from an ISO in place attaches its staged installer ISO again, as a CD-ROM, instead of dropping it while it stays charged to the disk quota (#242)
 - The installer installs `lsof`, which `dcvm fix-lock` (and restore's lock recovery) needs, and `dcvm doctor` reports it missing (#242)
+- A user's `create -m 0512` or `-c 01` and its retry with `-m 512` or `-c 1` ask for the same VM, instead of the retry getting `exists-different` (#243)
+- Malformed requests to the dcvm service (a NUL byte in an argument, a field of the wrong type, text that isn't valid Unicode, an ISO file not opened for reading) get `invalid-argument` (exit 2) instead of `internal` (70) (#243)
 
 ### Security
 
@@ -87,6 +94,7 @@ history, so the commit or PR is listed for each release.
 - While a VM has port forwards, its address is reserved for it in DHCP, so once it stops another user's VM can't take the address and receive the forwarded traffic; `ports remove` and `delete` drop the reservation, and `self-update` reserves the addresses of existing forwards (#219)
 - dnsmasq on the dcvm network ignores DHCP client-ids, so a VM can no longer get and use several addresses by sending different client-ids; a new install has it at once, an existing network from its next start (a reboot), since restarting it would cut every VM off. It needs dnsmasq 2.81 or later: on an older one (Ubuntu 20.04 without updates) dcvm leaves the option out, since that dnsmasq would not start, and warns (#233)
 - A private VM accepts related traffic, such as ICMP errors, only from the host and its owner's VMs, no longer from any VM (#234)
+- dcvm's logs that name users' VMs, backups and restores (`/var/log/dcvm-backup.log`, `dcvm-reaper.log`, `datacenter-storage.log`, `datacenter-startup.log`) are readable by root only; `self-update` and `dcvm doctor --fix` close the ones older versions left readable to every host user (#244)
 
 ## [0.9.13] - 2026-11-25
 

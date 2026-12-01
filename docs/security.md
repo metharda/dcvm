@@ -44,7 +44,7 @@ Exceptions to know about:
 
 | What | Where it ends up | Exposure |
 | :--- | :--------------- | :------- |
-| `-p` on the command line | Your shell history and the host's process list while `dcvm create` runs | Pass it from a variable (`-p "$VM_PASSWORD"`) or use interactive mode, which reads it without echo |
+| `-p`, `-r` or `--tailscale-authkey` on the command line | Your shell history, and the host's process list while `dcvm create` runs: every host user can read it with `ps`, also when the value comes from a variable (`-p "$VM_PASSWORD"`) | Set `DCVM_PASSWORD` instead (users and admins also `DCVM_ROOT_PASSWORD` and `DCVM_TAILSCALE_AUTHKEY`; root's own `create` reads only `DCVM_PASSWORD`), or use interactive mode, which reads it without echo |
 | `-k mysql-server` / `default-mysql-server` | The SQL that sets the database passwords is base64-encoded (not encrypted) in `user-data`; the guest writes it to `/root/dcvm-mysql-init.sql` (mode 0600) and deletes it after running it | Anyone who can read the VM's seed (`cloud-init/user-data` or `cloud-init.iso`) can decode the password |
 | `--tailscale-authkey` | Plain text in `user-data` (`tailscale up --authkey=...`) | Use a one-off, short-lived or ephemeral auth key |
 
@@ -233,9 +233,13 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
   descriptors; root never opens a path a user chose. Prompts that would ask
   for a path refuse it for users.
 - **Secrets.** Passwords and Tailscale keys travel inside the request and
-  reach the script through a pipe; they never appear in a command line,
-  `/proc/*/cmdline`, the audit log or the journal. The user's own SSH key is
-  used for their VMs, never root's.
+  reach the script through a pipe; root's processes, the audit log and the
+  journal never show them. Given with `-p`, `-r` or `--tailscale-authkey`,
+  they are still in the command line of the user's own `dcvm` (the client),
+  which every host user can read with `ps` while it runs; from
+  `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD` and `DCVM_TAILSCALE_AUTHKEY` they
+  appear in no command line. The user's own SSH key is used for their VMs,
+  never root's.
 - **Isolation between users.** Users see and change only their own VMs and
   backups; backups carry their owner, so a reused VM name gets nothing of the
   previous owner's. `fix-lock` doesn't restart libvirt for users. Every
@@ -245,7 +249,9 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
 - **Limits.** Quotas cap each user's VMs, vCPUs, memory and disk
   (`/etc/dcvm/limits.conf`).
 - **Audit.** Every request is logged with its caller and decision
-  (`/var/log/dcvm/audit.log`).
+  (`/var/log/dcvm/audit.log`). It and dcvm's other logs that name VMs
+  (`/var/log/dcvm-backup.log`, `dcvm-reaper.log`, `datacenter-storage.log`,
+  `datacenter-startup.log`) are readable by root only.
 - **What still connects users:** a VM its owner shares (`dcvm share`)
   accepts connections from every user's VMs, and port forwards are open to
   anyone who can reach the host (see
@@ -285,7 +291,9 @@ that dcvm chooses from the VM's owner, and that keeps two promises:
 connect to that VM; `dcvm unshare <vm>` takes it back. A user can share only
 their own VMs. Sharing opens the VM, not its owner's other VMs: a shared VM
 can't open connections to other users' VMs, it only answers theirs (it can
-see them by ARP, so it can tell which addresses are in use).
+see them by ARP, so it can tell which addresses are in use). A shared VM also
+receives every broadcast on the bridge, such as other VMs' DHCP requests,
+which carry their hostname (the VM name), MAC and the address they ask for.
 
 **What keeps working.** NAT to the internet, port forwards, DHCP and DNS
 from the host, the NFS share, `dcvm ssh`, `exec` and `cp`, backups' SSH and
@@ -338,6 +346,12 @@ off every VM, removes them and dcvm's udev rule first: after a revert to
   included. Give host shells only to people the VMs needn't be protected
   from, or protect the services inside the VMs (passwords, keys).
 - The NFS share, when enabled, is one folder for every VM.
+- libvirt's own files show every VM to host users: libvirt leaves the DHCP
+  status and MAC files of the network (`/var/lib/libvirt/dnsmasq/`), and the
+  folders of VM definitions and runtime state (`/etc/libvirt/qemu`,
+  `/run/libvirt/qemu`) readable by everyone, so any host account can list the
+  VMs' names, MACs and addresses; on some distributions the qemu logs
+  (`/var/log/libvirt/qemu/`) too. dcvm leaves libvirt's defaults as they are.
 - Two VMs of different owners with the same MAC (possible with an imported
   backup) reach neither owner's other VMs.
 - Within one owner nothing is filtered between VMs except spoofing.
@@ -358,8 +372,9 @@ For a host on a shared or public network:
    subnet only and squashed, but every VM can change every file in it.
 3. Create VMs with `--disable-root` and SSH keys, and turn password logins
    off inside the guest (`PasswordAuthentication no`).
-4. Pass passwords from variables or interactive prompts, not literally on the
-   command line.
+4. Pass passwords in `DCVM_PASSWORD` (and `DCVM_ROOT_PASSWORD`,
+   `DCVM_TAILSCALE_AUTHKEY`) or at the interactive prompts, never with `-p`,
+   `-r` or `--tailscale-authkey`: every host user sees a command line in `ps`.
 5. Use short-lived Tailscale auth keys.
 6. Keep `$DATACENTER_BASE/backups` and exported packages on storage only you
    can read.

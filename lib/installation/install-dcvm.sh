@@ -118,7 +118,7 @@ SOURCE_DIR=""
 TMP_WORKDIR=""
 STARTED_VMS=()
 
-touch "$LOG_FILE" 2>/dev/null || LOG_FILE="/tmp/dcvm-install.log"
+(umask 077 && touch "$LOG_FILE") 2>/dev/null || LOG_FILE="/tmp/dcvm-install.log"
 
 print_status() {
   local status=$1
@@ -958,7 +958,7 @@ install_dcvm_command() {
 main() {
   print_status_log "INFO" "dcvm installer is starting..." >&2
 
-  touch "$LOG_FILE" 2>/dev/null || LOG_FILE="/tmp/dcvm-install.log"
+  (umask 077 && touch "$LOG_FILE") 2>/dev/null || LOG_FILE="/tmp/dcvm-install.log"
   echo "$(date) - Installation started" >>"$LOG_FILE" 2>/dev/null || true
 
   print_status_log "INFO" "Starting dcvm installation..."

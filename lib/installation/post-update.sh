@@ -65,6 +65,7 @@ require_root
 keep_protected_vms "${1:-}"
 
 refresh_completion /usr/local/share/dcvm/dcvm-completion.sh /etc/bash_completion.d/dcvm
+close_private_logs
 # Only the services must match the new files; everything else is the doctor's report to act on.
 dcvm_services_ok || install_dcvm_services
 enable_libvirt_at_boot || print_warning "Could not enable libvirt at boot: sudo systemctl enable libvirtd"

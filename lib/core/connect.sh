@@ -70,15 +70,14 @@ main() {
     local vm="${1:-}"
     case "$vm" in "" | -h | --help)
       usage
-      [ -n "$vm" ]
+      [ -n "$vm" ] || return "$(error_status invalid-argument)"
       return
       ;;
     esac
     shift
     [ "${1:-}" = -- ] && shift
     if [ "$cmd" = exec ] && [ $# -eq 0 ]; then
-      print_error "Usage: dcvm exec <vm> -- <command>"
-      return 1
+      die invalid-argument "Usage: dcvm exec <vm> -- <command>"
     fi
     resolve_vm "$vm"
     local opts
@@ -96,7 +95,7 @@ main() {
     esac
     [ $# -eq 2 ] || {
       usage
-      return 1
+      return "$(error_status invalid-argument)"
     }
     local src="$1" dst="$2" vm="" opts
     if [[ "$src" == *:* && "$src" != /* && "$src" != .* ]]; then
@@ -105,18 +104,12 @@ main() {
       src="$VM_USER@$VM_IP:${src#*:}"
     fi
     if [[ "$dst" == *:* && "$dst" != /* && "$dst" != .* ]]; then
-      [ -n "$vm" ] && {
-        print_error "dcvm cp copies between this machine and one VM, not from VM to VM"
-        return 1
-      }
+      [ -z "$vm" ] || die invalid-argument "dcvm cp copies between this machine and one VM, not from VM to VM"
       vm=${dst%%:*}
       resolve_vm "$vm"
       dst="$VM_USER@$VM_IP:${dst#*:}"
     fi
-    [ -n "$vm" ] || {
-      print_error "One side must be <vm>:<path>"
-      return 1
-    }
+    [ -n "$vm" ] || die invalid-argument "One side must be <vm>:<path>"
     mapfile -t opts < <(ssh_opts)
     exec scp -r -q "${opts[@]}" -o BatchMode=yes -- "$src" "$dst"
     ;;

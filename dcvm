@@ -40,6 +40,7 @@ if [ "$(id -u)" -ne 0 ] && [ "$DCVM_HELP" = false ]; then
 fi
 
 show_version() {
+  [ $# -le 1 ] && [ "${1:---json}" = --json ] || die invalid-argument "Usage: dcvm version [--json]"
   if [ "${1:-}" = --json ]; then
     printf '{"api":%s,"version":"%s","extensions":["dry-run","ttl"]}\n' "$DCVM_API" "$(show_version | sed -n 's/^Version: //p')"
     return
@@ -179,17 +180,19 @@ main() {
     exit 0
   fi
 
-  local command="$1"
+  local command="$1" a
   shift
 
-  case "$command" in
-  create | create-iso | delete | info | list | ttl | whoami)
-    if [[ " $* " == *" --json "* ]]; then
-      json_run route_command "$command" "$@"
-      exit
-    fi
-    ;;
-  esac
+  for a in "$@"; do
+    [ "$a" = -- ] && break
+    [ "$a" = --json ] || continue
+    case "$command" in
+    create | create-iso | delete | info | list | ttl | whoami | version | -v | --version) json_run route_command "$command" "$@" ;;
+    # Any other command would run and answer in text, which a --json caller can't read.
+    *) json_run die invalid-argument "dcvm $command has no --json output" ;;
+    esac
+    exit
+  done
   route_command "$command" "$@"
 }
 main "$@"
