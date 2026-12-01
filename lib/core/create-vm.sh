@@ -1884,7 +1884,7 @@ main() {
       "disk_gb=$(size_gb "$VM_DISK_SIZE")" "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" \
       "shared=$([ "$FLAG_SHARED" = true ] && echo 1 || echo 0)" "spec=${SPECS[i]:-}" \
       "spec_secret=$([ -z "${SPECS[i]:-}" ] || generate_password_hash "$(create_secrets)")"
-    refresh_vm_filters || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
+    refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
     CREATING=false
     if [ "${VM_AUTOSTART_OK:-true}" = true ]; then
       ui_step ok "VM" "defined and started, starts with the host"

@@ -4079,7 +4079,7 @@ os.environ["HOME"] = t + "/denied"
 try:
     c.main(["create", "k2", "-f"])
 except SystemExit as e:
-    if e.code == 77 and not os.listdir(t + "/denied/.ssh"):
+    if e.code == 77 and set(os.listdir(t + "/denied/.ssh")) <= {".dcvm-keygen.lock"}:
         print("client-refused-key")
 PY
   )
@@ -4289,13 +4289,16 @@ if rc == 130 and took < 3:
 s.CANCEL_GRACE = 1
 if cancelled("trap '' INT; read x; exit 5")[0] == 143 and cancelled("sleep 2; exit 5", tty=False)[0] == 5:
     print("tty-escalate")
+rc, took = cancelled('while [ ! -e "$DCVM_CANCEL_FILE" ]; do sleep 0.1; done; exit 7', tty=False)
+if rc == 7 and took < 3 and not [f for f in os.listdir(s.RUN) if f.startswith("cancel-")]:
+    print("wait-cancel")
 PY
   )
-  for w in regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate; do grep -qx "$w" <<<"$out" && r+="$w "; done
-  if [ "$r" = "regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate " ]; then
-    log_test "PASS" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant"
+  for w in regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate wait-cancel; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  if [ "$r" = "regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate wait-cancel " ]; then
+    log_test "PASS" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant, --wait stopped when its caller leaves (#240)"
   else
-    log_test "FAIL" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
+    log_test "FAIL" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant, --wait stopped when its caller leaves (#240)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
   fi
   rm -rf "$t"
 }
@@ -4305,7 +4308,7 @@ test_socket_admin_locks_and_iso() {
     log_test "SKIP" "socket server admin locks and ISO quota (python3 not installed)"
     return
   fi
-  local t out r="" w want="admin-vms admin-locks module-locks short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
+  local t out r="" w want="admin-vms admin-locks module-locks prompt-timeout short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
   t=$(mktemp -d)
   mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
   printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
@@ -4354,6 +4357,8 @@ def env(argv):
 if env(["backup", "import", t + "/pkg.tar.gz"]) is None and env(["backup", "import", t + "/pkg.tar.gz", "new1"]) == "new1" and \
         env(["create", "zz1,web", "-f"]) == "zz1 web" and s.module_env(dict(user(), vm="web", lock="backup-4242-web"), {}).get("DCVM_VM_LOCKS") is None:
     print("module-locks")
+if s.module_env(dict(user(), vm="web"), {}).get("TMOUT") == "300" and "TMOUT" not in s.module_env(user(), {}):
+    print("prompt-timeout")
 real_write = os.write
 os.write = lambda fd, b: real_write(fd, bytes(b[:1000]))
 try:
@@ -4428,9 +4433,9 @@ PY
   )
   for w in $want; do grep -qx "$w" <<<"$out" && r+="$w "; done
   if [ "$r" = "$want" ]; then
-    log_test "PASS" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials (#119 #120 #135 #143 #186 #187 #188 #189)"
+    log_test "PASS" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials, a timeout on questions while a VM is locked (#119 #120 #135 #143 #186 #187 #188 #189 #240)"
   else
-    log_test "FAIL" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials (#119 #120 #135 #143 #186 #187 #188 #189)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
+    log_test "FAIL" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials, a timeout on questions while a VM is locked (#119 #120 #135 #143 #186 #187 #188 #189 #240)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
   fi
   rm -rf "$t"
 }
@@ -5715,6 +5720,50 @@ change-media seedtest sda $t/vms/seedtest/cloud-init.iso --insert --live"
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2030,SC2031,SC2317 # stubs are called by wait_for_vm and run_detached
+test_prompt_timeout_and_wait_cancel() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    out=$(sleep 2 | (
+      TMOUT=1
+      confirm_action "Stop it?" y
+    ) 2>&1)
+    echo "confirm=$?"
+    grep -q 'No answer within 1 seconds' <<<"$out" && echo timed-msg
+    sleep 2 | (
+      TMOUT=1
+      read -r _ || no_input
+    ) 2>/dev/null
+    echo "noinput=$?"
+    (read -r _ || no_input) </dev/null 2>/dev/null
+    echo "eof=$?"
+    confirm_action "Stop it?" y </dev/null >/dev/null
+    echo "confirm-eof=$?"
+    touch "$t/cancel"
+    get_vm_ip() { echo ask >>"$t/ips"; }
+    sleep() {
+      echo s >>"$t/slept"
+      [ "$(wc -l <"$t/slept")" -lt 3 ] || exit 3
+    }
+    (DCVM_CANCEL_FILE="$t/cancel" wait_for_vm web 600)
+    echo "wait=$? $(cat "$t/ips" 2>/dev/null)"
+    (DCVM_CANCEL_FILE="$t/none" wait_for_vm web 600)
+    echo "waits=$?"
+    systemd-run() { return 1; }
+    export DCVM_CANCEL_FILE="$t/cancel"
+    run_detached bash -c 'echo "${DCVM_CANCEL_FILE:-unset}" >"$1"' _ "$t/env"
+    wait
+    echo "detached=$(cat "$t/env")"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "confirm=130 timed-msg noinput=130 eof=1 confirm-eof=1 wait=1  waits=3 detached=unset " ]; then
+    log_test "PASS" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it, but not a job left running after the command (#240)"
+  else
+    log_test "FAIL" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it, but not a job left running after the command (#240)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2030,SC2031,SC1091 # the quota vars are read by within_quota
 test_numbers_leading_zeros() {
   local t r=""
@@ -6333,6 +6382,60 @@ test_refresh_vm_filters() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # stubs are called by refresh_vm_filters
+test_refresh_vm_filters_own_vm_and_merge() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "filter refresh judges the caller's VM (python3 not installed)"
+    return
+  fi
+  local t r=""
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t/state" DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net NETWORK_SUBNET=10.10.10 DCVM_CALLER_ROLE=root
+    registry_set a1 owner_uid=1001 owner=alice
+    registry_set b1 owner_uid=1002 owner=bob
+    virsh() {
+      local a=("$@")
+      case "$1" in
+      net-dumpxml) echo "<network><mac address='52:54:00:AA:BB:CC'/></network>" ;;
+      list)
+        echo list >>"$t/lists"
+        [ -z "${SLOW:-}" ] || sleep 2
+        printf 'a1\nb1\n'
+        ;;
+      domname) [ "$3" != "${FAIL_NAME:-}" ] && echo "$3" ;;
+      domiflist) printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:%s\n' "$3" ;;
+      domstate) echo "shut off" ;;
+      dominfo) : ;;
+      dumpxml) echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:${a[-1]}'/><source network='datacenter-net'/></interface></devices></domain>" ;;
+      update-device) [ "$4" != "${FAIL_UPDATE:-}" ] ;;
+      esac
+    }
+    FAIL_UPDATE=b1 refresh_vm_filters a1 2>"$t/err" && grep -q 'network filters of: b1 ' "$t/err" && echo own-ok
+    FAIL_UPDATE=b1 refresh_vm_filters b1 2>/dev/null || echo own-fails
+    FAIL_UPDATE=b1 refresh_vm_filters 2>/dev/null || echo all-fails
+    FAIL_UPDATE=b1 DCVM_CALLER_ROLE=user refresh_vm_filters a1 2>"$t/err" && grep -q 'some other VMs' "$t/err" && ! grep -q b1 "$t/err" && echo user-unnamed
+    FAIL_NAME=b1 refresh_vm_filters 2>/dev/null || echo noname-fails
+    FAIL_NAME=a1 refresh_vm_filters a1 2>/dev/null || echo own-noname-fails
+    # Two refreshes queued behind a running one: the first reads after them, the second reuses its result.
+    rm -f "$t/lists"
+    (SLOW=1 refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    for _ in $(seq 50); do [ -s "$t/lists" ] && break || sleep 0.1; done
+    (refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    (refresh_vm_filters b1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    wait
+    [ "$(wc -l <"$t/lists")" -eq 2 ] && [ "$(grep -c ok "$t/rcs")" -eq 3 ] && echo merged
+  )
+  grep -qF 'refresh_vm_filters "$VM_NAME" ||' "$SCRIPT_DIR/../core/create-vm.sh" && grep -qF 'refresh_vm_filters "$VM_NAME" ||' "$SCRIPT_DIR/../core/custom-iso.sh" &&
+    grep -qF 'refresh_vm_filters "$vm_name" ||' "$SCRIPT_DIR/../storage/backup.sh" && r+=" callers"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "own-ok own-fails all-fails user-unnamed noname-fails own-noname-fails merged callers " ]; then
+    log_test "PASS" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), and refreshes queued behind a running one merge (#238)"
+  else
+    log_test "FAIL" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), and refreshes queued behind a running one merge (#238)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs are called by the code under test
 test_forward_ip_reservation() {
   local t r="" out pf="$SCRIPT_DIR/../network/port-forward.sh" post="$SCRIPT_DIR/../installation/post-update.sh"
@@ -6865,21 +6968,21 @@ test_share_and_owner_refresh_filters() {
     gpasswd() { [ "$3" = dcvm ]; }
     id() { [ "$1" = -nG ] && echo "alice dcvm" || echo 1001; }
     refresh_vm_filters() {
-      echo "refresh shared=$(registry_get web shared) owner=$(registry_get web owner_uid)" >>"$t/log"
+      echo "refresh${1:+ $1} shared=$(registry_get web shared) owner=$(registry_get web owner_uid)" >>"$t/log"
       [ -z "${FAIL_REFRESH:-}" ]
     }
     registry_set web owner_uid=1002 owner=bob
     set_shared web 1 >/dev/null 2>&1 && echo share-ok >>"$t/log"
     set_shared web 0 >/dev/null 2>&1 && echo unshare-ok >>"$t/log"
-    FAIL_REFRESH=1 set_shared web 1 >/dev/null 2>&1 || echo share-fails >>"$t/log"
+    out=$(FAIL_REFRESH=1 set_shared web 1 2>&1) || { grep -q 'web is marked shared, but .*next filter refresh' <<<"$out" && echo share-later >>"$t/log"; }
     set_owner web alice >/dev/null 2>&1
     manage_users remove alice >/dev/null 2>&1
     cat "$t/log"
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "refresh shared=1 owner=1002 share-ok refresh shared=0 owner=1002 unshare-ok refresh shared=1 owner=1002 share-fails refresh shared=1 owner=1001 refresh shared=1 owner=0 " ]; then
-    log_test "PASS" "share and unshare record the choice and re-derive the NIC filters, failing if libvirt can't; owner and user remove re-derive them after the hand-over (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "refresh web shared=1 owner=1002 share-ok refresh web shared=0 owner=1002 unshare-ok refresh web shared=1 owner=1002 share-later refresh shared=1 owner=1001 refresh shared=1 owner=0 " ]; then
+    log_test "PASS" "share and unshare record the choice and re-derive the NIC filters of their VM, failing (the choice kept for the next refresh) if libvirt can't; owner and user remove re-derive them after the hand-over (#208, #238)"
   else
-    log_test "FAIL" "share and unshare record the choice and re-derive the NIC filters, failing if libvirt can't; owner and user remove re-derive them after the hand-over (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "share and unshare record the choice and re-derive the NIC filters of their VM, failing (the choice kept for the next refresh) if libvirt can't; owner and user remove re-derive them after the hand-over (#208, #238)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -8920,6 +9023,7 @@ test_common_functions() {
   test_sanitize_domain_xml
   test_create_network_by_mac
   test_create_scrubs_seed
+  test_prompt_timeout_and_wait_cancel
   test_numbers_leading_zeros
   test_check_disk_image
   test_import_rejects_hostile_archives
@@ -9021,6 +9125,7 @@ test_common_functions() {
   test_vm_filter_definitions
   test_nic_filter_updates
   test_refresh_vm_filters
+  test_refresh_vm_filters_own_vm_and_merge
   test_forward_ip_reservation
   test_bridge_netfilter_hook
   test_remove_bridge_hook_flag

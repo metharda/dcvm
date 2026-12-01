@@ -42,6 +42,8 @@ history, so the commit or PR is listed for each release.
 
 ### Fixed
 
+- On a busy host, `create`, `create-iso`, `backup restore`, `share` and `unshare` no longer report a network failure for a VM that got its filter: they judge only their own VM and name other VMs whose filter failed in a warning (to admins), a filter update waits up to 15 minutes for another one instead of 60 seconds, and updates queued behind a running one are merged. A failed `share`/`unshare` says that the choice is kept and applies at the next filter update (#238)
+- A question left unanswered for 5 minutes in a command that holds a VM (such as an in-place `backup restore` or `network vnc enable`) ends it with exit 130 (`interrupted`), so the VM is no longer locked indefinitely and the reaper can delete it on time; and `create --wait` or `create-iso --wait` run without a terminal stops waiting as soon as its caller goes away (Ctrl-C exits 130), instead of keeping the VM locked for up to 30 minutes (#240)
 - A new user's first creates started at the same time make one SSH key between them; before, one of the VMs could end up with no key of theirs or an outdated one (#215)
 - libvirt starts at boot on hosts that enable none of its units, such as Arch Linux; before, libvirt and every VM stayed down after a reboot until someone started libvirtd (#214)
 - On hosts whose libvirt filters with nftables (Arch Linux, newer Fedora), the host and port forwards can reach private VMs again: those filters also see the host's own traffic (#214)

@@ -1500,7 +1500,10 @@ backup_file() {
 
 confirm_action() {
   local default="${2:-n}" answer
-  read -r -p "  $1 ($([ "$default" = y ] && echo Y/n || echo y/N)): " answer || answer=n
+  read -r -p "  $1 ($([ "$default" = y ] && echo Y/n || echo y/N)): " answer || {
+    no_answer_in_time $?
+    answer=n
+  }
   [[ "${answer:-$default}" =~ ^[Yy] ]] && return 0
   echo "  Cancelled."
   return 1
@@ -1858,9 +1861,10 @@ for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
 }
 
 # Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
+# Given a VM, only that VM's filter decides the status; other VMs that fail get a warning.
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
-  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0
+  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}"
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
@@ -1869,12 +1873,30 @@ refresh_vm_filters() {
     gwmac=$(virsh net-dumpxml "$net" 2>/dev/null | sed -n "s/.*<mac address=['\"]\([0-9a-fA-F:]\{17\}\)['\"].*/\1/p" | head -1)
   [ -n "$gwmac" ] || return 1
   # Computed under the lock, so the last of two concurrent refreshes sees both changes.
-  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 60 "$lockfd" || return 1
+  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" || return 1
+  # Read after the caller's change was written, so a run numbered higher read the state after it.
+  seen=$(cat "$locks/nic-filters.run" 2>/dev/null)
+  # One run can take minutes on a busy host; the runs queued behind it merge into one.
+  flock -w 900 "$lockfd" || return 1
+  run=$(cat "$locks/nic-filters.done" 2>/dev/null)
+  if [[ "$seen" =~ ^[0-9]+$ && "$run" =~ ^[0-9]+$ ]] && [ "$run" -gt "$seen" ]; then
+    exec {lockfd}>&-
+    return 0
+  fi
+  run=$(cat "$locks/nic-filters.run" 2>/dev/null)
+  [[ "$run" =~ ^[0-9]+$ ]] || run=0
+  run=$((run + 1))
+  # Renamed into place: waiters read it without the lock.
+  echo "$run" >"$locks/nic-filters.run.new" && mv -f "$locks/nic-filters.run.new" "$locks/nic-filters.run" || rc=1
   # By UUID: virsh may read a 0.9 name as another domain's ID or UUID, and such a VM still needs its filter.
   vms=$(virsh list --all --uuid 2>/dev/null) || rc=1
   # A few virsh calls per VM on every change; batch them if a host carries hundreds of VMs.
   while read -r vm; do
-    [ -n "$vm" ] && name=$(virsh domname -- "$vm" 2>/dev/null) || continue
+    [ -n "$vm" ] || continue
+    if ! name=$(virsh domname -- "$vm" 2>/dev/null); then
+      check_vm_exists "$vm" && failed+="$vm "
+      continue
+    fi
     names+="$vm $name"$'\n'
     for mac in $(vm_network_macs "$vm" "$net"); do
       table+="$vm $(vm_owner_uid "$name") $([ "$(registry_get "$name" shared)" = 1 ] && echo 1 || echo 0) ${mac,,}"$'\n'
@@ -1888,18 +1910,18 @@ refresh_vm_filters() {
     for flag in --config --live; do
       [ "$flag" = --config ] || [ "$(get_vm_state "$vm")" = running ] || continue
       if ! xml=$(virsh dumpxml $([ "$flag" = --config ] && echo --inactive) -- "$vm" 2>/dev/null); then
-        check_vm_exists "$vm" && rc=1
+        check_vm_exists "$vm" && failed+="$name "
         continue
       fi
-      out=$(nic_filter_updates "$vm" "$net" "$subnet.1" "${gwmac,,}" "$subnet" "$ip" "$table" <<<"$xml") || rc=1
+      out=$(nic_filter_updates "$vm" "$net" "$subnet.1" "${gwmac,,}" "$subnet" "$ip" "$table" <<<"$xml") || failed+="$name "
       while read -r relink mac nic; do
         [ -n "$nic" ] || continue
         printf '%s\n' "$nic" >"$tmp"
         if virsh update-device "$flag" -- "$vm" "$tmp" >/dev/null 2>&1; then
-          [ "$flag$relink" = --live1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac"$'\n'
+          [ "$flag$relink" = --live1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac $name"$'\n'
         elif check_vm_exists "$vm"; then
           # A VM deleted meanwhile needs no filter.
-          rc=1
+          failed+="$name "
         fi
       done <<<"$out"
     done
@@ -1908,12 +1930,24 @@ refresh_vm_filters() {
   # NetworkManager ignores a link cut shorter than 4 s.
   if [ -n "$relinked" ]; then
     sleep 5
-    while read -r vm mac; do
-      [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || rc=1
+    while read -r vm mac name; do
+      [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || failed+="$name "
     done <<<"$relinked"
   fi
+  [ -n "$failed" ] || [ "$rc" -ne 0 ] || echo "$run" >"$locks/nic-filters.done"
   exec {lockfd}>&-
-  return $rc
+  if [ -z "$only" ]; then
+    [ -z "$failed" ] || rc=1
+    return $rc
+  fi
+  out=$(tr ' ' '\n' <<<"$failed" | grep -vxF -e "$only" -e '' | sort -u | paste -sd ' ' -)
+  if [ -n "$out" ] && [ "$(caller_role)" = user ]; then
+    # Other users' VM names are not theirs to see.
+    print_warning "The network filters of some other VMs could not be updated; an admin can run: dcvm doctor --fix"
+  elif [ -n "$out" ]; then
+    print_warning "Could not update the network filters of: $out (dcvm doctor --fix)"
+  fi
+  [ "$rc" -eq 0 ] && [[ " $failed " != *" $only "* && $'\n'"$names" == *" $only"$'\n'* ]]
 }
 
 # Packages the filters need that are missing: a VM whose filter refers to a missing one can't start.
@@ -2011,7 +2045,13 @@ need_value() {
   exit 1
 }
 
+# read exits above 128 when TMOUT, which the service sets while it holds a VM's lock, runs out.
+no_answer_in_time() {
+  [ "$1" -le 128 ] || die interrupted "No answer${TMOUT:+ within $TMOUT seconds}: cancelled"
+}
+
 no_input() {
+  no_answer_in_time $?
   print_error "No answer (end of input): run it in a terminal, or give the answer as an option (see --help)"
   exit 1
 }
@@ -2148,8 +2188,9 @@ run_detached() {
       "$(realpath "${BASH_SOURCE[0]}")" "$@" >/dev/null 2>&1; then
     return 0
   fi
-  # It outlives this run, so it must not keep the VM's or the address's lock.
-  ({ [ -z "${VM_LOCK_FD:-}" ] || exec {VM_LOCK_FD}>&-; } && { [ -z "${IP_LOCK_FD:-}" ] || exec {IP_LOCK_FD}>&-; } && "$@") </dev/null >/dev/null 2>&1 3>&- &
+  # It outlives this run, so it must not keep the VM's or the address's lock, nor stop when the caller leaves.
+  ({ [ -z "${VM_LOCK_FD:-}" ] || exec {VM_LOCK_FD}>&-; } && { [ -z "${IP_LOCK_FD:-}" ] || exec {IP_LOCK_FD}>&-; } &&
+    unset DCVM_CANCEL_FILE && "$@") </dev/null >/dev/null 2>&1 3>&- &
 }
 
 # QEMU keeps the old seed open across reboots; cloud-init reads it in its first stage, before SSH answers or the 30 minutes of tries run out.
@@ -2168,6 +2209,8 @@ swap_cloud_init_seed() {
 wait_for_vm() {
   local vm="$1" timeout="${2:-300}" start=$SECONDS ip
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
+    # The service makes it when a caller without a terminal goes away.
+    [ ! -e "${DCVM_CANCEL_FILE:-}" ] || return 1
     ip=$(get_vm_ip "$vm")
     if valid_vm_ip "$ip" && timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/22"' _ "$ip" 2>/dev/null; then
       echo "$ip"
