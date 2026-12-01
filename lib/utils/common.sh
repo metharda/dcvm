@@ -1313,9 +1313,9 @@ get_vm_ip() {
   while [ -z "$ip" ] && [ "$count" -lt "$attempts" ]; do
     mac=$(virsh domiflist -- "$vm_name" 2>/dev/null | awk -v n="$network_name" '$3 == n { print $5; exit }')
     [ -n "$mac" ] && ip=$(virsh net-dhcp-leases "$network_name" 2>/dev/null | filter_lease_lines "$mac" 3 | awk '{ print $5 }' | cut -d/ -f1 | head -1)
-    valid_vm_ip "$ip" || ip=$(virsh domifaddr -- "$vm_name" --source lease 2>/dev/null | awk '/ipv4/ { print $4 }' | cut -d/ -f1 | head -1)
+    valid_vm_ip "$ip" || ip=$(virsh domifaddr --source lease -- "$vm_name" 2>/dev/null | awk '/ipv4/ { print $4 }' | cut -d/ -f1 | head -1)
     valid_vm_ip "$ip" || ip=$([ -f "$static_conf" ] && grep '^IP=' "$static_conf" | head -1 | cut -d= -f2- | sed 's/^"//;s/"$//')
-    [ "$agent" = agent ] && ! valid_vm_ip "$ip" && ip=$(virsh domifaddr -- "$vm_name" --source agent 2>/dev/null | awk '/ipv4/ { print $4 }' | cut -d/ -f1 | head -1)
+    [ "$agent" = agent ] && ! valid_vm_ip "$ip" && ip=$(virsh domifaddr --source agent -- "$vm_name" 2>/dev/null | awk '/ipv4/ { print $4 }' | cut -d/ -f1 | head -1)
     valid_vm_ip "$ip" || ip=""
     [ -z "$ip" ] && [ "$attempts" -gt 1 ] && sleep 2
     count=$((count + 1))
@@ -1778,7 +1778,7 @@ refresh_vm_filters() {
       while read -r relink mac nic; do
         [ -n "$nic" ] || continue
         printf '%s\n' "$nic" >"$tmp"
-        if virsh update-device -- "$vm" "$tmp" "$flag" >/dev/null 2>&1; then
+        if virsh update-device "$flag" -- "$vm" "$tmp" >/dev/null 2>&1; then
           [ "$flag$relink" = --live1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac"$'\n'
         elif check_vm_exists "$vm"; then
           # A VM deleted meanwhile needs no filter.

@@ -6011,6 +6011,17 @@ test_owner_records_follow_accounts() {
   rm -rf "$t"
 }
 
+test_virsh_options_before_dashes() {
+  local hits
+  # After --, virsh reads every word as data: "--config" there is "unexpected data" and "--source" becomes an interface name.
+  hits=$(grep -nE 'virsh [a-z-]+ ([^|;&>]* )?-- [^|;&>]* --[a-z]' "$SCRIPT_DIR/../../dcvm" "$SCRIPT_DIR"/../*/*.sh 2>/dev/null | grep -v '/test-suite.sh:')
+  if [ -z "$hits" ]; then
+    log_test "PASS" "virsh calls put their options before --"
+  else
+    log_test "FAIL" "virsh calls put their options before --" "$(tr '\n' ';' <<<"$hits" | cut -c1-300)"
+  fi
+}
+
 test_vm_filter_definitions() {
   if ! command -v python3 >/dev/null 2>&1; then
     log_test "SKIP" "dcvm's nwfilters (python3 not installed)"
@@ -6120,7 +6131,11 @@ test_refresh_vm_filters() {
         echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:${a[-1]}'/><source network='datacenter-net'/></interface></devices></domain>"
         ;;
       update-device)
-        cp "$4" "$t/upd-$3$5"
+        # Real virsh reads everything after -- as data: an option there is "unexpected data".
+        local after="$*"
+        after=${after#*-- }
+        [[ " $after " != *" --"* ]] || return 1
+        cp "$5" "$t/upd-$4$2"
         [ -z "${FAIL_UPDATE:-}" ]
         ;;
       domif-setlink) echo "$3 $4 $5" >>"$t/links" ;;
@@ -7721,6 +7736,7 @@ test_common_functions() {
   test_backup_server_quota_and_ids
   test_user_remove_and_owner_hint
   test_owner_records_follow_accounts
+  test_virsh_options_before_dashes
   test_vm_filter_definitions
   test_nic_filter_updates
   test_refresh_vm_filters
