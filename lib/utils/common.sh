@@ -1806,6 +1806,14 @@ setup_vm_isolation() {
   { bridge_filtering_on || enable_bridge_filtering; } && define_vm_filters && refresh_vm_filters
 }
 
+# Referencing filters first: libvirt keeps a filter another one uses.
+undefine_vm_filters() {
+  local f
+  for f in dcvm-private dcvm-shared dcvm-base dcvm-private-arp dcvm-hairpin dcvm-new; do
+    virsh nwfilter-undefine "$f" >/dev/null 2>&1 || true
+  done
+}
+
 # `shift 2` fails without shifting when the value is missing; looping on it never ends.
 wants_help() {
   local a

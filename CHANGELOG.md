@@ -41,6 +41,7 @@ history, so the commit or PR is listed for each release.
 - The reaper no longer deletes a VM whose TTL was renewed while it waited for the VM's lock (#206)
 - The installer refuses an unknown argument (it prints the usage and exits 2) instead of starting an install, and stops at once when not run as root, before it downloads or writes anything (#217)
 - A `--json` error a group user gets through the socket is byte for byte what root gets locally: compact, without spaces after `:` and `,` (#204)
+- `self-update --revert` to a version before 1.0 takes dcvm's network filters off every VM and removes them first, so VMs keep their network under the older version (#222)
 
 ### Security
 

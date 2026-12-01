@@ -130,11 +130,7 @@ main() {
   else
     ui_step skip "Network" "$NETWORK_NAME not found"
   fi
-  local f
-  # Referencing filters first: libvirt keeps a filter another one uses.
-  for f in dcvm-private dcvm-shared dcvm-base dcvm-private-arp dcvm-hairpin dcvm-new; do
-    virsh nwfilter-undefine "$f" >/dev/null 2>&1 || true
-  done
+  undefine_vm_filters
 
   local share="$DATACENTER_BASE/nfs-share" tmp
   if awk -v p="$share" '$1 == p { f = 1 } END { exit !f }' /etc/exports 2>/dev/null && tmp=$(mktemp); then

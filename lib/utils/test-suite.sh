@@ -6166,6 +6166,53 @@ test_refresh_vm_filters() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # stubs are called by the pre-revert functions
+test_pre_revert_filters() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "pre-revert takes the filters off (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t/state"
+    eval "$(sed -n '/^strip_dcvm_filterrefs()/,/^}/p; /^remove_vm_filters()/,/^}/p' "$SCRIPT_DIR/../installation/pre-revert.sh")"
+    get_vm_state() { [ "$1" = a1 ] && echo running || echo "shut off"; }
+    check_vm_exists() { :; }
+    virsh() {
+      local after="$*"
+      case "$1" in
+      list) printf 'a1\nb1\n' ;;
+      dumpxml)
+        printf "<domain>\n  <devices>\n    <interface type='network'>\n      <mac address='52:54:00:00:00:%s'/>\n      <source network='datacenter-net'/>\n      <filterref filter='dcvm-private'>\n        <parameter name='DCVM_PEERS' value='52:54:00:00:00:a1'/>\n      </filterref>\n    </interface>\n    <interface type='network'>\n      <source network='other'/>\n    </interface>\n  </devices>\n</domain>\n" "${*: -1}"
+        ;;
+      update-device)
+        after=${after#*-- }
+        [[ " $after " != *" --"* ]] || return 1
+        cp "$5" "$t/upd-$4$2"
+        [ -z "${FAIL:-}" ]
+        ;;
+      nwfilter-undefine) echo "$2" >>"$t/undef" ;;
+      esac
+    }
+    remove_vm_filters && echo ok
+    ls "$t" | grep '^upd-' | tr '\n' ' '
+    echo
+    ! grep -q filterref "$t"/upd-* && grep -q 'address="52:54:00:00:00:a1"' "$t/upd-a1--live" && grep -q 'network="datacenter-net"' "$t/upd-b1--config" &&
+      [ "$(cat "$t"/upd-* | grep -c .)" = 3 ] && ! grep -q 'network="other"' "$t"/upd-* && echo stripped
+    [ "$(tr '\n' ' ' <"$t/undef")" = "dcvm-private dcvm-shared dcvm-base dcvm-private-arp dcvm-hairpin dcvm-new " ] && echo undefined
+    rm -f "$t"/upd-* "$t/undef"
+    FAIL=1 remove_vm_filters || echo failed
+    [ ! -e "$t/undef" ] && echo filters-kept
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok upd-a1--config upd-a1--live upd-b1--config  stripped undefined failed filters-kept " ]; then
+    log_test "PASS" "pre-revert takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222)"
+  else
+    log_test "FAIL" "pre-revert takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317 # stubs are called by network_ignore_clid and create_network
 test_network_ignore_clid() {
   if ! command -v python3 >/dev/null 2>&1; then
@@ -7933,6 +7980,7 @@ test_common_functions() {
   test_vm_filter_definitions
   test_nic_filter_updates
   test_refresh_vm_filters
+  test_pre_revert_filters
   test_network_ignore_clid
   test_share_and_owner_refresh_filters
   test_share_policy
