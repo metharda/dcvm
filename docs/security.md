@@ -44,7 +44,7 @@ Exceptions to know about:
 
 | What | Where it ends up | Exposure |
 | :--- | :--------------- | :------- |
-| `-p`, `-r` or `--tailscale-authkey` on the command line | Your shell history, and the host's process list while `dcvm create` runs: every host user can read it with `ps`, also when the value comes from a variable (`-p "$VM_PASSWORD"`) | Set `DCVM_PASSWORD` instead (users and admins also `DCVM_ROOT_PASSWORD` and `DCVM_TAILSCALE_AUTHKEY`; root's own `create` reads only `DCVM_PASSWORD`), or use interactive mode, which reads it without echo |
+| `-p`, `-r` or `--tailscale-authkey` on the command line | Your shell history, and the host's process list while `dcvm create` runs: every host user can read it with `ps`, also when the value comes from a variable (`-p "$VM_PASSWORD"`) | Set `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD` and `DCVM_TAILSCALE_AUTHKEY` instead, or use interactive mode, which reads it without echo |
 | `-k mysql-server` / `default-mysql-server` | The SQL that sets the database passwords is base64-encoded (not encrypted) in `user-data`; the guest writes it to `/root/dcvm-mysql-init.sql` (mode 0600) and deletes it after running it | Anyone who can read the VM's seed (`cloud-init/user-data` or `cloud-init.iso`) can decode the password |
 | `--tailscale-authkey` | Plain text in `user-data` (`tailscale up --authkey=...`) | Use a one-off, short-lived or ephemeral auth key |
 

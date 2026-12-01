@@ -83,8 +83,13 @@ delete_single_vm() {
   local VM_DISK_PATH=$(get_vm_disk_path "$VM_NAME")
   local VM_IP="" SSH_PORT="" HTTP_PORT=""
 
+  if virsh list | grep -q " $VM_NAME "; then
+    stop_vm_gracefully "$VM_NAME" 10
+    ui_step ok "Stopped" "shut down"
+  fi
+
   local port_file=$(get_port_mappings_file)
-  # Host-wide lock: held only for the forwards, not through the shutdown and DHCP cleanup below.
+  # After the shutdown: ports setup doesn't take the VM lock and could re-add forwards for a running VM.
   lock_port_mappings || return
   # The address the rules were made for, not what the VM has now: a guest can take another VM's.
   if [ -f "$port_file" ]; then
@@ -95,10 +100,6 @@ delete_single_vm() {
   drop_port_mapping "$VM_NAME"
   exec {PORT_LOCK_FD}>&-
 
-  if virsh list | grep -q " $VM_NAME "; then
-    stop_vm_gracefully "$VM_NAME" 10
-    ui_step ok "Stopped" "shut down"
-  fi
   if [ -n "$SSH_PORT" ]; then
     ui_step ok "Port forwards" "$SSH_PORT $SYM_ARROW 22, $HTTP_PORT $SYM_ARROW 80 removed"
   fi

@@ -1865,8 +1865,18 @@ for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
 ' "$@"
 }
 
+warn_failed_filters() {
+  local out
+  out=$(tr ' ' '\n' <<<"$1" | grep -vxF -e "$2" -e '' | sort -u | paste -sd ' ' -)
+  if [ -n "$out" ] && [ "$(caller_role)" = user ]; then
+    # Other users' VM names are not theirs to see.
+    print_warning "The network filters of some other VMs could not be updated; an admin can run: dcvm doctor --fix"
+  elif [ -n "$out" ]; then
+    print_warning "Could not update the network filters of: $out (dcvm doctor --fix)"
+  fi
+}
+
 # Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
-# Given a VM, only that VM's filter decides the status; other VMs that fail get a warning.
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
   local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}"
@@ -1883,11 +1893,15 @@ refresh_vm_filters() {
   seen=$(cat "$locks/nic-filters.run" 2>/dev/null)
   # One run can take minutes on a busy host; the runs queued behind it merge into one.
   flock -w 900 "$lockfd" || return 1
-  run=$(cat "$locks/nic-filters.done" 2>/dev/null)
-  if [[ "$seen" =~ ^[0-9]+$ && "$run" =~ ^[0-9]+$ ]] && [ "$run" -gt "$seen" ]; then
+  read -r run failed 2>/dev/null <"$locks/nic-filters.done" || :
+  # A VM that keeps failing must not stop the queued refreshes for the others from merging.
+  if [[ "$seen" =~ ^[0-9]+$ && "$run" =~ ^[0-9]+$ ]] && [ "$run" -gt "$seen" ] &&
+    { [ -z "$failed" ] || [[ -n "$only" && " $failed " != *" $only "* ]]; }; then
     exec {lockfd}>&-
+    warn_failed_filters "$failed" "$only"
     return 0
   fi
+  failed=""
   run=$(cat "$locks/nic-filters.run" 2>/dev/null)
   [[ "$run" =~ ^[0-9]+$ ]] || run=0
   run=$((run + 1))
@@ -1939,19 +1953,13 @@ refresh_vm_filters() {
       [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || failed+="$name "
     done <<<"$relinked"
   fi
-  [ -n "$failed" ] || [ "$rc" -ne 0 ] || echo "$run" >"$locks/nic-filters.done"
+  [ "$rc" -ne 0 ] || { echo "$run $failed" >"$locks/nic-filters.done.new" && mv -f "$locks/nic-filters.done.new" "$locks/nic-filters.done"; }
   exec {lockfd}>&-
   if [ -z "$only" ]; then
     [ -z "$failed" ] || rc=1
     return $rc
   fi
-  out=$(tr ' ' '\n' <<<"$failed" | grep -vxF -e "$only" -e '' | sort -u | paste -sd ' ' -)
-  if [ -n "$out" ] && [ "$(caller_role)" = user ]; then
-    # Other users' VM names are not theirs to see.
-    print_warning "The network filters of some other VMs could not be updated; an admin can run: dcvm doctor --fix"
-  elif [ -n "$out" ]; then
-    print_warning "Could not update the network filters of: $out (dcvm doctor --fix)"
-  fi
+  warn_failed_filters "$failed" "$only"
   [ "$rc" -eq 0 ] && [[ " $failed " != *" $only "* && $'\n'"$names" == *" $only"$'\n'* ]]
 }
 

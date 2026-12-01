@@ -1738,6 +1738,11 @@ main() {
   # For an ISO create the client sends no environment secrets, so one here was typed with -p.
   [ -n "${DCVM_SECRET_PASSWORD:-}" ] && FLAG_PASSWORD="$DCVM_SECRET_PASSWORD" PASSWORD_GIVEN=true
   [ -z "$FLAG_PASSWORD" ] && [ "$(caller_role)" = root ] && FLAG_PASSWORD="${DCVM_PASSWORD:-}"
+  # Root runs without the client, which reads these for everyone else and skips them for an ISO.
+  if [ "$(caller_role)" = root ] && ! is_iso_choice "${FLAG_OS:-}"; then
+    [ -n "$FLAG_ROOT_PASSWORD" ] || [ -z "${DCVM_ROOT_PASSWORD:-}" ] || FLAG_ROOT_PASSWORD="$DCVM_ROOT_PASSWORD" FLAG_ENABLE_ROOT=y
+    [ -n "$FLAG_TAILSCALE_AUTHKEY" ] || FLAG_TAILSCALE_AUTHKEY="${DCVM_TAILSCALE_AUTHKEY:-}"
+  fi
   if [ -n "${DCVM_SECRET_ROOT_PASSWORD:-}" ]; then
     FLAG_ROOT_PASSWORD="$DCVM_SECRET_ROOT_PASSWORD"
     FLAG_ENABLE_ROOT=y
