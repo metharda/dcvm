@@ -171,7 +171,9 @@ its result, and exits with the status for its code:
 ```
 
 The one exception: `create --wait --json` whose VM was made but didn't answer
-SSH prints its normal object with `"ready": false` and exits 1. The message is
+SSH prints its normal object with `"ready": false` and exits 1. Interrupted
+while waiting (Ctrl-C), it prints that same object and exits 130: the VM
+exists, and the object says how to reach it. The message is
 for people and may change; branch on the code.
 
 ## Errors
@@ -187,7 +189,7 @@ for people and may change; branch on the code.
 | 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
 | 75 | Busy: another command holds the VM, a host-wide lock (such as the port mappings) was held for over 30 seconds, or you have too many commands running; try again (`busy`) |
 | 77 | Refused: not allowed, not in the `dcvm` group, or over a quota (`denied`, `quota-exceeded`) |
-| 130 | Interrupted (Ctrl-C), or a question answered no or left unanswered for 5 minutes (`interrupted`) |
+| 130 | Interrupted (Ctrl-C), or a question answered no or left unanswered for 5 minutes, such as an in-place `backup restore`, `delete --all` or `backup delete` declined (`interrupted`) |
 | 128+N | Killed by signal N (143 for SIGTERM, 129 for SIGHUP) |
 
 `dcvm exec` and `dcvm ssh <vm> -- <command>` exit with the remote command's
