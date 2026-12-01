@@ -249,7 +249,7 @@ check_dependencies() {
     echo "Please install them first and try again."
     exit 1
   fi
-  vm_isolation_ready || exit "$(error_status unsupported)"
+  vm_isolation_ready || exit $?
 
   if ! virsh net-info "$NETWORK_NAME" >/dev/null 2>&1; then
     print_error "Network '$NETWORK_NAME' does not exist"

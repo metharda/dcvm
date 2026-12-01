@@ -1549,6 +1549,7 @@ libvirt_nft_rejects_forwards() {
 # Name characters only: a name becomes a path, and "../" would leave the folder.
 # virsh reads a domain argument as an ID, then a UUID (32 hex digits, dashes anywhere), before a name, even after --.
 safe_vm_name() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ && ! "$1" =~ ^[0-9]+$ && ! "${1//-/}" =~ ^[0-9A-Fa-f]{32}$ ]]; }
+id_like_name() { [[ "$1" =~ ^[0-9]+$ || "${1//-/}" =~ ^[0-9A-Fa-f]{32}$ ]]; }
 registry_file() { safe_vm_name "$1" && echo "${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$1"; }
 registry_get() { sed -n "s/^$2=//p" "$(registry_file "$1")" 2>/dev/null | head -1; }
 registry_remove() {
@@ -1853,7 +1854,7 @@ for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
 # Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
-  local table="" xml out nic flag tmp lockfd relink relinked="" rc=0
+  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
@@ -1863,19 +1864,20 @@ refresh_vm_filters() {
   [ -n "$gwmac" ] || return 1
   # Computed under the lock, so the last of two concurrent refreshes sees both changes.
   mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 60 "$lockfd" || return 1
-  vms=$(virsh list --all --name 2>/dev/null) || rc=1
+  # By UUID: virsh may read a 0.9 name as another domain's ID or UUID, and such a VM still needs its filter.
+  vms=$(virsh list --all --uuid 2>/dev/null) || rc=1
   # A few virsh calls per VM on every change; batch them if a host carries hundreds of VMs.
-  # virsh may read a legacy name as another domain's ID or UUID; doctor lists such VMs.
   while read -r vm; do
-    safe_vm_name "$vm" || continue
+    [ -n "$vm" ] && name=$(virsh domname -- "$vm" 2>/dev/null) || continue
+    names+="$vm $name"$'\n'
     for mac in $(vm_network_macs "$vm" "$net"); do
-      table+="$vm $(vm_owner_uid "$vm") $([ "$(registry_get "$vm" shared)" = 1 ] && echo 1 || echo 0) ${mac,,}"$'\n'
+      table+="$vm $(vm_owner_uid "$name") $([ "$(registry_get "$name" shared)" = 1 ] && echo 1 || echo 0) ${mac,,}"$'\n'
     done
   done <<<"$vms"
   tmp=$(mktemp) || rc=1
-  while read -r vm; do
-    safe_vm_name "$vm" && [ -n "$tmp" ] || continue
-    ip=$(sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "${DATACENTER_BASE:-/srv/datacenter}/config/network/$vm.conf" 2>/dev/null | head -1)
+  while read -r vm name; do
+    [ -n "$vm" ] && [ -n "$tmp" ] || continue
+    ip=$(sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "${DATACENTER_BASE:-/srv/datacenter}/config/network/$name.conf" 2>/dev/null | head -1)
     valid_ipv4 "$ip" || ip=""
     for flag in --config --live; do
       [ "$flag" = --config ] || [ "$(get_vm_state "$vm")" = running ] || continue
@@ -1895,7 +1897,7 @@ refresh_vm_filters() {
         fi
       done <<<"$out"
     done
-  done <<<"$vms"
+  done <<<"$names"
   rm -f "$tmp"
   # NetworkManager ignores a link cut shorter than 4 s.
   if [ -n "$relinked" ]; then
@@ -1919,17 +1921,22 @@ isolation_missing() {
 # A new VM starts on filter dcvm-new; without the packages it never gets its own filter, so no network.
 vm_isolation_ready() {
   local missing
+  # Without libvirt the nwfilter package would look missing too.
+  if ! virsh list --name >/dev/null 2>&1; then
+    print_error "libvirt is not answering; an admin can check: dcvm doctor" libvirt-unavailable
+    return "$(error_status libvirt-unavailable)"
+  fi
   missing=$(isolation_missing)
   [ -z "$missing" ] && return 0
   print_error "New VMs need dcvm's network filter, which needs $missing: install it, then sudo dcvm doctor --fix" unsupported
-  return 1
+  return "$(error_status unsupported)"
 }
 
 # Names every 0.9 release took; virsh may read them as another domain's ID or UUID.
 legacy_vm_names() {
   local vm
   while read -r vm; do
-    [ -n "$vm" ] && ! safe_vm_name "$vm" || continue
+    [ -n "$vm" ] && id_like_name "$vm" || continue
     [ -d "${DATACENTER_BASE:-/srv/datacenter}/vms/$vm" ] || [ -f "${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$vm" ] && echo "$vm"
   done
   return 0

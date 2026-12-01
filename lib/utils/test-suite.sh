@@ -6235,6 +6235,7 @@ test_refresh_vm_filters() {
       case "$1" in
       net-dumpxml) echo "<network><name>datacenter-net</name><mac address='52:54:00:AA:BB:CC'/></network>" ;;
       list) printf 'a1\na2\nb1\nother\n' ;;
+      domname) echo "$3" ;;
       domiflist) [ "$3" != other ] && printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:%s\n' "$3" ;;
       domstate) [ "$2" = a1 ] && echo running || echo "shut off" ;;
       dominfo) [ "$3" != b1 ] ;;
@@ -6373,11 +6374,13 @@ test_bridge_netfilter_hook() {
       real_bridge_hook_script | sed -e "s#/proc/sys/net/bridge#$t/br#g; s#/sys/class/net/#$t/net/#g" \
         -e "s#/usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl#$t/sd/systemd-sysctl#"
     }
+    eval "$(declare -f bridge_filtering_on | sed -e "s#/proc/sys/net/bridge#$t/br#g; s#/sys/class/net/#$t/net/#g")"
     [ "$(DCVM_BRIDGE_SCRIPT=/etc/dcvm/bridge-netfilter bridge_rule | tail -1)" = 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="virbr-dc", RUN+="/bin/sh /etc/dcvm/bridge-netfilter"' ] && echo rule
     ! real_bridge_hook_script | grep -qF '$1' && real_bridge_hook_script | grep -q '/sys/class/net/virbr-dc/bridge/nf_call_iptables' && echo real-paths
     enable_bridge_filtering >/dev/null 2>&1
     [ "$(cat "$t/udev/90-dcvm-bridge.rules")" = "$(bridge_rule)" ] && [ "$(cat "$s")" = "$(bridge_hook_script)" ] &&
       [ "$(stat -c %a "$t/dcvm" "$s" | tr '\n' ' ')" = "755 644 " ] && bridge_script_safe && echo installed
+    bridge_filtering_on && echo on
     [ -z "$(ls -A "$t/hooks")" ] && echo no-libvirt-hook
     [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables" "$t/br/bridge-nf-call-ip6tables" "$t/br/bridge-nf-call-arptables" | tr -d '\n')" = 000 ] &&
       [ "$(tr '\n' ' ' <"$t/calls")" = "udevadm control --reload modprobe br_netfilter sysctl --prefix=/net/bridge " ] && echo own-bridge-only
@@ -6393,10 +6396,13 @@ test_bridge_netfilter_hook() {
     [ "$(flag)" = 1 ] && echo late-sysfs
     chmod 775 "$t/dcvm"
     bridge_script_safe || echo writable-refused
+    bridge_filtering_on || echo writable-off
     enable_bridge_filtering >/dev/null 2>&1
     [ "$(stat -c %a "$t/dcvm")" = 755 ] && bridge_script_safe && echo mode-fixed
     mv "$s" "$s.real" && ln -s "$s.real" "$s"
     bridge_script_safe || echo link-refused
+    bridge_filtering_on || echo link-off
+    { bridge_filtering_on || enable_bridge_filtering; } >/dev/null 2>&1 && [ ! -L "$s" ] && bridge_filtering_on && echo link-fixed
     echo '#!/bin/sh' >"$t/hooks/network"
     mkdir "$t/hooks/network.d"
     printf '#!/bin/sh\n# dcvm: old\n' >"$t/hooks/network.d/dcvm"
@@ -6406,10 +6412,10 @@ test_bridge_netfilter_hook() {
     remove_rc_net_hook
     [ ! -e "$t/hooks/network" ] && echo rc-hook-removed
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "rule real-paths installed no-libvirt-hook own-bridge-only others-kept late-sysfs writable-refused mode-fixed link-refused removed-admin-kept rc-hook-removed " ]; then
-    log_test "PASS" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change; the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "rule real-paths installed on no-libvirt-hook own-bridge-only others-kept late-sysfs writable-refused writable-off mode-fixed link-refused link-off link-fixed removed-admin-kept rc-hook-removed " ]; then
+    log_test "PASS" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220)"
   else
-    log_test "FAIL" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change; the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -6573,6 +6579,15 @@ test_isolation_packages_and_refusal() {
   [ "$rc" = 1 ] && grep -q 'needs ebtables: install it' <<<"$out" && r+="create-refused "
   out=$(
     exec 2>&1
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    for c in mkisofs virt-customize qemu-img openssl bc virt-install; do eval "$c() { :; }"; done
+    virsh() { [ "$1" != list ]; }
+    check_dependencies
+  )
+  rc=$?
+  [ "$rc" = 69 ] && grep -q 'libvirt is not answering' <<<"$out" && ! grep -q 'install it' <<<"$out" && r+="create-libvirt-down "
+  out=$(
+    exec 2>&1
     source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1
     for c in require_root virsh virt-install qemu-img; do eval "$c() { :; }"; done
     isolation_missing() { echo iptables-nft; }
@@ -6580,6 +6595,15 @@ test_isolation_packages_and_refusal() {
   )
   rc=$?
   [ "$rc" = 1 ] && grep -q 'needs iptables-nft: install it' <<<"$out" && r+="iso-refused "
+  out=$(
+    exec 2>&1
+    source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1
+    for c in require_root virt-install qemu-img; do eval "$c() { :; }"; done
+    virsh() { [ "$1" != list ]; }
+    check_iso_dependencies
+  )
+  rc=$?
+  [ "$rc" = 69 ] && grep -q 'libvirt is not answering' <<<"$out" && ! grep -q 'install it' <<<"$out" && r+="iso-libvirt-down "
   mkdir -p "$t/backups/vm1-$ts" "$t/st/vms"
   echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
   printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices>\n    <disk type='file' device='disk'><source file='x'/></disk>\n  </devices>\n</domain>\n" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
@@ -6591,18 +6615,27 @@ test_isolation_packages_and_refusal() {
       stage_backup_disk() { echo staged >>"$t/calls"; }
       DCVM_STATE_DIR="$t/st" DCVM_VM_LOCKS=vm1-new
       eval "$1"
-      restore_vm vm1 "$ts" "" "" vm1-new </dev/null
+      restore_vm vm1 "$ts" "" "" "${2:-vm1-new}" </dev/null
     ) >"$t/out" 2>&1
   }
   rst 'isolation_missing() { echo ebtables; }'
   rc=$?
   [ "$rc" = 1 ] && grep -q 'needs ebtables: install it' "$t/out" && ! grep -q 'staged\|virsh define' "$t/calls" 2>/dev/null && r+="restore-refused "
+  rst 'virsh() { [ "$1" != list ]; }'
+  rc=$?
+  [ "$rc" = 69 ] && grep -q 'libvirt is not answering' "$t/out" && ! grep -q 'install it' "$t/out" && r+="restore-libvirt-down "
+  # In place: refused before the confirmation prompt, which would wait for an answer first.
+  echo ' 1    vm1    running' >"$t/list"
+  rst 'isolation_missing() { echo ebtables; }' vm1
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs ebtables: install it' "$t/out" && ! grep -q 'already exists\|No answer' "$t/out" && r+="in-place-refused-first "
+  rm -f "$t/list"
   rst ':'
   grep -q staged "$t/calls" 2>/dev/null && r+="restore-runs "
-  if [ "$r" = "installed warned create-refused iso-refused restore-refused restore-runs " ]; then
-    log_test "PASS" "post-update installs the packages VM isolation needs with the distro's package manager; create, create-iso and restore refuse without them, before any disk or virt-install (#221)"
+  if [ "$r" = "installed warned create-refused create-libvirt-down iso-refused iso-libvirt-down restore-refused restore-libvirt-down in-place-refused-first restore-runs " ]; then
+    log_test "PASS" "post-update installs the packages VM isolation needs with the distro's package manager; create, create-iso and restore refuse without them (libvirt-unavailable when libvirt doesn't answer), before any disk, virt-install or prompt (#221)"
   else
-    log_test "FAIL" "post-update installs the packages VM isolation needs with the distro's package manager; create, create-iso and restore refuse without them, before any disk or virt-install (#221)" "$r; $(tr '\n' '|' <"$t/pm")"
+    log_test "FAIL" "post-update installs the packages VM isolation needs with the distro's package manager; create, create-iso and restore refuse without them (libvirt-unavailable when libvirt doesn't answer), before any disk, virt-install or prompt (#221)" "$r; $(tr '\n' '|' <"$t/pm")"
   fi
   rm -rf "$t"
 }
@@ -6615,7 +6648,8 @@ test_legacy_vm_names() {
   fi
   local t r uuid=0f8fad5b-d9cb-469f-a165-70867728950e
   t=$(mktemp -d)
-  mkdir -p "$t/base/vms/123" "$t/base/vms/$uuid" "$t/base/config/network"
+  mkdir -p "$t/base/vms/123" "$t/base/vms/$uuid" "$t/base/vms/other.vm" "$t/base/config/network"
+  printf 'VM_NAME="123"\nIP="10.10.10.77"\n' >"$t/base/config/network/123.conf"
   r=$(
     DCVM_STATE_DIR="$t/state" DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net NETWORK_SUBNET=10.10.10 BRIDGE_NAME=none
     eval "$(sed -n '/^legacy_name_warnings()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
@@ -6625,7 +6659,8 @@ test_legacy_vm_names() {
     virsh() {
       case "$1" in
       net-dumpxml) echo "<network><mac address='52:54:00:AA:BB:CC'/></network>" ;;
-      list) printf 'web1\n123\n%s\nother.vm\n' "$uuid" ;;
+      list) [ "${*: -1}" = --uuid ] && printf 'u-web1\nu-123\nu-uuid\nu-other\n\n' || printf 'web1\n123\n%s\nother.vm\n' "$uuid" ;;
+      domname) printf 'u-web1 web1\nu-123 123\nu-uuid %s\nu-other other.vm\n' "$uuid" | awk -v u="$3" '$1 == u { print $2; f = 1 } END { exit !f }' ;;
       domiflist)
         echo "${*: -1}" >>"$t/touched"
         printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:01\n'
@@ -6634,20 +6669,66 @@ test_legacy_vm_names() {
         echo "${*: -1}" >>"$t/touched"
         echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:01'/><source network='datacenter-net'/><filterref filter='dcvm-private'/></interface></devices></domain>"
         ;;
-      update-device) echo "${*: -2:1}" >>"$t/updated" ;;
+      update-device) cp "${*: -1}" "$t/upd-${*: -2:1}" ;;
       esac
     }
     refresh_vm_filters >/dev/null 2>&1
-    remove_vm_filters >/dev/null 2>&1
     echo "touched: $(sort -u "$t/touched" | tr '\n' ' ')"
-    echo "updated: $(sort -u "$t/updated" | tr '\n' ' ')"
+    echo "filtered: $(ls "$t" | grep '^upd-' | tr '\n' ' ')"
+    grep -q '"IP" value="10.10.10.77"' "$t/upd-u-123" && echo legacy-static-ip
+    rm -f "$t"/upd-*
+    remove_vm_filters >/dev/null 2>&1
+    echo "stripped: $(grep -L filterref "$t"/upd-* | sed 's#.*/##' | tr '\n' ' ')"
     legacy_name_warnings 2>&1
   )
-  if grep -qx 'touched: web1 ' <<<"$r" && grep -qx 'updated: web1 ' <<<"$r" && grep -q '123: 1.0 refuses all-digit and UUID-shaped names.*virsh domrename' <<<"$r" &&
-    grep -q "$uuid: 1.0 refuses" <<<"$r" && ! grep -q 'web1: 1.0\|other.vm: 1.0' <<<"$r"; then
-    log_test "PASS" "filter refresh and revert skip all-digit and UUID-shaped VM names from 0.9, and post-update names those VMs with how to rename them (#218)"
+  if grep -qx 'touched: u-123 u-other u-uuid u-web1 ' <<<"$r" && grep -qx 'filtered: upd-u-123 upd-u-other upd-u-uuid upd-u-web1 ' <<<"$r" &&
+    grep -qx 'legacy-static-ip' <<<"$r" && grep -qx 'stripped: upd-u-123 upd-u-other upd-u-uuid upd-u-web1 ' <<<"$r" &&
+    grep -q '123: 1.0 refuses all-digit and UUID-shaped names.*virsh domrename' <<<"$r" && grep -q "$uuid: 1.0 refuses" <<<"$r" && ! grep -q 'web1: 1.0\|other.vm: 1.0' <<<"$r"; then
+    log_test "PASS" "filter refresh and revert address every VM by UUID, so all-digit and UUID-shaped names from 0.9 keep their filter; post-update names only those VMs with how to rename them (#218)"
   else
-    log_test "FAIL" "filter refresh and revert skip all-digit and UUID-shaped VM names from 0.9, and post-update names those VMs with how to rename them (#218)" "$(tr '\n' '|' <<<"$r")"
+    log_test "FAIL" "filter refresh and revert address every VM by UUID, so all-digit and UUID-shaped names from 0.9 keep their filter; post-update names only those VMs with how to rename them (#218)" "$(tr '\n' '|' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # the literal call in post-update.sh
+test_post_update_steps() {
+  local post="$SCRIPT_DIR/../installation/post-update.sh" r=""
+  [ "$(sed -n '/^require_root$/,$p' "$post" | grep -v '^ *#' | sed -n 2p)" = 'keep_protected_vms "${1:-}"' ] && r+="protected-first "
+  [ "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  setup_vm_isolation ' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="packages-before-filters "
+  grep -qx '  legacy_name_warnings' "$post" && r+="legacy-warned "
+  if [ "$r" = "protected-first packages-before-filters legacy-warned " ]; then
+    log_test "PASS" "post-update keeps protected VMs before anything else, installs the isolation packages before setting up the filters, and names legacy VM names (#213)"
+  else
+    log_test "FAIL" "post-update keeps protected VMs before anything else, installs the isolation packages before setting up the filters, and names legacy VM names (#213)" "$r"
+  fi
+}
+
+# shellcheck disable=SC2317,SC2030,SC2031,SC2034 # stubs; globals read by doctor.sh
+test_doctor_legacy_names() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/vms/123" "$t/state/vms"
+  : >"$t/calls"
+  out=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    TERM=dumb QUIET=true FIX=true FAST=true DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state"
+    vm_disks() { printf '123\t%s\t\n' "$t/vms/123/123-disk.qcow2"; }
+    is_vm_in_network() { :; }
+    get_vm_state() { echo "shut off"; }
+    base_status() { echo "ok|fine"; }
+    virsh() {
+      echo "virsh $*" >>"$t/calls"
+      [ "$1" = dominfo ] && echo "Autostart:      disable"
+      [ "$1" = list ] && echo 123
+      return 0
+    }
+    check_vms
+  ) 2>&1
+  if grep -q 'Legacy names.*123: all-digit or UUID-shaped name from 0.9' <<<"$out" && ! grep -q 'virsh dominfo\|virsh autostart' "$t/calls"; then
+    log_test "PASS" "doctor reports an all-digit VM name under Legacy names and runs no virsh command on that name, which virsh may read as another domain's ID (#218)"
+  else
+    log_test "FAIL" "doctor reports an all-digit VM name under Legacy names and runs no virsh command on that name, which virsh may read as another domain's ID (#218)" "$(tr '\n' '|' <<<"$out" | cut -c1-400); $(tr '\n' '|' <"$t/calls")"
   fi
   rm -rf "$t"
 }
@@ -8887,6 +8968,8 @@ test_common_functions() {
   test_post_update_keeps_protected_vms
   test_isolation_packages_and_refusal
   test_legacy_vm_names
+  test_post_update_steps
+  test_doctor_legacy_names
   test_network_ignore_clid
   test_share_and_owner_refresh_filters
   test_share_policy

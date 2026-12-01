@@ -36,10 +36,10 @@ remove_vm_filters() {
   local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}" vms vm flag xml nic tmp lockfd rc=0
   locks=${locks:-/run/dcvm/locks}
   mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 60 "$lockfd" || return 1
-  vms=$(virsh list --all --name 2>/dev/null) && tmp=$(mktemp) || return 1
-  # refresh_vm_filters never filtered a name virsh may read as an ID or UUID.
+  # By UUID: virsh may read a 0.9 name as another domain's ID or UUID.
+  vms=$(virsh list --all --uuid 2>/dev/null) && tmp=$(mktemp) || return 1
   while read -r vm; do
-    safe_vm_name "$vm" || continue
+    [ -n "$vm" ] || continue
     for flag in --config --live; do
       [ "$flag" = --config ] || [ "$(get_vm_state "$vm")" = running ] || continue
       if ! xml=$(virsh dumpxml $([ "$flag" = --config ] && echo --inactive) -- "$vm" 2>/dev/null); then
