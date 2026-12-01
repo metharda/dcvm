@@ -4289,13 +4289,16 @@ if rc == 130 and took < 3:
 s.CANCEL_GRACE = 1
 if cancelled("trap '' INT; read x; exit 5")[0] == 143 and cancelled("sleep 2; exit 5", tty=False)[0] == 5:
     print("tty-escalate")
+rc, took = cancelled('while [ ! -e "$DCVM_CANCEL_FILE" ]; do sleep 0.1; done; exit 7', tty=False)
+if rc == 7 and took < 3 and not [f for f in os.listdir(s.RUN) if f.startswith("cancel-")]:
+    print("wait-cancel")
 PY
   )
-  for w in regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate; do grep -qx "$w" <<<"$out" && r+="$w "; done
-  if [ "$r" = "regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate " ]; then
-    log_test "PASS" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant"
+  for w in regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate wait-cancel; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  if [ "$r" = "regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate wait-cancel " ]; then
+    log_test "PASS" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant, --wait stopped when its caller leaves (#240)"
   else
-    log_test "FAIL" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
+    log_test "FAIL" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant, --wait stopped when its caller leaves (#240)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
   fi
   rm -rf "$t"
 }
@@ -4305,7 +4308,7 @@ test_socket_admin_locks_and_iso() {
     log_test "SKIP" "socket server admin locks and ISO quota (python3 not installed)"
     return
   fi
-  local t out r="" w want="admin-vms admin-locks module-locks short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
+  local t out r="" w want="admin-vms admin-locks module-locks prompt-timeout short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
   t=$(mktemp -d)
   mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
   printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
@@ -4354,6 +4357,8 @@ def env(argv):
 if env(["backup", "import", t + "/pkg.tar.gz"]) is None and env(["backup", "import", t + "/pkg.tar.gz", "new1"]) == "new1" and \
         env(["create", "zz1,web", "-f"]) == "zz1 web" and s.module_env(dict(user(), vm="web", lock="backup-4242-web"), {}).get("DCVM_VM_LOCKS") is None:
     print("module-locks")
+if s.module_env(dict(user(), vm="web"), {}).get("TMOUT") == "300" and "TMOUT" not in s.module_env(user(), {}):
+    print("prompt-timeout")
 real_write = os.write
 os.write = lambda fd, b: real_write(fd, bytes(b[:1000]))
 try:
@@ -4428,9 +4433,9 @@ PY
   )
   for w in $want; do grep -qx "$w" <<<"$out" && r+="$w "; done
   if [ "$r" = "$want" ]; then
-    log_test "PASS" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials (#119 #120 #135 #143 #186 #187 #188 #189)"
+    log_test "PASS" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials, a timeout on questions while a VM is locked (#119 #120 #135 #143 #186 #187 #188 #189 #240)"
   else
-    log_test "FAIL" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials (#119 #120 #135 #143 #186 #187 #188 #189)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
+    log_test "FAIL" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials, a timeout on questions while a VM is locked (#119 #120 #135 #143 #186 #187 #188 #189 #240)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
   fi
   rm -rf "$t"
 }
@@ -5711,6 +5716,50 @@ change-media seedtest sda $t/vms/seedtest/cloud-init.iso --insert --live"
     log_test "PASS" "create: the cloud-init seed loses its user-data once the guest has read it, even if SSH never answers (#211)"
   else
     log_test "FAIL" "create: the cloud-init seed loses its user-data once the guest has read it, even if SSH never answers (#211)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2030,SC2031,SC2317 # stubs are called by wait_for_vm and run_detached
+test_prompt_timeout_and_wait_cancel() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    out=$(sleep 2 | (
+      TMOUT=1
+      confirm_action "Stop it?" y
+    ) 2>&1)
+    echo "confirm=$?"
+    grep -q 'No answer within 1 seconds' <<<"$out" && echo timed-msg
+    sleep 2 | (
+      TMOUT=1
+      read -r _ || no_input
+    ) 2>/dev/null
+    echo "noinput=$?"
+    (read -r _ || no_input) </dev/null 2>/dev/null
+    echo "eof=$?"
+    confirm_action "Stop it?" y </dev/null >/dev/null
+    echo "confirm-eof=$?"
+    touch "$t/cancel"
+    get_vm_ip() { echo ask >>"$t/ips"; }
+    sleep() {
+      echo s >>"$t/slept"
+      [ "$(wc -l <"$t/slept")" -lt 3 ] || exit 3
+    }
+    (DCVM_CANCEL_FILE="$t/cancel" wait_for_vm web 600)
+    echo "wait=$? $(cat "$t/ips" 2>/dev/null)"
+    (DCVM_CANCEL_FILE="$t/none" wait_for_vm web 600)
+    echo "waits=$?"
+    systemd-run() { return 1; }
+    export DCVM_CANCEL_FILE="$t/cancel"
+    run_detached bash -c 'echo "${DCVM_CANCEL_FILE:-unset}" >"$1"' _ "$t/env"
+    wait
+    echo "detached=$(cat "$t/env")"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "confirm=130 timed-msg noinput=130 eof=1 confirm-eof=1 wait=1  waits=3 detached=unset " ]; then
+    log_test "PASS" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it, but not a job left running after the command (#240)"
+  else
+    log_test "FAIL" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it, but not a job left running after the command (#240)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -8974,6 +9023,7 @@ test_common_functions() {
   test_sanitize_domain_xml
   test_create_network_by_mac
   test_create_scrubs_seed
+  test_prompt_timeout_and_wait_cancel
   test_numbers_leading_zeros
   test_check_disk_image
   test_import_rejects_hostile_archives

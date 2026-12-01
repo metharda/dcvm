@@ -1500,7 +1500,10 @@ backup_file() {
 
 confirm_action() {
   local default="${2:-n}" answer
-  read -r -p "  $1 ($([ "$default" = y ] && echo Y/n || echo y/N)): " answer || answer=n
+  read -r -p "  $1 ($([ "$default" = y ] && echo Y/n || echo y/N)): " answer || {
+    no_answer_in_time $?
+    answer=n
+  }
   [[ "${answer:-$default}" =~ ^[Yy] ]] && return 0
   echo "  Cancelled."
   return 1
@@ -2042,7 +2045,13 @@ need_value() {
   exit 1
 }
 
+# read exits above 128 when TMOUT, which the service sets while it holds a VM's lock, runs out.
+no_answer_in_time() {
+  [ "$1" -le 128 ] || die interrupted "No answer${TMOUT:+ within $TMOUT seconds}: cancelled"
+}
+
 no_input() {
+  no_answer_in_time $?
   print_error "No answer (end of input): run it in a terminal, or give the answer as an option (see --help)"
   exit 1
 }
@@ -2179,8 +2188,9 @@ run_detached() {
       "$(realpath "${BASH_SOURCE[0]}")" "$@" >/dev/null 2>&1; then
     return 0
   fi
-  # It outlives this run, so it must not keep the VM's or the address's lock.
-  ({ [ -z "${VM_LOCK_FD:-}" ] || exec {VM_LOCK_FD}>&-; } && { [ -z "${IP_LOCK_FD:-}" ] || exec {IP_LOCK_FD}>&-; } && "$@") </dev/null >/dev/null 2>&1 3>&- &
+  # It outlives this run, so it must not keep the VM's or the address's lock, nor stop when the caller leaves.
+  ({ [ -z "${VM_LOCK_FD:-}" ] || exec {VM_LOCK_FD}>&-; } && { [ -z "${IP_LOCK_FD:-}" ] || exec {IP_LOCK_FD}>&-; } &&
+    unset DCVM_CANCEL_FILE && "$@") </dev/null >/dev/null 2>&1 3>&- &
 }
 
 # QEMU keeps the old seed open across reboots; cloud-init reads it in its first stage, before SSH answers or the 30 minutes of tries run out.
@@ -2199,6 +2209,8 @@ swap_cloud_init_seed() {
 wait_for_vm() {
   local vm="$1" timeout="${2:-300}" start=$SECONDS ip
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
+    # The service makes it when a caller without a terminal goes away.
+    [ ! -e "${DCVM_CANCEL_FILE:-}" ] || return 1
     ip=$(get_vm_ip "$vm")
     if valid_vm_ip "$ip" && timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/22"' _ "$ip" 2>/dev/null; then
       echo "$ip"

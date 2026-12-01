@@ -789,6 +789,9 @@ def module_env(ctx, req):
     if ctx.get("vm") and not ctx.get("lock"):
         # The per-VM locks execute() holds; the module takes any other VM's itself.
         env["DCVM_VM_LOCKS"] = " ".join(ctx.get("vms") or [ctx["vm"]])
+    if ctx.get("vm"):
+        # Bash's default read timeout: a question nobody answers must not keep the VM's lock.
+        env["TMOUT"] = "300"
     return env
 
 
@@ -1008,6 +1011,11 @@ def run_module(ctx, conn, argv, req, fds):
             r, w = os.pipe()
         child[name] = w
         outs.append([r, fd, bytearray()])
+    env["DCVM_CANCEL_FILE"] = cancel = os.path.join(RUN, "cancel-%d" % os.getpid())
+    try:
+        os.unlink(cancel)
+    except FileNotFoundError:
+        pass
     proc = subprocess.Popen([DCVM] + argv, env=env, stdin=stdin, stdout=child["stdout"],
                             stderr=child["stderr"], pass_fds=pass_fds, start_new_session=True, close_fds=True)
     ctx["proc"] = proc
@@ -1076,10 +1084,20 @@ def run_module(ctx, conn, argv, req, fds):
                     signal_group(proc, signal.SIGINT)
                     now = time.monotonic()
                     escalate = [(now + CANCEL_GRACE, signal.SIGTERM), (now + CANCEL_GRACE + 5, signal.SIGKILL)]
+                else:
+                    # A signal could land while the VM is being changed: the module stops only its --wait.
+                    try:
+                        open(cancel, "x").close()
+                    except OSError:
+                        pass
     for o in outs:
         if o[0] is not None:
             os.close(o[0])
     rc = proc.wait()
+    try:
+        os.unlink(cancel)
+    except FileNotFoundError:
+        pass
     # A signal death is -N here; callers expect the shell's 128+N.
     return 128 - rc if rc < 0 else rc
 
