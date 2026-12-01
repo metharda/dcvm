@@ -98,7 +98,7 @@ per other problem:
 | Autostart | A dcvm VM that does not start with the host |
 | Locked disk | A stopped VM whose disk is still locked, so it would not start (`dcvm fix-lock <vm>`) |
 | Owners | Owner records left for VMs that no longer exist |
-| Legacy names | A VM from 0.9 whose name is all digits or shaped like a UUID: it has no owner and no network filter until renamed ([Upgrading to 1.0](installation.md#upgrading-to-10)) |
+| Legacy names | A VM from 0.9 whose name is all digits or shaped like a UUID: it has no owner (root's network filter applies) until renamed ([Upgrading to 1.0](installation.md#upgrading-to-10)) |
 
 ### Backups
 

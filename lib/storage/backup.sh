@@ -1291,6 +1291,7 @@ restore_vm() {
 
   local staged="$BACKUP_DIR/.restore-${vm_name}.$$.qcow2"
   local vm_exists=false vm_state=""
+  vm_isolation_ready || return $?
   if check_vm_exists "$vm_name"; then
     vm_exists=true
     if [ "$(registry_get "$vm_name" protected)" = 1 ]; then
@@ -1313,7 +1314,6 @@ restore_vm() {
     fi
   fi
 
-  vm_isolation_ready || return "$(error_status unsupported)"
   stage_backup_disk "$disk_backup" "$staged" "$(dirname "$disk_backup")/base" || return 1
 
   local vm_dir="$DATACENTER_BASE/vms/$vm_name"

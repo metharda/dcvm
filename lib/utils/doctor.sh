@@ -267,7 +267,7 @@ check_network() {
   elif [ -z "$bare" ] && bridge_filtering_on && grep -qw dcvm-private <<<"$filters" && grep -qw dcvm-shared <<<"$filters"; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
   else
-    report fail "VM isolation" "$([ -n "$bare" ] && echo "no owner filter on $bare: other users' VMs can reach them" || echo "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule missing or writable by others than root, or dcvm's filters missing"): --fix sets it up"
+    report fail "VM isolation" "$([ -n "$bare" ] && echo "no owner filter on $bare: other users' VMs can reach them" || echo "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule or $DCVM_BRIDGE_SCRIPT missing or changed, that script or its folder writable by others than root, or dcvm's filters missing"): --fix sets it up"
   fi
 }
 
@@ -376,9 +376,11 @@ check_vms() {
     report warn "Owners" "owner records of VMs that no longer exist: ${stale[*]}: --fix removes them"
   fi
   while read -r vm; do
-    report warn "$vm" "all-digit or UUID-shaped name from 0.9: no owner and no network filter until renamed (shut it off, virsh domrename, then move its folder, ${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$vm and $DATACENTER_BASE/config/network/$vm.conf; docs/installation.md)"
+    report warn "Legacy names" "$vm: all-digit or UUID-shaped name from 0.9: no owner until renamed (shut it off, virsh domrename, then move its folder, ${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$vm and $DATACENTER_BASE/config/network/$vm.conf; docs/installation.md)"
   done < <(legacy_vm_names <<<"${defined:-}")
   while IFS=$'\t' read -r vm disk base; do
+    # virsh may read such a name as another domain's ID; Legacy names covers it.
+    id_like_name "$vm" && continue
     is_vm_in_network "$vm" || continue
     [ -z "$VM_FILTER" ] || [ "$vm" = "$VM_FILTER" ] || continue
     state=$(get_vm_state "$vm")

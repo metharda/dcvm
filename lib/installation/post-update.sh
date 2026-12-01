@@ -56,7 +56,7 @@ install_isolation_packages() {
 legacy_name_warnings() {
   local vm
   while read -r vm; do
-    print_warning "$vm: 1.0 refuses all-digit and UUID-shaped names, so it has no owner and no network filter; rename it: shut it off, virsh domrename, then move its folder, ${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$vm and $DATACENTER_BASE/config/network/$vm.conf (docs/installation.md)"
+    print_warning "$vm: 1.0 refuses all-digit and UUID-shaped names, so it has no owner; rename it: shut it off, virsh domrename, then move its folder, ${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$vm and $DATACENTER_BASE/config/network/$vm.conf (docs/installation.md)"
   done < <(virsh list --all --name 2>/dev/null | legacy_vm_names)
 }
 

@@ -358,7 +358,7 @@ check_iso_dependencies() {
       exit 1
     fi
   done
-  vm_isolation_ready || exit "$(error_status unsupported)"
+  vm_isolation_ready || exit $?
 }
 
 prepare_vm_directory() {
