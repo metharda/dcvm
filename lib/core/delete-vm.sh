@@ -24,11 +24,16 @@ delete_leftovers() {
   local vm="$1" names port_file lockfd ip ssh_port http_port
   # dominfo fails while libvirt is down too; only a listing that answers proves the VM gone.
   if ! names=$(virsh list --all --name 2>/dev/null); then
-    print_error "libvirt is not answering; nothing of $vm was deleted"
-    return 1
+    print_error "libvirt is not answering; nothing of $vm was deleted" libvirt-unavailable
+    return "$(error_status libvirt-unavailable)"
+  fi
+  # A retried delete whose first try went through is no failure (docs/compatibility.md#retries).
+  if [ "$JSON" = true ] && ! grep -qxF -- "$vm" <<<"$names" && [ ! -f "$(registry_file "$vm")" ]; then
+    DELETED=false
+    return 0
   fi
   if grep -qxF -- "$vm" <<<"$names" || [ ! -f "$(registry_file "$vm")" ]; then
-    print_error "VM $vm does not exist"
+    print_error "VM $vm does not exist" not-found
     return 1
   fi
   port_file=$(get_port_mappings_file)
@@ -52,13 +57,13 @@ delete_single_vm() {
   local VM_NAME="$1"
 
   if ! safe_vm_name "$VM_NAME"; then
-    print_error "Invalid VM name: $VM_NAME"
-    return 1
+    print_error "Invalid VM name: $VM_NAME" invalid-argument
+    return "$(error_status invalid-argument)"
   fi
   # TTL wins over protect, so the reaper can delete a protected VM whose time ran out.
   if [ "$(registry_get "$VM_NAME" protected)" = 1 ] && ! ttl_ended "$VM_NAME"; then
-    print_error "$VM_NAME is protected: dcvm unprotect $VM_NAME first"
-    return 1
+    print_error "$VM_NAME is protected: dcvm unprotect $VM_NAME first" denied
+    return "$(error_status denied)"
   fi
   if ! check_vm_exists "$VM_NAME"; then
     delete_leftovers "$VM_NAME"
@@ -251,22 +256,30 @@ main() {
 dcvm delete - delete a VM with its disk, DHCP lease, port forwards and static IP
 
 Usage:
-  dcvm delete <vm> [--yes]    One VM, without asking; users without a terminal must add --yes
-  dcvm delete --all           Every dcvm VM (asks twice; admins only)
+  dcvm delete <vm> [--yes] [--json]   One VM, without asking; users without a terminal must add --yes
+  dcvm delete --all                   Every dcvm VM (asks twice; admins only)
 
+--json prints {"api":1,"name":...,"deleted":true} on stdout, and "deleted":false
+(exit 0) for a VM that does not exist (or is not yours), so a retry is safe.
 Backups are kept. A protected VM is refused until: dcvm unprotect <vm>
 EOF
     exit 0
   fi
   load_dcvm_config
   local args=() a
+  JSON=false
   for a in "$@"; do
-    [ "$a" = --yes ] || [ "$a" = -y ] || args+=("$a")
+    case "$a" in
+    --yes | -y) ;;
+    --json) JSON=true ;;
+    *) args+=("$a") ;;
+    esac
   done
-  if [ ${#args[@]} -ne 1 ] || [[ "${args[0]}" == -* && "${args[0]}" != --all && "${args[0]}" != -a ]]; then
-    print_error "Usage: dcvm delete <vm> [--yes] | --all"
-    exit 1
+  if [ ${#args[@]} -ne 1 ] || [[ "${args[0]}" == -* && ("$JSON" = true || ("${args[0]}" != --all && "${args[0]}" != -a)) ]]; then
+    print_error "Usage: dcvm delete <vm> [--yes] [--json] | --all" invalid-argument
+    exit "$(error_status invalid-argument)"
   fi
+  [ "$JSON" = true ] && exec 3>&1 1>&2
 
   case "${args[0]}" in
   --all | -a)
@@ -277,6 +290,7 @@ EOF
     ;;
   esac
   local rc=$?
+  [ "$JSON" = true ] && [ "$rc" = 0 ] && printf '{"api":%s,"name":"%s","deleted":%s}\n' "$DCVM_API" "${args[0]}" "${DELETED:-true}" >&3
 
   prune_builds >/dev/null
 

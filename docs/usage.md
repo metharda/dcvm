@@ -54,8 +54,14 @@ dcvm create t1 --ttl 2h --wait --json    # deleted after 2 hours; returns once S
   `dcvm ttl` changes it later (see [Time to live](#time-to-live)).
 - `--wait` returns only once the VM answers on SSH.
 - `--json` prints one JSON object per VM on stdout (`api`, `name`, `state`,
-  `ip`, `user`, `expires`, `ready`, `display_password`); progress goes to
-  stderr.
+  `ip`, `user`, `expires`, `ready`, `display_password`, `created`); progress
+  goes to stderr.
+- Running the same `create -f` again is safe: if you already have a VM of that
+  name made with the same options and password, dcvm prints it and exits 0
+  (`"created": false` in JSON) instead of making another. A name taken by
+  another VM fails with `exists`, your own VM made with other options with
+  `exists-different`. See [Retries](compatibility.md#retries) for exactly what
+  is compared.
 
 #### Custom Configuration
 ```bash
@@ -240,8 +246,13 @@ VMs in the port mappings file.
 
 ```bash
 dcvm delete myvm
+dcvm delete myvm --yes --json   # {"api":1,"name":"myvm","deleted":true}
 dcvm delete --all    # every dcvm VM; asks you to type yes and a random number
 ```
+
+With `--json`, a VM that doesn't exist (for a user: that isn't theirs) prints
+`"deleted": false` and exits 0, so a delete retried after a lost answer
+doesn't fail. Without `--json` it stays an error (`not-found`, exit 1).
 
 > [!WARNING]
 > `dcvm delete <vm>` does not ask for confirmation. It stops the VM and removes

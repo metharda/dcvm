@@ -108,7 +108,9 @@ _dcvm_completion() {
     ;;
 
   delete | start | stop | restart | console)
-    if [[ ${COMP_CWORD} -ge 2 ]]; then
+    if [[ "$cmd" == delete && "$cur" == -* ]]; then
+      COMPREPLY=($(compgen -W "--yes --json --all" -- "$cur"))
+    elif [[ ${COMP_CWORD} -ge 2 ]]; then
       local already_selected=""
       local i
       for ((i = 2; i < COMP_CWORD; i++)); do

@@ -6,7 +6,7 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
 
 ## Test something in a fresh VM
 
-    dcvm create t1 -o 4 --ttl 2h --wait --json     # stdout: {"api","name","state","ip","user","expires","ready","display_password"}
+    dcvm create t1 -o 4 --ttl 2h --wait --json     # stdout: {"api","name","state","ip","user","expires","ready","display_password","created"}
     dcvm cp ./project t1:/home/ubuntu/project
     dcvm exec t1 -- 'cd project && make test'      # exits with the command's status
     dcvm delete t1 --yes
@@ -84,9 +84,11 @@ them):
 
 `dcvm exec` exits with the remote command's status, or 255 if SSH failed.
 
-Check with `dcvm info <vm> --json` before creating again: a create whose name
-is taken fails with `exists`, and deleting a VM that is already gone fails with
-`not-found`.
+Retrying after a lost answer is safe. The same `create` again returns your
+VM with `"created": false` (exit 0) instead of making a second one; the name
+taken by another VM fails with `exists`, your own VM made with other options
+or another password with `exists-different`. `dcvm delete t1 --yes --json` of
+a VM that is already gone prints `"deleted": false` and exits 0.
 
 ## Limits
 

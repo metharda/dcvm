@@ -11,6 +11,7 @@ removed or given a new meaning before 2.0.
 - [Commands and flags](#commands-and-flags)
 - [JSON output](#json-output)
 - [Errors](#errors): exit statuses and error codes
+- [Retries](#retries): running create or delete again
 - [Configuration](#configuration)
 - [Files on disk](#files-on-disk)
 - [Socket protocol](#socket-protocol)
@@ -67,7 +68,7 @@ or a dcvm admin.
 | `start <vm>`, `restart <vm>` | `--all` instead of a name | user |
 | `stop <vm>` | `--all` instead of a name; `--force` (one VM) | user |
 | `console [vm]` | | user |
-| `delete <vm>` | `-y`/`--yes`; `--all` instead of a name (admins) | user (one VM) |
+| `delete <vm>` | `-y`/`--yes`, `--json`; `--all` instead of a name (admins) | user (one VM) |
 | `ttl <vm> [<90m\|2h\|3d>\|off]` | `--json` | user |
 | `protect <vm>`, `unprotect <vm>` | | user |
 | `ssh <vm> [-- <command>]`, `exec <vm> -- <command>`, `cp <src> <dst>` | `<vm>:<path>` names the VM side of `cp` | user |
@@ -130,10 +131,11 @@ to stderr. Times are Unix seconds; a value dcvm doesn't know is `null`.
 | Command | Output | Fields |
 | :------ | :----- | :----- |
 | `version --json` | object | `api` (1), `version` (string, e.g. `"1.0.0"`), `extensions` (array of strings) |
-| `create --json` | one object per VM | `api`, `name`, `state`, `ip` (string or null), `user`, `expires` (int or null), `ready` (true/false after `--wait`, otherwise null), `display_password` (string or null) |
-| `create-iso --json`, `create -o file.iso --json` | object | `api`, `name`, `state`, `ip`, `user` (null without `-u`), `expires`, `ready`, `display` (e.g. `"vnc://127.0.0.1:1"`, or null), `display_password` |
+| `create --json` | one object per VM | `api`, `name`, `state`, `ip` (string or null), `user`, `expires` (int or null), `ready` (true/false after `--wait`, otherwise null), `display_password` (string or null), `created` (false when an existing VM was returned, see [Retries](#retries)) |
+| `create-iso --json`, `create -o file.iso --json` | object | `api`, `name`, `state`, `ip`, `user` (null without `-u`), `expires`, `ready`, `display` (e.g. `"vnc://127.0.0.1:1"`, or null), `display_password`, `created` |
 | `list --json` | array of objects | `api`, `name`, `owner`, `state`, `ip`, `vcpus` (int), `memory_mb` (int) |
 | `info <vm> --json` | object | `api`, `name`, `state`, `ip`, `user` (login user or null), `owner`, `vcpus`, `memory_mb`, `protected` (bool), `expires`, `created` (int or null) |
+| `delete <vm> --json` | object | `api`, `name`, `deleted` (false when there was no such VM of yours) |
 | `ttl <vm> [...] --json` | object | `api`, `name`, `expires` (int, or null when the VM never expires) |
 | `whoami --json` | object | `api`, `user`, `uid` (int), `role` (`root`, `admin` or `user`) |
 | any of the above, on failure | object | `api`, `error.code` (see below), `error.message` |
@@ -201,6 +203,49 @@ above.
 New codes may be added in 1.x, each with one of the statuses above; treat an
 unknown code by its exit status.
 
+## Retries
+
+A client that lost the answer to `create` or `delete` can run the same
+command again: it never gets a second VM, and it fails only when the
+retry asks for something else than what is there.
+
+**`create <name> -f`** (or `create-iso`, or any create without a terminal) of
+a name that is taken:
+
+| The VM of that name | Result |
+| :------------------ | :----- |
+| Yours, made with the same spec | Exit 0; the VM is printed as a new one would be, with `"created": false`, and nothing is changed (`--wait` waits for its SSH) |
+| Yours, made with another spec | `exists-different` |
+| Yours, made before 1.0 or without `-f` (no spec recorded) | `exists` |
+| Another user's (or, for root, any VM not made by root) | `exists`, the same answer as for any taken name |
+
+The spec is recorded in the VM's record (`spec=` in `/var/lib/dcvm/vms/<vm>`)
+when it is made with `-f`, and compared as text:
+
+- Cloud images: `-o` (default 4), `-c` (default 2), `-m` (default 2048),
+  `-d` (default 30G), the static IP (each VM's own in a multi-name create),
+  `-u`, `-k` (spaces dropped, in the order given), root login (`--disable-root`),
+  the host SSH key (`--without-ssh-key`), `--graphics`, `--uefi`, `--ttl` and
+  `--shared`, as the command gives them. The password, root password and
+  Tailscale key are compared too, but only through a salted SHA-512 crypt hash
+  (`spec_secret=`); they are never stored or compared in clear.
+- ISOs: the ISO's size in bytes (not its path or contents), `-c` (2), `-m`
+  (2048), `-d` (20G), `--ip`, `-u`, `--graphics` (vnc), `--boot` (hd,cdrom),
+  `--os-variant`, `--copy-iso`, `--uefi`, `--ttl` and `--shared`.
+- Not part of it: `-f`, `--wait`, `--json`, and anything changed after the
+  create (`dcvm ttl`, `dcvm share`, `dcvm owner`). Options are compared as
+  given: `-u ubuntu` and no `-u` differ even where `ubuntu` is the default.
+
+A multi-name create returns the names that exist with `"created": false` and
+makes the rest; if one name is taken by a VM that doesn't match, nothing is
+made. A retry while the first create still runs waits for the VM's lock and
+gets `busy` if that takes over 30 seconds; retry again later.
+
+**`delete <name> --json`** of a VM that doesn't exist exits 0 with
+`{"api":1,"name":"<name>","deleted":false}`. For a user, another user's VM
+gets exactly this answer too. Without `--json`, a missing VM is still a
+`not-found` error.
+
 ## Configuration
 
 `/etc/dcvm-install.conf` (written by the installer, read by every command):
@@ -239,7 +284,7 @@ client's socket path).
 | `$DATACENTER_BASE/port-mappings.txt` | `VM_NAME VM_IP SSH_PORT HTTP_PORT`, one line per VM |
 | `$DATACENTER_BASE/backups/<vm>-YYYYMMDD_HHMMSS/` | One backup: `<vm>-disk-<date>.qcow2[.gz]`, `<vm>-config-<date>.xml`, the base build's record, `owner` (UID) |
 | `$DATACENTER_BASE/backups/exports/` | `backup export` archives (`<vm>-<id>.tar.gz` with `manifest.txt`) |
-| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb` |
+| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `spec` and `spec_secret` (see [Retries](#retries)) |
 | `/var/lib/dcvm/backups/` | Versions `self-update` replaced, for `--revert` |
 | `/run/dcvm/dcvm.sock` | The socket (group `dcvm`, mode 0660) |
 | `/var/log/dcvm/audit.log` | One JSON line per socket request (format not stable) |
