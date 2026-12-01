@@ -7981,6 +7981,21 @@ test_sanitize_nvram_own_vars() {
   rm -rf "$t"
 }
 
+test_sanitize_nvram_template() {
+  local t r="" f
+  t=$(mktemp -d)
+  for f in /usr/share/OVMF/OVMF_VARS.fd /usr/share/../../etc/shadow /usr/share/OVMF/../../../etc/shadow /etc/shadow; do
+    printf "<domain><name>old</name><os><nvram template='%s'>/var/lib/libvirt/qemu/nvram/web_VARS.fd</nvram></os><devices><disk type='file' device='disk'><target dev='vda'/></disk></devices></domain>\n" "$f" >"$t/vm.xml"
+    sanitize_domain_xml "$t/vm.xml" web /x/web-disk.qcow2 false && grep -q '<nvram' "$t/vm.xml" && r+="kept:$f "
+  done
+  if [ "$r" = "kept:/usr/share/OVMF/OVMF_VARS.fd " ]; then
+    log_test "PASS" "domain XML sanitizer drops an NVRAM template outside /usr/share, such as one with '..' (#237)"
+  else
+    log_test "FAIL" "domain XML sanitizer drops an NVRAM template outside /usr/share, such as one with '..' (#237)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2030,SC2031,SC2317 # stubs in subshells
 test_backup_owner_cloud_init() {
   local t r="" ts=20260101_120000 owner
@@ -8980,6 +8995,7 @@ test_common_functions() {
   test_import_unpacks_under_backups
   test_restore_max_ttl
   test_sanitize_nvram_own_vars
+  test_sanitize_nvram_template
   test_backup_owner_cloud_init
   test_uninstall_leftovers
   test_ui_escapes_guest_text
