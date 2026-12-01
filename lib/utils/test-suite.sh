@@ -1333,6 +1333,30 @@ test_backup_ssh_setup_ip_wait() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2329 # stubs
+test_enable_libvirt_at_boot() {
+  local r
+  r=$(
+    eval "$(sed -n '/^enable_libvirt_at_boot()/,/^}/p' "$SCRIPT_DIR/common.sh")"
+    systemctl() {
+      echo "$*" >>"$calls"
+      [ "$1" != is-enabled ] || [ "$enabled" = y ]
+    }
+    calls=$(mktemp)
+    enabled=n enable_libvirt_at_boot && grep -qx 'enable libvirtd.service' "$calls" && printf 'arch '
+    : >"$calls"
+    enabled=y enable_libvirt_at_boot && ! grep -q '^enable' "$calls" && printf 'kept '
+    grep -q 'virtqemud.socket' "$calls" && printf 'modular'
+    rm -f "$calls"
+  )
+  grep -q '^enable_libvirt_at_boot' "$SCRIPT_DIR/../installation/post-update.sh" && r+=" update"
+  if [ "$r" = "arch kept modular update" ]; then
+    log_test "PASS" "libvirt starts at boot when no libvirt unit is enabled (Arch), and an enabled one is kept"
+  else
+    log_test "FAIL" "libvirt starts at boot when no libvirt unit is enabled (Arch), and an enabled one is kept" "$r"
+  fi
+}
+
 # shellcheck disable=SC2317,SC1091,SC2329 # stubs
 test_known_os_variant() {
   local r
@@ -8741,6 +8765,7 @@ test_common_functions() {
   test_backup_export_recompress
   test_backup_builds_kept
   test_backup_ssh_setup_ip_wait
+  test_enable_libvirt_at_boot
   test_known_os_variant
   test_create_extra_packages_userdata
   test_root_username_userdata

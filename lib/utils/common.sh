@@ -1138,6 +1138,12 @@ command_exists() {
 }
 
 # Fedora sets no ID_LIKE, so it must stay optional under set -u.
+# Arch enables no libvirt unit: without one, libvirt and every VM stay down after a reboot.
+enable_libvirt_at_boot() {
+  systemctl is-enabled --quiet libvirtd.service libvirtd.socket virtqemud.service virtqemud.socket 2>/dev/null ||
+    systemctl enable libvirtd.service >/dev/null 2>&1
+}
+
 distro_family() {
   local name file="${1:-/etc/os-release}"
   for name in $( ([ -r "$file" ] && . "$file" && echo "${ID:-} ${ID_LIKE:-}") 2>/dev/null); do

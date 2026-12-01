@@ -451,6 +451,7 @@ start_libvirtd() {
     [ -s "$(get_port_mappings_file)" ] && dcvm network ports apply >/dev/null 2>&1 || true
   fi
 
+  enable_libvirt_at_boot || print_status "WARNING" "Could not enable libvirtd at boot: systemctl enable libvirtd"
   if systemctl is-active --quiet libvirtd; then
     print_status "INFO" "libvirtd is already running."
   else
