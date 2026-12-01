@@ -7192,6 +7192,53 @@ test_import_tmp_and_yes() {
   rm -rf "$t"
 }
 
+test_restore_max_ttl() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "restored VMs get max_ttl (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  echo 4242 >"$t/base/backups/web-20260101_120000/owner"
+  printf 'owner_uid=4242\nowner=u\nexpires=123\n' >"$t/h/vms/web"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+defined = {"web"}
+s.domain_known = lambda vm: vm in defined
+s.run_module = lambda ctx, *_a: defined.add(ctx["vm"]) or 0
+def restore(*args):
+    ctx = {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+    argv = ["backup", "restore"] + list(args)
+    s.execute(ctx, None, s.decide_user(ctx, argv), {"argv": argv}, {})
+    return s.registry_read(ctx["vm"])
+with open(s.LIMITS, "w") as f:
+    f.write("max_ttl=1d\nuser.u.max_ttl=2d\n")
+e = restore("web", "latest", "copy")
+if e.get("state") == "ready" and int(e["expires"]) - int(e["created"]) == 172800:
+    print("capped")
+if restore("web", "latest", "--yes").get("expires") == "123":
+    print("in-place-kept")
+os.unlink(s.LIMITS)
+if "expires" not in restore("web", "latest", "free"):
+    print("uncapped")
+PY
+  )
+  if [ "$(echo $out)" = "capped in-place-kept uncapped" ]; then
+    log_test "PASS" "a backup restored as a new VM expires after the caller's max_ttl; an in-place restore keeps the VM's expiry (#224)"
+  else
+    log_test "FAIL" "a backup restored as a new VM expires after the caller's max_ttl; an in-place restore keeps the VM's expiry (#224)" "$(echo $out)"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317 # stubs
 test_sanitize_nvram_own_vars() {
   local t r="" f
@@ -7861,6 +7908,7 @@ test_common_functions() {
   test_dhcp_renew_interrupted
   test_cli_args_and_completion
   test_import_tmp_and_yes
+  test_restore_max_ttl
   test_sanitize_nvram_own_vars
   test_uninstall_leftovers
   test_ui_escapes_guest_text

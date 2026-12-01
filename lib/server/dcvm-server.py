@@ -684,7 +684,9 @@ def decide_backup(ctx, args):
             target = new_vm_name(rest[2])
             # Only the backup knows its size: the module checks and records it under the global lock.
             check_quota(ctx["uid"], ctx["user"], 0, 0, 0)
-            ctx.update(vm=target, new_vm=True, quota=(0, 0, 0))
+            cap = limits_for(ctx["user"])["max_ttl"]
+            # A restored VM has no --ttl of its own: a capped user's copy lives as long as the cap allows.
+            ctx.update(vm=target, new_vm=True, quota=(0, 0, 0), expires_in=ttl_seconds(cap) if cap else None)
         else:
             own_vm(ctx, rest[0])
             protected(rest[0])
@@ -1249,8 +1251,11 @@ def execute(ctx, conn, argv, req, fds):
             ctx["staged_dir"] = name_taken(vm)
             cpus, memory, disk = ctx["quota"]
             ctx["quota_limits"] = check_quota(ctx["uid"], ctx["user"], cpus, memory, disk)
-            registry_write(vm, {"owner_uid": ctx["uid"], "owner": ctx["user"], "state": "creating",
-                                "cpus": cpus, "memory_mb": memory, "disk_gb": disk, "created": int(time.time())})
+            entry = {"owner_uid": ctx["uid"], "owner": ctx["user"], "state": "creating",
+                     "cpus": cpus, "memory_mb": memory, "disk_gb": disk, "created": int(time.time())}
+            if ctx.get("expires_in"):
+                entry["expires"] = entry["created"] + ctx["expires_in"]
+            registry_write(vm, entry)
             os.close(held.pop())
             ctx["reserved"] = vm
         try:
