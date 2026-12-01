@@ -262,6 +262,13 @@ doesn't fail. Without `--json` it stays an error (`not-found`, exit 1).
 > with its disk, without its forwards and lease, and delete exits 1 with
 > libvirt's reason.
 
+```bash
+dcvm protect myvm      # delete and restore refuse it
+dcvm unprotect myvm
+```
+
+Protection doesn't stop the VM's TTL.
+
 ### Time to live
 
 ```bash
@@ -708,22 +715,16 @@ back.
 
 ## Uninstalling DCVM
 
-To completely remove DCVM from your system:
-
 ```bash
 dcvm uninstall
 ```
 
 > [!WARNING]
-> **Uninstalling DCVM is destructive and cannot be undone.** `dcvm uninstall` asks for confirmation first, then will:
->
-> - **Permanently delete every DCVM VM** (all VMs attached to the dcvm network, `datacenter-net` by default), including their disks under the install directory. Disks or ISOs a VM uses from elsewhere on the host are left in place.
-> - **Remove the entire `DATACENTER_BASE` directory** (`rm -rf "$DATACENTER_BASE"`), which includes **all VM backups** stored in `$DATACENTER_BASE/backups`.
-> - Remove the dcvm network, port-forwarding rules, DHCP leases, the storage service, the `dcvm` command/libraries, and `/etc/dcvm-install.conf`.
-> - Delete `/var/log/datacenter-startup.log`.
-> - Remove `alias dcvm` and `dcvm-completion.sh` lines from `~/.bashrc`, `~/.zshrc`, `~/.bash_profile`, and `~/.profile` (leaving `.bak` copies), and remove the bash completion scripts.
->
-> To keep a VM, either detach it from the dcvm network before uninstalling (uninstall only deletes VMs attached to it), or save its definition (`virsh dumpxml <vm>`) and copy its disk images off the host. Copy any backups you want out of `$DATACENTER_BASE/backups`.
+> **Uninstalling is destructive and cannot be undone.** After a confirmation it
+> deletes every VM on the dcvm network with its disks, and the whole
+> `DATACENTER_BASE` folder with **all backups**. Copy out what you want to
+> keep first. What it removes and what it leaves is listed in
+> [Installation › Uninstallation](installation.md#uninstallation).
 
 ## Getting Help
 
@@ -731,10 +732,12 @@ dcvm uninstall
 # General help
 dcvm help
 
-# Command-specific help
+# Command-specific help (shows help only, never runs the command)
 dcvm create --help
-dcvm create-iso --help
-dcvm self-update --help
+dcvm network ports --help
+
+# A short guide for AI agents
+dcvm help agents
 ```
 
 ## Next Steps

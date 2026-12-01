@@ -112,7 +112,8 @@ refused when that would go over the quota; see
 Restoring over an existing VM asks you to type `yes`, then replaces the VM's
 disk and definition; `--yes` skips the question (needed without a terminal,
 for example from an agent). The VM keeps its MAC addresses, so a DHCP VM gets
-its old IP back and saved port forwards still match.
+its old IP back and saved port forwards still match. A protected VM is refused
+until `dcvm unprotect <vm>`.
 
 A restored VM is set to autostart and started, whatever state it was in when
 the backup was taken (backups record no state; every backup is taken with the
