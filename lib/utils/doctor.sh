@@ -67,7 +67,7 @@ check_host() {
   fi
 
   local cmd missing=() pkgs=()
-  for cmd in qemu-img virsh virt-install jq dhcp_release iptables ebtables aria2c guestfish virt-customize xz curl python3; do
+  for cmd in qemu-img virsh virt-install jq dhcp_release iptables ebtables aria2c guestfish virt-customize xz curl python3 lsof; do
     command_exists "$cmd" || {
       missing+=("$cmd")
       pkgs+=("$(package_for "$cmd")")

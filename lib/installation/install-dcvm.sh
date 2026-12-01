@@ -385,10 +385,10 @@ prompt_yes_no() {
 install_required_packages() {
   print_status "INFO" "Checking and installing required packages..."
 
-  local debian_packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc libguestfs-tools jq dnsmasq-utils iptables ebtables aria2 python3 ovmf)
-  local arch_packages=(qemu-full libvirt virt-install wget curl nfs-utils cdrtools dnsmasq iptables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf)
+  local debian_packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc libguestfs-tools jq dnsmasq-utils iptables ebtables aria2 python3 ovmf lsof)
+  local arch_packages=(qemu-full libvirt virt-install wget curl nfs-utils cdrtools dnsmasq iptables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf lsof)
 
-  local fedora_packages=(qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network libvirt-daemon-config-nwfilter libvirt-client bridge-utils virt-install wget curl nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils iptables-nft aria2 xz python3 edk2-ovmf)
+  local fedora_packages=(qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network libvirt-daemon-config-nwfilter libvirt-client bridge-utils virt-install wget curl nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils iptables-nft aria2 xz python3 edk2-ovmf lsof)
 
   local family manager
   family=$(distro_family)

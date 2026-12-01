@@ -21,7 +21,7 @@ remove_vm_storage_pool() {
 
 # A record whose domain is gone (a failed create, or a VM undefined outside dcvm) still holds the name, disk and ports.
 delete_leftovers() {
-  local vm="$1" names port_file lockfd ip ssh_port http_port
+  local vm="$1" names port_file ip ssh_port http_port
   # dominfo fails while libvirt is down too; only a listing that answers proves the VM gone.
   if ! names=$(virsh list --all --name 2>/dev/null); then
     print_error "libvirt is not answering; nothing of $vm was deleted" libvirt-unavailable
@@ -42,15 +42,11 @@ delete_leftovers() {
     return "$(error_status busy)"
   fi
   port_file=$(get_port_mappings_file)
-  exec {lockfd}>>"$port_file.lock"
-  flock -w 30 "$lockfd" || {
-    print_error "Another port change is running; try again"
-    return 1
-  }
+  lock_port_mappings || return
   read -r _ ip ssh_port http_port < <(awk -v v="$vm" '$1 == v' "$port_file" 2>/dev/null | head -1)
   [ -n "$ip" ] && cleanup_port_forwarding_for_vm "$ip" "$ssh_port" "$http_port" >/dev/null
   drop_port_mapping "$vm"
-  exec {lockfd}>&-
+  exec {PORT_LOCK_FD}>&-
   remove_vm_storage_pool "$vm"
   rm -rf "${DATACENTER_BASE:?}/vms/$vm"
   rm -f "$DATACENTER_BASE/config/network/$vm.conf"
@@ -85,26 +81,24 @@ delete_single_vm() {
 
   local MAC_ADDRESS=$(get_vm_mac "$VM_NAME")
   local VM_DISK_PATH=$(get_vm_disk_path "$VM_NAME")
-  local VM_IP="" SSH_PORT="" HTTP_PORT="" lockfd
+  local VM_IP="" SSH_PORT="" HTTP_PORT=""
 
   local port_file=$(get_port_mappings_file)
-  exec {lockfd}>>"$port_file.lock"
-  flock -w 30 "$lockfd" || {
-    print_error "Another port change is running; try again"
-    return 1
-  }
+  # Host-wide lock: held only for the forwards, not through the shutdown and DHCP cleanup below.
+  lock_port_mappings || return
   # The address the rules were made for, not what the VM has now: a guest can take another VM's.
   if [ -f "$port_file" ]; then
     read -r _ VM_IP SSH_PORT HTTP_PORT < <(awk -v v="$VM_NAME" '$1 == v' "$port_file" | head -1)
   fi
   [ -n "$VM_IP" ] || VM_IP=$(get_vm_ip_trusted "$VM_NAME") || VM_IP=""
+  [ -n "$VM_IP" ] && cleanup_port_forwarding_for_vm "$VM_IP" "$SSH_PORT" "$HTTP_PORT"
+  drop_port_mapping "$VM_NAME"
+  exec {PORT_LOCK_FD}>&-
 
   if virsh list | grep -q " $VM_NAME "; then
     stop_vm_gracefully "$VM_NAME" 10
     ui_step ok "Stopped" "shut down"
   fi
-
-  [ -n "$VM_IP" ] && cleanup_port_forwarding_for_vm "$VM_IP" "$SSH_PORT" "$HTTP_PORT"
   if [ -n "$SSH_PORT" ]; then
     ui_step ok "Port forwards" "$SSH_PORT $SYM_ARROW 22, $HTTP_PORT $SYM_ARROW 80 removed"
   fi
@@ -121,9 +115,6 @@ delete_single_vm() {
   1) ui_step skip "DHCP lease" "none found" ;;
   *) ui_step warn "DHCP lease" "not released (see the error above)" ;;
   esac
-
-  drop_port_mapping "$VM_NAME"
-  exec {lockfd}>&-
 
   virsh autostart "$VM_NAME" --disable >/dev/null 2>&1 || true
 

@@ -38,6 +38,7 @@ history, so the commit or PR is listed for each release.
 - A user at their VM quota who retries a create of their own VM no longer gets `quota-exceeded` (#207)
 - An invalid VM name in `create` and `create-iso` exits 2 (`invalid-argument`) instead of 1 (#218)
 - A busy VM in `dcvm ttl`, `share`, `unshare` and `backup restore` exits 75 (`busy`) instead of 1, restoring over a protected VM exits 77 (`denied`) as root too, and `dcvm <unknown command>` exits 2 (#230)
+- `dcvm delete` and `dcvm network ports` exit 75 (`busy`) instead of 1 when another port change holds the port mappings for 30 seconds, and `delete` holds that host-wide lock only while it removes the VM's port forwards, no longer through the VM's shutdown and DHCP cleanup (#239)
 - Ubuntu 20.04 and Debian 11 hosts are end of life: dcvm 1.0 still works on them, best effort, and a 1.x release may drop them with a notice here (docs/compatibility.md) (#214)
 
 ### Fixed
@@ -68,6 +69,10 @@ history, so the commit or PR is listed for each release.
 - `self-update --revert` to a version before 1.0 takes dcvm's network filters off every VM and removes them first, so VMs keep their network under the older version (#222)
 - `self-update --revert` and `uninstall` turn iptables back off on dcvm's bridge instead of leaving it on until the next reboot (#220)
 - `backup import` without a terminal (an agent, a script) no longer waits for an answer to the SSH key question; it prints the `dcvm backup ssh-setup` hint instead (#214)
+- A user can restore a backup of their deleted VM under its own name (`dcvm backup restore <vm> [<id>]`), as a new VM with their VM quota and `max_ttl`; before, it was refused as `not-found` (#242)
+- A `backup import` refused because the VM exists and nobody can answer (no terminal) no longer leaves the imported backup behind as that VM's newest one (#242)
+- Restoring a VM made from an ISO in place attaches its staged installer ISO again, as a CD-ROM, instead of dropping it while it stays charged to the disk quota (#242)
+- The installer installs `lsof`, which `dcvm fix-lock` (and restore's lock recovery) needs, and `dcvm doctor` reports it missing (#242)
 
 ### Security
 
@@ -75,6 +80,7 @@ history, so the commit or PR is listed for each release.
 - VMs of different owners can no longer reach each other on the dcvm network, at the IP or the Ethernet level; a user's own VMs, and root's, still reach each other. Every VM gets a libvirt network filter that also stops it from using another address (IP, MAC or ARP) than its own. `self-update`, the installer and `dcvm doctor --fix` put existing VMs under it; a running VM on DHCP has its link cut for 5 seconds then (#208)
 - A backup a user restores as a new VM (or under the name of their VM the reaper deleted) expires after their `max_ttl` instead of never; an in-place restore keeps the VM's expiry (#224)
 - A restored or imported VM keeps its NVRAM file only when it is the VM's own `<name>_VARS.fd`, so a crafted package can no longer point it at another VM's UEFI variables (#235)
+- A restored or imported VM keeps its NVRAM template only when it lies under /usr/share with no `..` in its path, so a crafted package can no longer make libvirt copy a root-only host file, such as /etc/shadow, into the VM (#237)
 - `backup export` and restoring a backup as a new VM take the cloud-init files and static IP of the VM now named so only when it still belongs to the backup's owner (#236)
 - A VM name that is all digits or shaped like a UUID is refused: virsh reads such a name as another VM's ID or UUID, so `stop`, `console` or `delete` of a VM named `005` could act on another user's VM (#218)
 - VMs from 0.9 with such a name still get their network filter (dcvm addresses them by UUID, as root's VMs); `self-update` and `dcvm doctor` name them with how to rename them (#218)

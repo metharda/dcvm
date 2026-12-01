@@ -597,7 +597,7 @@ if osel is not None:
             osel.remove(child)
         elif child.tag == "loader" and (not text.startswith("/usr/share/") or ".." in text):
             osel.remove(child)
-        elif child.tag == "nvram" and (renamed or text != "/var/lib/libvirt/qemu/nvram/%s_VARS.fd" % name or not child.get("template", "/usr/share/").startswith("/usr/share/")):
+        elif child.tag == "nvram" and (renamed or text != "/var/lib/libvirt/qemu/nvram/%s_VARS.fd" % name or not child.get("template", "/usr/share/").startswith("/usr/share/") or ".." in child.get("template", "")):
             osel.remove(child)
     t = osel.find("type")
     if t is not None:
@@ -2333,8 +2333,8 @@ lock_port_mappings() {
   [ "$DRY_RUN" = true ] && return 0
   exec {PORT_LOCK_FD}>>"$(get_port_mappings_file).lock"
   flock -w 30 "$PORT_LOCK_FD" && return 0
-  print_error "Another port change is running; try again"
-  return 1
+  print_error "Another port change is running; try again" busy
+  return "$(error_status busy)"
 }
 
 drop_port_mapping() {

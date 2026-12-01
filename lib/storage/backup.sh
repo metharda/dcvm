@@ -879,11 +879,13 @@ import_backup() {
   fi
 
   rm -rf "$workdir"
-  trap - EXIT
+  # restore_vm exits when a prompt gets no answer (no terminal); the imported backup goes with it.
+  trap "rm -rf $(printf %q "$backup_folder")" EXIT
   ui_step ok "Imported" "backup $(pretty_ts "$date_part") into $backup_folder"
 
   local rc=0
   IMPORT_STATIC_IP=$static_ip restore_vm "$vm_target" "$date_part" "$ASSUME_YES" "from_import" || rc=$?
+  trap - EXIT
   [ "$rc" = 0 ] || rm -rf "$backup_folder"
   return "$rc"
 }
@@ -1515,6 +1517,14 @@ restore_vm() {
         virsh attach-disk "$vm_name" "$DATACENTER_BASE/vms/$vm_name/cloud-init.iso" sdc --type cdrom --mode readonly --targetbus sata --config >/dev/null 2>&1 &&
           ui_step ok "Identity" "new hostname, SSH host keys and machine-id on first boot" ||
           print_warning "Could not attach $vm_name's new cloud-init seed; it keeps the source's identity"
+      fi
+      # The sanitized config keeps only the disk; the VM's own staged installer comes back (never a link).
+      if [ "$renamed" != true ] && [ -f "$vm_dir/installer.iso" ] && [ ! -L "$vm_dir/installer.iso" ]; then
+        local cd_dev=sda
+        grep -q "<target dev=.sda" "$temp_config" && cd_dev=sdb
+        virsh attach-disk "$vm_name" "$vm_dir/installer.iso" "$cd_dev" --type cdrom --mode readonly --targetbus sata --config >/dev/null 2>&1 &&
+          ui_step ok "Installer ISO" "attached again" ||
+          print_warning "Could not attach $vm_name's installer ISO ($vm_dir/installer.iso) again"
       fi
       log "INFO" "VM configuration restored for $vm_name on attempt $attempt"
       defined=true

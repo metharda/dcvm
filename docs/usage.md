@@ -170,7 +170,9 @@ dcvm create-iso archvm --iso /path/to/archlinux.iso \
 **How the ISO boots:** the VM boots its disk first and falls back to the ISO
 while the disk is empty. The installer runs on first boot, and when it
 reboots, the VM keeps running and boots the installed OS. The ISO stays
-attached until the VM is deleted; backups and restored copies leave it out.
+attached until the VM is deleted. Backups leave it out; restoring the VM in
+place attaches its staged copy (`installer.iso`) again, a restored copy under
+another name has none.
 
 **Connecting to Installer:**
 ```bash

@@ -689,6 +689,9 @@ def decide_backup(ctx, args):
         rest = rest[:1] + [strip_vm(rest[0], a) for a in rest[1:2]] + rest[2:]
         if len(rest) >= 2 and not BACKUP_ID.match(rest[1]):
             raise Denied("invalid backup id", "invalid-argument")
+        if len(rest) < 3 and not vm_exists(rest[0]) and registry_read(rest[0]) is None:
+            # A deleted VM comes back under its own name as a new VM, with a new VM's checks.
+            rest = [rest[0], rest[1] if len(rest) == 2 else "latest", rest[0]]
         if len(rest) == 3:
             target = new_vm_name(rest[2])
             # Only the backup knows its size: the module checks and records it under the global lock.

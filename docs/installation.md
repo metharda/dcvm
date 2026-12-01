@@ -128,7 +128,7 @@ The installer will:
    `pacman` (Arch and derivatives) or `dnf` (Fedora): QEMU/KVM, libvirt, virt-install,
    genisoimage/cdrtools, libguestfs and its tools, NFS utilities, `jq`, dnsmasq tools,
    iptables and ebtables (VM isolation), `aria2` (fast image downloads),
-   Python 3 (the socket for users without root). On Debian 11 and Ubuntu 20.04
+   Python 3 (the socket for users without root), `lsof` (`dcvm fix-lock`). On Debian 11 and Ubuntu 20.04
    it first prints that the host is end of life (see
    [End-of-life hosts](#end-of-life-hosts))
 2. Check that the CPU supports KVM and `/dev/kvm` exists
@@ -285,17 +285,17 @@ Manually install dependencies:
 sudo apt update
 sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients \
     bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc \
-    libguestfs-tools jq dnsmasq-utils iptables ebtables aria2 python3 ovmf
+    libguestfs-tools jq dnsmasq-utils iptables ebtables aria2 python3 ovmf lsof
 
 # Arch Linux (iptables provides ebtables)
 sudo pacman -S qemu-full libvirt virt-install wget curl nfs-utils cdrtools dnsmasq \
-    iptables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf
+    iptables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf lsof
 
 # Fedora
 sudo dnf install qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network \
     libvirt-daemon-config-nwfilter libvirt-client bridge-utils virt-install wget curl \
     nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils \
-    iptables-nft aria2 xz python3 edk2-ovmf
+    iptables-nft aria2 xz python3 edk2-ovmf lsof
 ```
 
 ## Uninstallation

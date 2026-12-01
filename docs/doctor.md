@@ -67,7 +67,7 @@ It takes a few seconds; `--fast` skips the two slow checks.
 | Check | Problem it finds |
 | :---- | :--------------- |
 | KVM | `/dev/kvm` missing (virtualization off in the firmware, or no nested KVM), or libvirt not answering |
-| Tools | Missing `qemu-img`, `virsh`, `virt-install`, `jq`, `dhcp_release`, `aria2c`, `guestfish`, `virt-customize`, `xz`, `curl` or `genisoimage`, with the `apt install` / `pacman -S` / `dnf install` command for your distribution. `dcvm self-update` replaces dcvm's files and installs only the packages VM isolation needs (`ebtables`, libvirt's nwfilter configuration), so updated hosts can miss other tools a release needs |
+| Tools | Missing `qemu-img`, `virsh`, `virt-install`, `jq`, `dhcp_release`, `aria2c`, `guestfish`, `virt-customize`, `xz`, `curl`, `lsof` (for `fix-lock`) or `genisoimage`, with the `apt install` / `pacman -S` / `dnf install` command for your distribution. `dcvm self-update` replaces dcvm's files and installs only the packages VM isolation needs (`ebtables`, libvirt's nwfilter configuration), so updated hosts can miss other tools a release needs |
 | Shell alias | An `alias dcvm=…` line in `.bashrc`, `.zshrc`, `.profile`, … of root or the user who ran sudo. Installs before 0.9 added it; it hides `/usr/local/bin/dcvm` and every command fails with `no such file or directory` |
 | Services | `datacenter-storage.timer`, `dcvm-boot.service`, the socket for users without root (`dcvm.socket`) or the `--ttl` timer (`dcvm-reaper.timer`) missing, disabled or from an older version (see [Automatic runs](#automatic-runs)) |
 | Install | dcvm's files, `/etc/dcvm-install.conf` or a folder above them (such as a group-writable `/usr/local`) changeable by a non-root user, who could then run code as root through dcvm |
