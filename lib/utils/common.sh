@@ -2045,6 +2045,8 @@ network_ignore_clid() {
   local net="${1:-${NETWORK_NAME:-datacenter-net}}" xml tmp rc=0
   xml=$(virsh net-dumpxml --inactive -- "$net" 2>/dev/null) || return 1
   grep -q "value=['\"]dhcp-ignore-clid['\"]" <<<"$xml" && return 0
+  # dnsmasq before 2.81 (Ubuntu 20.04 without updates) dies on the option, and the network no longer starts.
+  [[ "$(dnsmasq --help 2>/dev/null)" == *--dhcp-ignore-clid* ]] || return 1
   tmp=$(mktemp) || return 1
   python3 -I -S -c '
 import sys, xml.etree.ElementTree as ET

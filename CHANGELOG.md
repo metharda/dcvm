@@ -67,7 +67,7 @@ history, so the commit or PR is listed for each release.
 - `backup export` and restoring a backup as a new VM take the cloud-init files and static IP of the VM now named so only when it still belongs to the backup's owner (#236)
 - A VM name that is all digits or shaped like a UUID is refused: virsh reads such a name as another VM's ID or UUID, so `stop`, `console` or `delete` of a VM named `005` could act on another user's VM (#218)
 - While a VM has port forwards, its address is reserved for it in DHCP, so once it stops another user's VM can't take the address and receive the forwarded traffic; `ports remove` and `delete` drop the reservation, and `self-update` reserves the addresses of existing forwards (#219)
-- dnsmasq on the dcvm network ignores DHCP client-ids, so one VM can no longer take many addresses; a new install has it at once, an existing network from its next start (a reboot), since restarting it would cut every VM off (#233)
+- dnsmasq on the dcvm network ignores DHCP client-ids, so a VM can no longer get and use several addresses by sending different client-ids; a new install has it at once, an existing network from its next start (a reboot), since restarting it would cut every VM off. It needs dnsmasq 2.81 or later: on an older one (Ubuntu 20.04 without updates) dcvm leaves the option out, since that dnsmasq would not start, and warns (#233)
 - A private VM accepts related traffic, such as ICMP errors, only from the host and its owner's VMs, no longer from any VM (#234)
 
 ## [0.9.13] - 2026-11-25

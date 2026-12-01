@@ -6426,7 +6426,8 @@ test_network_ignore_clid() {
   fi
   local t r
   t=$(mktemp -d)
-  printf "<network>\n  <name>net</name>\n  <ip address='10.10.10.1' netmask='255.255.255.0'>\n    <dhcp>\n      <range start='10.10.10.10' end='10.10.10.200'/>\n      <host mac='52:54:00:00:00:01' ip='10.10.10.50'/>\n    </dhcp>\n  </ip>\n</network>\n" >"$t/net.xml"
+  printf "<network>\n  <name>net</name>\n  <ip address='10.10.10.1' netmask='255.255.255.0'>\n    <dhcp>\n      <range start='10.10.10.10' end='10.10.10.200'/>\n      <host mac='52:54:00:00:00:01' ip='10.10.10.50'/>\n    </dhcp>\n  </ip>\n</network>\n" >"$t/orig.xml"
+  cp "$t/orig.xml" "$t/net.xml"
   r=$(
     virsh() {
       echo "virsh $*" >>"$t/calls"
@@ -6435,6 +6436,19 @@ test_network_ignore_clid() {
       net-define) cp "$3" "$t/net.xml" ;;
       esac
     }
+    unchanged() { ! grep -q net-define "$t/calls" && cmp -s "$t/orig.xml" "$t/net.xml"; }
+    dnsmasq() { echo '  --dhcp-hostsfile=<path>'; }
+    ! network_ignore_clid net && unchanged && echo old-dnsmasq
+    dnsmasq() { return 127; }
+    ! network_ignore_clid net && unchanged && echo no-dnsmasq
+    # More than a pipe holds: a "dnsmasq --help | grep -q" check would see dnsmasq die of SIGPIPE.
+    dnsmasq() {
+      echo '  --dhcp-ignore-clid  Ignore client identifier option sent by DHCP clients.'
+      seq 100000
+    }
+    network_ignore_clid net && grep -q net-define "$t/calls" && echo long-help
+    cp "$t/orig.xml" "$t/net.xml"
+    dnsmasq() { printf '  --dhcp-hostsfile=<path>\n  --dhcp-ignore-clid  Ignore client identifier option sent by DHCP clients.\n'; }
     network_ignore_clid net && echo added
     python3 -I -S -c 'import sys, xml.etree.ElementTree as ET
 r = ET.parse(sys.argv[1]).getroot()
@@ -6455,10 +6469,10 @@ print(" ".join(o.get("value") for o in r.iter("{http://libvirt.org/schemas/netwo
     : >"$t/calls"
     create_network n virbr-n && [ "$(tr '\n' ' ' <"$t/calls")" = "clid n start " ] && echo new-network
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "added dhcp-ignore-clid 1 prefixed once new-network " ]; then
-    log_test "PASS" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once (#233)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "old-dnsmasq no-dnsmasq long-help added dhcp-ignore-clid 1 prefixed once new-network " ]; then
+    log_test "PASS" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once; not with a dnsmasq older than 2.81 or none (#233)"
   else
-    log_test "FAIL" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once (#233)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once; not with a dnsmasq older than 2.81 or none (#233)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
