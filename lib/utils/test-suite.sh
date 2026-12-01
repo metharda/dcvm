@@ -1331,6 +1331,23 @@ test_backup_ssh_setup_ip_wait() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC1091,SC2329 # stubs
+test_known_os_variant() {
+  local r
+  r=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    cat() { printf '<short-id>%s</short-id>\n' debian1.3 debian10 debian12 fedora9 fedora40 ubuntu20.04; }
+    printf '%s ' "$(known_os_variant debian12)" "$(known_os_variant debian13)" "$(known_os_variant fedora44)" "$(known_os_variant archlinux)"
+    cat() { return 1; }
+    known_os_variant debian13
+  )
+  if [ "$r" = "debian12 debian12 fedora40 generic debian13" ]; then
+    log_test "PASS" "create falls back to the newest OS variant an older host knows"
+  else
+    log_test "FAIL" "create falls back to the newest OS variant an older host knows ($r)"
+  fi
+}
+
 # shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC2016,SC1091 # stubs; globals are read by create-vm.sh
 test_create_extra_packages_userdata() {
   local t ud
@@ -7761,6 +7778,7 @@ test_common_functions() {
   test_backup_export_recompress
   test_backup_builds_kept
   test_backup_ssh_setup_ip_wait
+  test_known_os_variant
   test_create_extra_packages_userdata
   test_root_username_userdata
   test_root_username_setup

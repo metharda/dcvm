@@ -35,6 +35,7 @@ history, so the commit or PR is listed for each release.
 
 ### Fixed
 
+- `dcvm create` works on hosts whose OS database predates the chosen OS (Debian 13 on Ubuntu 20.04): it uses the newest release of that OS the host knows (#214)
 - The installer works on Ubuntu 20.04, which has guestfish only inside libguestfs-tools, and a fresh install no longer makes doctor warn about the static IP records' folder (#214)
 - Two creates naming the same new static `--ip` at the same time no longer both get it: the second is refused while the first is still running (#212)
 - An admin's `backup import` without a new name, and root's own `backup restore` and `backup import`, wait for the VM's lock, so they can't race a user's command on the same VM (#209)

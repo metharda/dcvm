@@ -303,6 +303,17 @@ create_secrets() {
   printf '%s:%s%s:%s%s' "${#FLAG_PASSWORD}" "$FLAG_PASSWORD" "${#FLAG_ROOT_PASSWORD}" "$FLAG_ROOT_PASSWORD" "$FLAG_TAILSCALE_AUTHKEY"
 }
 
+# An older host's osinfo-db lacks newer releases (Ubuntu 20.04 has no debian13): use the newest one it knows.
+known_os_variant() {
+  local ids
+  ids=$(cat /usr/share/osinfo/os/*/*.xml /etc/osinfo/os/*/*.xml 2>/dev/null | sed -n 's|.*<short-id>\(.*\)</short-id>.*|\1|p')
+  if [ -z "$ids" ] || grep -qx -- "$1" <<<"$ids"; then
+    echo "$1"
+  else
+    grep -E "^${1%%[0-9]*}[0-9.]+$" <<<"$ids" | sort -V | tail -1 | grep . || echo generic
+  fi
+}
+
 select_os() {
   [ "$FORCE_MODE" = true ] && [ -z "$VM_OS_CHOICE" ] && VM_OS_CHOICE="$DEFAULT_OS"
   if [ "$FORCE_MODE" != true ] && [ -z "$FLAG_OS" ]; then
@@ -364,8 +375,7 @@ select_os() {
   9)
     VM_OS="fedora44"
     TEMPLATE_FILE="$DATACENTER_BASE/storage/templates/Fedora-Cloud-Base-Generic-44.x86_64.qcow2"
-    OS_VARIANT="fedora-unknown"
-    osinfo-query os -f short-id 2>/dev/null | awk '{print $1}' | grep -qx fedora44 && OS_VARIANT="fedora44"
+    OS_VARIANT="fedora44"
     ;;
   *)
 
@@ -1550,7 +1560,7 @@ install_vm() {
     --disk "path=$DATACENTER_BASE/vms/$VM_NAME/${VM_NAME}-disk.qcow2,device=disk"
     --disk "path=$DATACENTER_BASE/vms/$VM_NAME/cloud-init.iso,device=cdrom,format=raw"
     --graphics "$GRAPHICS"
-    --os-variant "$OS_VARIANT"
+    --os-variant "$(known_os_variant "$OS_VARIANT")"
     --network "network=$NETWORK_NAME${VM_MAC:+,mac=$VM_MAC},filterref=dcvm-new"
     --console pty,target_type=serial
     --import
