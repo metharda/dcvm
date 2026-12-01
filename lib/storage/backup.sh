@@ -1685,6 +1685,8 @@ restore_vm() {
 
   if [ "$from_import" = "true" ] && [ -n "$static_ip_copy" ]; then
     echo "SSH key setup skipped (it starts the VM). After changing the IP: dcvm backup ssh-setup $vm_name"
+  elif [ "$from_import" = "true" ] && [ ! -t 0 ]; then
+    echo "SSH key setup skipped (no terminal). From a terminal: dcvm backup ssh-setup $vm_name"
   elif [ "$from_import" = "true" ]; then
     read -r -p "Configure SSH keys for this VM? (recommended after import) (Y/n): " setup_ssh || setup_ssh=n
     setup_ssh=${setup_ssh:-y}

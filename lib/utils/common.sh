@@ -1149,6 +1149,15 @@ distro_family() {
   done
 }
 
+# ID, not ID_LIKE: a derivative such as Mint or Kali keeps its own support dates.
+host_eol() {
+  local file="${1:-/etc/os-release}"
+  case "$( ([ -r "$file" ] && . "$file" && echo "${ID:-}:${VERSION_ID:-}") 2>/dev/null)" in
+  debian:11) echo "Debian 11 is end of life: security.debian.org dropped the bullseye-security packages, point apt at archive.debian.org (docs/installation.md#end-of-life-hosts)" ;;
+  ubuntu:20.04) echo "Ubuntu 20.04 is end of life: security updates need Ubuntu Pro (docs/installation.md#end-of-life-hosts)" ;;
+  esac
+}
+
 package_for() {
   local family
   family=$(distro_family)

@@ -37,6 +37,15 @@ fields you don't know. A layout change under `DATACENTER_BASE` or
 Security fixes may refuse input that was accepted before; such a change is
 listed under `### Security` in the [changelog](../CHANGELOG.md).
 
+Host releases are not part of this promise. dcvm supports a host release
+while its distribution gives it free security updates (Debian until its LTS
+ends, Ubuntu until its standard support ends, Fedora until its end of life).
+After that the host is end of life: dcvm keeps working on it as best effort,
+with no fixes promised, and a 1.x minor release may drop it, with a notice in
+the [changelog](../CHANGELOG.md) first. Dropping an end-of-life host does not
+break this promise. In 1.0, Ubuntu 20.04 and Debian 11 are end of life
+([End-of-life hosts](installation.md#end-of-life-hosts)).
+
 ## Deprecation
 
 Something stable is removed only in a major release:
