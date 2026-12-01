@@ -37,6 +37,7 @@ history, so the commit or PR is listed for each release.
 
 ### Fixed
 
+- The installer works on Arch Linux again: bridge-utils and ebtables are gone from its repositories (iptables provides ebtables) and guestfish ships in libguestfs (#214)
 - VMs from an ISO can be created on Ubuntu 20.04, whose virt-install doesn't detect the OS (#214)
 - `dcvm create` works on hosts whose OS database predates the chosen OS (Debian 13 on Ubuntu 20.04): it uses the newest release of that OS the host knows (#214)
 - The installer works on Ubuntu 20.04, which has guestfish only inside libguestfs-tools, and a fresh install no longer makes doctor warn about the static IP records' folder (#214)

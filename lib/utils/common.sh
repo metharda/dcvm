@@ -1169,6 +1169,8 @@ package_for() {
   arch:dhcp_release) echo dnsmasq ;;
   arch:aria2c) echo aria2 ;;
   arch:virt-customize) echo guestfs-tools ;;
+  arch:guestfish) echo libguestfs ;;
+  arch:ebtables) echo iptables ;;
   arch:genisoimage) echo cdrtools ;;
   arch:python3) echo python ;;
   fedora:virsh) echo libvirt-client ;;
