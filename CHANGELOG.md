@@ -48,6 +48,7 @@ history, so the commit or PR is listed for each release.
 
 - A VM whose SSH never answers no longer keeps the first cloud-init seed (password hashes, keys) attached: dcvm swaps in the copy without `user-data` after 30 minutes anyway (#211)
 - VMs of different owners can no longer reach each other on the dcvm network, at the IP or the Ethernet level; a user's own VMs, and root's, still reach each other. Every VM gets a libvirt network filter that also stops it from using another address (IP, MAC or ARP) than its own. `self-update`, the installer and `dcvm doctor --fix` put existing VMs under it; a running VM on DHCP has its link cut for 5 seconds then (#208)
+- While a VM has port forwards, its address is reserved for it in DHCP, so once it stops another user's VM can't take the address and receive the forwarded traffic; `ports remove` and `delete` drop the reservation, and `self-update` reserves the addresses of existing forwards (#219)
 - dnsmasq on the dcvm network ignores DHCP client-ids, so one VM can no longer take many addresses; a new install has it at once, an existing network from its next start (a reboot), since restarting it would cut every VM off (#233)
 - A private VM accepts related traffic, such as ICMP errors, only from the host and its owner's VMs, no longer from any VM (#234)
 

@@ -4407,7 +4407,7 @@ case "$*" in
 esac
 STUB
   chmod +x "$t/bin/iptables"
-  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && BRIDGE_NAME=virbr-dc &&
+  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && reserve_forward_ip() { :; } && BRIDGE_NAME=virbr-dc &&
     setup_vm_forwarding web 10.10.10.5 2221 8081 192.0.2.1) >/dev/null 2>&1
   [ "$(cat "$t/bin/calls" 2>/dev/null)" = "$(printf '%s\n' \
     '-w -t nat -I PREROUTING ! -i virbr-dc -p tcp -m addrtype --dst-type LOCAL --dport 2221 -j DNAT --to-destination 10.10.10.5:22' \
@@ -4469,6 +4469,7 @@ STUB
   out=$(
     PATH="$t/bin:$PATH" BRIDGE_NAME=virbr-dc MAPPINGS_TMP="$t/tmp"
     source "$pf"
+    reserve_forward_ip() { :; }
     cleanup_port_forwarding_for_vm() { echo "rollback $*" >>"$t/bin/calls"; }
     setup_vm_forwarding web 10.10.10.5 2221 9001 192.0.2.1 >/dev/null 2>&1
     echo "rc=$?"
@@ -4481,6 +4482,7 @@ STUB
   (
     PATH="$t/bin:$PATH" SSH_PORT_START=3000 HTTP_PORT_START=9000
     source "$pf"
+    reserve_forward_ip() { :; }
     BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10
     get_port_mappings_file() { echo "$t/map"; }
     check_vm_exists() { :; }
@@ -5428,7 +5430,7 @@ test_network_trust() {
   mkdir -p "$t/bin"
   printf '#!/bin/bash\necho "$*" >>"${0%%/*}/calls"\n' >"$t/bin/iptables"
   chmod +x "$t/bin/iptables"
-  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && BRIDGE_NAME=br &&
+  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && reserve_forward_ip() { :; } && BRIDGE_NAME=br &&
     setup_vm_forwarding web 10.10.10.5 2221 8081 192.0.2.1) >/dev/null 2>&1
   [ "$(grep -cE -- '-I FORWARD -p tcp -d 10\.10\.10\.5 --dport (22|80) -m conntrack --ctstate DNAT -j ACCEPT' "$t/bin/calls")" = 2 ] && r+="dnat-only "
   rm -f "$t/bin/calls"
@@ -6162,6 +6164,84 @@ test_refresh_vm_filters() {
     log_test "PASS" "refresh_vm_filters updates saved and running NICs of every dcvm VM under one lock, makes a running DHCP guest ask again, and fails when libvirt refuses an existing VM (#208)"
   else
     log_test "FAIL" "refresh_vm_filters updates saved and running NICs of every dcvm VM under one lock, makes a running DHCP guest ask again, and fails when libvirt refuses an existing VM (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs are called by the code under test
+test_forward_ip_reservation() {
+  local t r="" out pf="$SCRIPT_DIR/../network/port-forward.sh" post="$SCRIPT_DIR/../installation/post-update.sh"
+  local host="<host mac='52:54:00:00:00:0a' ip='10.10.10.5'/>"
+  t=$(mktemp -d)
+  mkdir -p "$t/config/network"
+  printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\nweb 10.10.10.5 2221 8081\ngone 10.10.10.7 2223 8083\ntaken 10.10.10.8 2224 8084\n' >"$t/port-mappings.txt"
+  res() {
+    (
+      DATACENTER_BASE="$t" NETWORK_NAME=net NETWORK_SUBNET=10.10.10
+      get_vm_mac() { case "$1" in web) echo 52:54:00:00:00:0A ;; db) echo 52:54:00:00:00:0b ;; esac }
+      virsh() {
+        echo "virsh $*" >>"$t/calls"
+        case "$1" in
+        net-dumpxml) cat "$t/net.xml" 2>/dev/null ;;
+        net-update) [ "$*" != "${FAIL:-}" ] ;;
+        esac
+      }
+      eval "$1"
+    ) 2>&1
+  }
+  res 'reserve_forward_ip web 10.10.10.5' >/dev/null && [ "$(cat "$t/calls")" = "$(printf '%s\n' "virsh net-dumpxml --inactive -- net" \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --config" \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --live" \
+    "virsh net-update net add ip-dhcp-host $host --config" "virsh net-update net add ip-dhcp-host $host --live")" ] && r+="reserved "
+  : >"$t/calls"
+  printf "<network>\n  <ip>\n    <dhcp>\n      %s\n      <host mac='52:54:00:00:00:0b' ip='10.10.10.6'/>\n    </dhcp>\n  </ip>\n</network>\n" "$host" >"$t/net.xml"
+  res 'reserve_forward_ip web 10.10.10.5' >/dev/null && [ "$(cat "$t/calls")" = "virsh net-dumpxml --inactive -- net" ] && r+="kept "
+  rm -f "$t/net.xml" "$t/calls"
+  ! res "FAIL=\"net-update net add ip-dhcp-host $host --config\" reserve_forward_ip web 10.10.10.5" >/dev/null && r+="refused "
+  : >"$t/calls"
+  echo 'IP="10.10.10.5"' >"$t/config/network/web.conf"
+  res 'reserve_forward_ip web 10.10.10.5 && release_forward_ip web' >/dev/null && [ ! -s "$t/calls" ] && r+="static-untouched "
+  rm -f "$t/config/network/web.conf"
+  res 'release_forward_ip web' >/dev/null && [ "$(cat "$t/calls")" = "$(printf '%s\n' \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --config" \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --live")" ] && r+="released "
+  printf "<network><ip><dhcp>\n<host mac='52:54:00:00:00:0b' ip='10.10.10.6'/>\n</dhcp></ip></network>\n" >"$t/net.xml"
+  res 'ip_held_by_other_vm 10.10.10.6 web' >/dev/null && ! res 'ip_held_by_other_vm 10.10.10.6 db' >/dev/null &&
+    ! res 'ip_held_by_other_vm 10.10.10.60 web' >/dev/null && r+="held "
+  : >"$t/calls"
+  ! out=$(
+    source "$pf"
+    reserve_forward_ip() { return 1; }
+    iptables() { echo "iptables $*" >>"$t/calls"; }
+    setup_vm_forwarding web 10.10.10.5 2221 8081 192.0.2.1 2>&1
+  ) && [ ! -s "$t/calls" ] && grep -q 'Could not reserve 10.10.10.5' <<<"$out" && r+="no-forward-unreserved "
+  (
+    source "$pf"
+    is_vm_in_network() { :; }
+    lock_port_mappings() { :; }
+    get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+    drop_port_mapping() { :; }
+    cleanup_port_forwarding_for_vm() { :; }
+    release_forward_ip() { echo "release $1" >>"$t/calls"; }
+    cmd_remove web
+  ) >/dev/null 2>&1
+  grep -qx 'release web' "$t/calls" && r+="remove-releases "
+  : >"$t/calls"
+  out=$(
+    eval "$(sed -n '/^reserve_forwarded_ips()/,/^}/p' "$post")"
+    NETWORK_NAME=net NETWORK_SUBNET=10.10.10
+    lock_port_mappings() { :; }
+    get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+    check_vm_exists() { [ "$1" != gone ]; }
+    ip_held_by_other_vm() { [ "$1" = 10.10.10.8 ]; }
+    reserve_forward_ip() { echo "reserve $*" >>"$t/calls"; }
+    reserve_forwarded_ips 2>&1
+  )
+  [ "$(cat "$t/calls")" = "reserve web 10.10.10.5" ] && grep -q "taken's port forward leads to 10.10.10.8" <<<"$out" && r+="upgrade "
+  if [ "$r" = "reserved kept refused static-untouched released held no-forward-unreserved remove-releases upgrade " ]; then
+    log_test "PASS" "a forwarded VM's address is reserved in DHCP (not a --ip VM's, which has its own), no forward without it, released with the forwards; self-update reserves existing forwards; other VMs' reservations count as taken (#219)"
+  else
+    log_test "FAIL" "a forwarded VM's address is reserved in DHCP (not a --ip VM's, which has its own), no forward without it, released with the forwards; self-update reserves existing forwards; other VMs' reservations count as taken (#219)" "$r; $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
   fi
   rm -rf "$t"
 }
@@ -8048,6 +8128,7 @@ test_common_functions() {
   test_vm_filter_definitions
   test_nic_filter_updates
   test_refresh_vm_filters
+  test_forward_ip_reservation
   test_bridge_netfilter_hook
   test_isolation_prerequisites
   test_pre_revert_filters

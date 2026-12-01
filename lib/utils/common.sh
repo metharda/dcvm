@@ -1636,12 +1636,14 @@ lock_vm_name() {
 # A failed in-place restore keeps the VM it had, so its old charge comes back.
 quota_release() { [ -z "${QUOTA_PREV+x}" ] || registry_set "$1" "${QUOTA_PREV[@]}"; }
 
-# Another VM's lease or static record: forwarding to it would reach that VM.
+# Another VM's lease, DHCP reservation or static record: forwarding to it would reach that VM.
 ip_held_by_other_vm() {
   local ip="$1" vm="$2" mac f
   mac=$(get_vm_mac "$vm" 2>/dev/null)
   virsh net-dhcp-leases "${NETWORK_NAME:-datacenter-net}" 2>/dev/null |
     awk -v ip="$ip/" -v mac="${mac,,}" 'index($5, ip) == 1 && tolower($3) != mac { f = 1 } END { exit !f }' && return 0
+  virsh net-dumpxml --inactive -- "${NETWORK_NAME:-datacenter-net}" 2>/dev/null |
+    awk -v ip="ip='$ip'" -v mac="mac='${mac,,}'" '/<host / && index($0, ip) && !index(tolower($0), mac) { f = 1 } END { exit !f }' && return 0
   for f in "${DATACENTER_BASE:-/srv/datacenter}"/config/network/*.conf; do
     [ -f "$f" ] && [ "${f##*/}" != "$vm.conf" ] && grep -qE "^IP=\"?${ip//./\\.}\"?$" "$f" && return 0
   done
@@ -1981,6 +1983,39 @@ save_static_ip() {
   fi
   # Separately: with --live too, an inactive network fails the whole update.
   virsh net-update "$net" add ip-dhcp-host "$host" --live >/dev/null 2>&1 || true
+}
+
+# A forward leads to an address, not a VM: unreserved, dnsmasq leases it to another guest once this one's lease ends.
+reserve_forward_ip() {
+  local vm="$1" ip="$2" net="${NETWORK_NAME:-datacenter-net}" mac host
+  # A --ip VM's reservation is its static record's; forwards leave it alone.
+  [ ! -f "${DATACENTER_BASE:-/srv/datacenter}/config/network/$vm.conf" ] || return 0
+  if [ "$DRY_RUN" = true ]; then
+    would "reserve $ip for $vm in $net's DHCP"
+    return 0
+  fi
+  mac=$(get_vm_mac "$vm")
+  [ -n "$mac" ] || return 1
+  host="<host mac='${mac,,}' ip='$ip'/>"
+  virsh net-dumpxml --inactive -- "$net" 2>/dev/null | grep -qF "$host" && return 0
+  # libvirt takes one entry per MAC: an older forward's goes first.
+  release_forward_ip "$vm"
+  virsh net-update "$net" add ip-dhcp-host "$host" --config >/dev/null 2>&1 || return 1
+  virsh net-update "$net" add ip-dhcp-host "$host" --live >/dev/null 2>&1 || true
+}
+
+release_forward_ip() {
+  local vm="$1" net="${NETWORK_NAME:-datacenter-net}" mac
+  [ ! -f "${DATACENTER_BASE:-/srv/datacenter}/config/network/$vm.conf" ] || return 0
+  if [ "$DRY_RUN" = true ]; then
+    would "drop $vm's DHCP reservation in $net"
+    return 0
+  fi
+  mac=$(get_vm_mac "$vm")
+  [ -n "$mac" ] || return 0
+  virsh net-update "$net" delete ip-dhcp-host "<host mac='${mac,,}'/>" --config >/dev/null 2>&1
+  virsh net-update "$net" delete ip-dhcp-host "<host mac='${mac,,}'/>" --live >/dev/null 2>&1
+  return 0
 }
 
 # dnsmasq keys leases on the client-id a guest makes up, so one guest could take many addresses.
