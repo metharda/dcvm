@@ -8776,6 +8776,74 @@ PY
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317 # stubs run in subshells
+test_json_only_where_supported() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "--json is refused by commands without JSON output (python3 not installed)"
+    return
+  fi
+  local t r="" out rc
+  t=$(mktemp -d)
+  dm() { (eval "$(sed -n '/^main()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && route_command() { echo "ran $*"; } && main "$@") 2>/dev/null; }
+  out=$(dm start web --json)
+  rc=$?
+  [ "$rc" = 2 ] && [ "$out" = '{"api":1,"error":{"code":"invalid-argument","message":"dcvm start has no --json output"}}' ] && r+="root-refused "
+  [ "$(dm list --json)" = "ran list --json" ] && [ "$(dm exec web -- cat --json)" = "ran exec web -- cat --json" ] && r+="root-kept "
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>/dev/null <<'PY'
+import contextlib, importlib.util, io, json, os, socket, sys
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(sys.argv[1], name + ".py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+s, c, t = load("dcvm-server"), load("dcvm-client"), sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.domain_known = lambda vm: False
+s.ROLE_MAP[os.getuid()] = "user"
+def code(*argv):
+    try:
+        s.decide_user({"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}, list(argv))
+        return "allowed"
+    except s.Denied as e:
+        return e.code
+    except s.Absent:
+        return "absent"
+refused = [["start", "web", "--json"], ["protect", "web", "--json"], ["share", "web", "--json"], ["status", "--json"],
+           ["console", "--json"], ["backup", "list", "--json"], ["template", "list", "--json"], ["network", "ports", "show", "--json"]]
+kept = [["list", "--json"], ["whoami", "--json"], ["create", "web", "-f", "--json"], ["create-iso", "web", "--json"],
+        ["info", "web", "--json"], ["ttl", "web", "--json"], ["delete", "web", "--yes", "--json"]]
+if all(code(*a) == "invalid-argument" for a in refused) and not any(code(*a) == "invalid-argument" for a in kept):
+    print("server-refused")
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(t + "/sock")
+srv.listen(1)
+if os.fork() == 0:
+    s.handle(srv.accept()[0])
+    os._exit(0)
+srv.close()
+c.SOCKET = t + "/sock"
+out, rc = io.StringIO(), None
+with contextlib.redirect_stdout(out):
+    try:
+        c.main(["network", "show", "--json"])
+    except SystemExit as e:
+        rc = e.code
+os.wait()
+if rc == 2 and json.loads(out.getvalue()) == {"api": 1, "error": {"code": "invalid-argument", "message": "dcvm network has no --json output"}}:
+    print("client-envelope")
+PY
+  )
+  for w in server-refused client-envelope; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  if [ "$r" = "root-refused root-kept server-refused client-envelope " ]; then
+    log_test "PASS" "commands without JSON output refuse --json with invalid-argument and an error envelope, for root and users, before running (#241)"
+  else
+    log_test "FAIL" "commands without JSON output refuse --json with invalid-argument and an error envelope, for root and users, before running (#241)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-300)"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -8958,6 +9026,7 @@ test_common_functions() {
   test_ttl_policy
   test_info_and_connect_exit
   test_json_contract
+  test_json_only_where_supported
   test_client_key_once
   test_client_json_compact
   test_idempotent_create_delete

@@ -179,17 +179,19 @@ main() {
     exit 0
   fi
 
-  local command="$1"
+  local command="$1" a
   shift
 
-  case "$command" in
-  create | create-iso | delete | info | list | ttl | whoami)
-    if [[ " $* " == *" --json "* ]]; then
-      json_run route_command "$command" "$@"
-      exit
-    fi
-    ;;
-  esac
+  for a in "$@"; do
+    [ "$a" = -- ] && break
+    [ "$a" = --json ] || continue
+    case "$command" in
+    create | create-iso | delete | info | list | ttl | whoami | version | -v | --version) json_run route_command "$command" "$@" ;;
+    # Any other command would run and answer in text, which a --json caller can't read.
+    *) json_run die invalid-argument "dcvm $command has no --json output" ;;
+    esac
+    exit
+  done
   route_command "$command" "$@"
 }
 main "$@"

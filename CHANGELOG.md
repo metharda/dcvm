@@ -39,6 +39,7 @@ history, so the commit or PR is listed for each release.
 - An invalid VM name in `create` and `create-iso` exits 2 (`invalid-argument`) instead of 1 (#218)
 - A busy VM in `dcvm ttl`, `share`, `unshare` and `backup restore` exits 75 (`busy`) instead of 1, restoring over a protected VM exits 77 (`denied`) as root too, and `dcvm <unknown command>` exits 2 (#230)
 - Ubuntu 20.04 and Debian 11 hosts are end of life: dcvm 1.0 still works on them, best effort, and a 1.x release may drop them with a notice here (docs/compatibility.md) (#214)
+- Commands without JSON output (`start`, `stop`, `share`, `status`, `network`, `backup` and the others) refuse `--json` with `invalid-argument` (exit 2) and the JSON error envelope, for users and root, instead of running and printing text (#241)
 
 ### Fixed
 
