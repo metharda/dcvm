@@ -27,7 +27,42 @@ reserve_forwarded_ips() {
   done < <(read_port_mappings 2>/dev/null)
 }
 
+# 0.9 never deleted a protected VM, but 1.0's reaper deletes it when its TTL ends.
+keep_protected_vms() {
+  local f vm
+  case "${1:-}" in 0.*) ;; *) return 0 ;; esac
+  for f in "${DCVM_STATE_DIR:-/var/lib/dcvm}"/vms/*; do
+    vm=${f##*/}
+    [ -f "$f" ] && [ "$(registry_get "$vm" protected)" = 1 ] && [ -n "$(registry_get "$vm" expires)" ] || continue
+    registry_set "$vm" expires= && print_info "kept $vm: protected, so its expiry was removed (dcvm ttl $vm 1d sets one)"
+  done
+}
+
+# Hosts set up by 0.9 often lack them, and a new VM then gets no network.
+install_isolation_packages() {
+  local missing
+  missing=$(isolation_missing)
+  [ -n "$missing" ] || return 0
+  print_info "Installing $missing for VM isolation"
+  # shellcheck disable=SC2086 # one word per package
+  case "$(distro_family)" in
+  debian) DEBIAN_FRONTEND=noninteractive apt-get install -y $missing || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y $missing; } ;;
+  fedora) dnf install -y $missing ;;
+  arch) pacman -S --noconfirm --needed $missing ;;
+  *) false ;;
+  esac >/dev/null 2>&1 || print_warning "Could not install $missing: create and restore refuse new VMs until it is installed"
+}
+
+legacy_name_warnings() {
+  local vm
+  while read -r vm; do
+    print_warning "$vm: 1.0 refuses all-digit and UUID-shaped names, so it has no owner and no network filter; rename it: shut it off, virsh domrename, then move its folder, ${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$vm and $DATACENTER_BASE/config/network/$vm.conf (docs/installation.md)"
+  done < <(virsh list --all --name 2>/dev/null | legacy_vm_names)
+}
+
 require_root
+# The reaper may run any minute now that its new version is on disk.
+keep_protected_vms "${1:-}"
 
 refresh_completion /usr/local/share/dcvm/dcvm-completion.sh /etc/bash_completion.d/dcvm
 # Only the services must match the new files; everything else is the doctor's report to act on.
@@ -36,8 +71,12 @@ if [ -f /etc/dcvm-install.conf ]; then
   load_dcvm_config
   # Development builds of 1.0 turned bridge netfilter on for every bridge; the live value stays until the next boot.
   rm -f /etc/modules-load.d/dcvm.conf /etc/sysctl.d/91-dcvm-bridge.conf
+  # 1.0 release candidates ran the bridge hook from libvirt's hooks folder.
+  declare -F remove_rc_net_hook >/dev/null && remove_rc_net_hook
+  install_isolation_packages
   # VMs from before 1.0 have no network filter, and VMs keep theirs only while the filters match this version.
   setup_vm_isolation || print_warning "Could not set up the VMs' network filters; sudo dcvm doctor shows what is missing"
+  legacy_name_warnings
   reserve_forwarded_ips
-  network_ignore_clid || print_warning "Could not add dhcp-ignore-clid to $NETWORK_NAME; one VM can take several addresses"
+  network_ignore_clid || print_warning "Could not add dhcp-ignore-clid to $NETWORK_NAME (it needs dnsmasq 2.81 or later); one VM can take several addresses"
 fi

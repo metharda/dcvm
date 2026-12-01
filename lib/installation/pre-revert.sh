@@ -37,8 +37,9 @@ remove_vm_filters() {
   locks=${locks:-/run/dcvm/locks}
   mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 60 "$lockfd" || return 1
   vms=$(virsh list --all --name 2>/dev/null) && tmp=$(mktemp) || return 1
+  # refresh_vm_filters never filtered a name virsh may read as an ID or UUID.
   while read -r vm; do
-    [ -n "$vm" ] || continue
+    safe_vm_name "$vm" || continue
     for flag in --config --live; do
       [ "$flag" = --config ] || [ "$(get_vm_state "$vm")" = running ] || continue
       if ! xml=$(virsh dumpxml $([ "$flag" = --config ] && echo --inactive) -- "$vm" 2>/dev/null); then

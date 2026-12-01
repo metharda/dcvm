@@ -1856,15 +1856,16 @@ refresh_vm_filters() {
   mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 60 "$lockfd" || return 1
   vms=$(virsh list --all --name 2>/dev/null) || rc=1
   # A few virsh calls per VM on every change; batch them if a host carries hundreds of VMs.
+  # virsh may read a legacy name as another domain's ID or UUID; doctor lists such VMs.
   while read -r vm; do
-    [ -n "$vm" ] || continue
+    safe_vm_name "$vm" || continue
     for mac in $(vm_network_macs "$vm" "$net"); do
       table+="$vm $(vm_owner_uid "$vm") $([ "$(registry_get "$vm" shared)" = 1 ] && echo 1 || echo 0) ${mac,,}"$'\n'
     done
   done <<<"$vms"
   tmp=$(mktemp) || rc=1
   while read -r vm; do
-    [ -n "$vm" ] && [ -n "$tmp" ] || continue
+    safe_vm_name "$vm" && [ -n "$tmp" ] || continue
     ip=$(sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "${DATACENTER_BASE:-/srv/datacenter}/config/network/$vm.conf" 2>/dev/null | head -1)
     valid_ipv4 "$ip" || ip=""
     for flag in --config --live; do
@@ -1904,6 +1905,25 @@ isolation_missing() {
   virsh nwfilter-list 2>/dev/null | grep -qw clean-traffic || m+="$(package_for nwfilter) "
   command_exists ebtables || m+="$(package_for ebtables) "
   printf '%s' "${m% }"
+}
+
+# A new VM starts on filter dcvm-new; without the packages it never gets its own filter, so no network.
+vm_isolation_ready() {
+  local missing
+  missing=$(isolation_missing)
+  [ -z "$missing" ] && return 0
+  print_error "New VMs need dcvm's network filter, which needs $missing: install it, then sudo dcvm doctor --fix" unsupported
+  return 1
+}
+
+# Names every 0.9 release took; virsh may read them as another domain's ID or UUID.
+legacy_vm_names() {
+  local vm
+  while read -r vm; do
+    [ -n "$vm" ] && ! safe_vm_name "$vm" || continue
+    [ -d "${DATACENTER_BASE:-/srv/datacenter}/vms/$vm" ] || [ -f "${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$vm" ] && echo "$vm"
+  done
+  return 0
 }
 
 setup_vm_isolation() {

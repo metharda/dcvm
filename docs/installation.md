@@ -342,3 +342,63 @@ For issues and questions:
 
 - GitHub Issues: https://github.com/metharda/dcvm/issues
 - Documentation: [docs/](https://github.com/metharda/dcvm/tree/main/docs) and [Operations › Troubleshooting](operations.md#troubleshooting)
+
+## Upgrading to 1.0
+
+`sudo dcvm self-update` from any 0.9 release does the following once 1.0's
+files are in place. It needs no reboot and no `systemctl reload libvirtd`: a
+udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
+
+- **Packages for VM isolation.** Hosts set up by 0.9 often lack them. It
+  installs `ebtables` (Debian, Ubuntu) or `libvirt-daemon-config-nwfilter`
+  and `iptables-nft` (Fedora) with `apt-get` or `dnf`; on Arch Linux they come
+  with `libvirt` and `iptables`. If that fails it says so, and until they are
+  installed `create`, `create-iso` and `backup restore` refuse with
+  `unsupported`, since a new VM would have no network. Install them, then run
+  `sudo dcvm doctor --fix`.
+- **Protected VMs keep living.** Under 0.9 the reaper never deleted a
+  protected VM; under 1.0 it deletes it when its TTL ends. So the update
+  removes the expiry of every protected VM and prints `kept <vm>` for each.
+  `dcvm ttl <vm> 1d` sets one again.
+- **dhcp-ignore-clid.** The dcvm network gets it from its next start (a
+  reboot), and only with dnsmasq 2.81 or later; with an older dnsmasq the
+  update warns and leaves the network as it was.
+
+### VMs with all-digit or UUID-shaped names
+
+Every 0.9 release accepted names such as `123` or
+`0f8fad5b-d9cb-469f-a165-70867728950e`; 1.0 refuses them, because virsh reads
+them as another VM's ID or UUID. Such a VM has no owner (it counts as root's)
+and gets no network filter. `self-update` and `dcvm doctor` name each one.
+Nothing renames it for you. virsh may read the old name as another VM's ID,
+so the steps below address the VM by its UUID until it has its new name. To
+rename `123` to `web123`, with dcvm's default paths:
+
+```bash
+uuid=$(sudo sed -n 's|.*<uuid>\(.*\)</uuid>.*|\1|p' /etc/libvirt/qemu/123.xml)
+sudo virsh shutdown "$uuid"             # wait until sudo virsh domstate "$uuid" says shut off
+sudo dcvm network ports remove 123      # if it has port forwards; add them again afterwards
+sudo virsh domrename "$uuid" web123
+sudo mv /srv/datacenter/vms/123 /srv/datacenter/vms/web123
+sudo mv /srv/datacenter/vms/web123/123-disk.qcow2 /srv/datacenter/vms/web123/web123-disk.qcow2
+sudo virsh edit web123                  # change every path that names the old folder or disk
+sudo mv /var/lib/dcvm/vms/123 /var/lib/dcvm/vms/web123
+sudo mv /srv/datacenter/config/network/123.conf /srv/datacenter/config/network/web123.conf   # if it has a static IP; set VM_NAME inside
+sudo dcvm doctor --fix                  # puts the owner filter on it
+sudo dcvm start web123
+```
+
+### Updating from 0.9.10
+
+0.9.10 downloads the new files from the branch without pinning a commit, so
+for a few minutes after a release it can install a mix of old and new files.
+Run `sudo dcvm self-update --force` once more after the update.
+
+### Reverting to 0.9.10 or 0.9.11
+
+`sudo dcvm self-update --revert` takes dcvm's network filters off every VM
+before the old version comes back. Backups made under 1.0 still name the
+filter in their saved configuration, and 0.9.10 and 0.9.11 restore it as is,
+so a VM restored from such a backup won't start: remove its `<filterref>`
+line with `sudo virsh edit <vm>` before starting it. 0.9.12 and later drop it
+on restore.

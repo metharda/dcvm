@@ -707,6 +707,8 @@ stub_backup_tools() {
   virt-customize() { echo "virt-customize ${LIBGUESTFS_BACKEND:+backend=$LIBGUESTFS_BACKEND }$*" >>"$t/calls"; }
   # shellcheck disable=SC2317
   sleep() { :; }
+  # shellcheck disable=SC2317
+  isolation_missing() { :; }
 }
 
 test_hosts_rename_sed_expr() {
@@ -6419,6 +6421,156 @@ test_pre_revert_filters() {
   rm -rf "$t"
 }
 
+test_post_update_keeps_protected_vms() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t/state"
+    eval "$(sed -n '/^keep_protected_vms()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
+    for from in 1.0.0 0.9.13; do
+      registry_set a protected=1 expires=1
+      registry_set b protected=0 expires=1
+      registry_set c protected=1 expires=4102444800
+      keep_protected_vms "$from" 2>&1
+      echo "$from a=$(registry_get a expires) b=$(registry_get b expires) c=$(registry_get c expires)"
+    done
+  )
+  if grep -qx '1.0.0 a=1 b=1 c=4102444800' <<<"$r" && grep -qx '0.9.13 a= b=1 c=' <<<"$r" && [ "$(grep -c 'kept [ac]: protected' <<<"$r")" = 2 ]; then
+    log_test "PASS" "post-update from 0.9 removes the expiry of protected VMs, so 1.0's reaper keeps them as 0.9 did (#206, #213)"
+  else
+    log_test "FAIL" "post-update from 0.9 removes the expiry of protected VMs, so 1.0's reaper keeps them as 0.9 did (#206, #213)" "$(tr '\n' '|' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs are called by the code under test
+test_isolation_packages_and_refusal() {
+  local t r="" out rc ts=20260101_120000
+  t=$(mktemp -d)
+  out=$(
+    exec 2>&1
+    eval "$(sed -n '/^install_isolation_packages()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
+    virsh() { :; }
+    command_exists() { false; }
+    apt-get() {
+      echo "apt-get $* ${DEBIAN_FRONTEND:-}" >>"$t/pm"
+      [ "$1" = update ] && touch "$t/updated"
+      [ "$1" != install ] || [ -z "${STALE:-}" ] || [ -e "$t/updated" ]
+    }
+    dnf() {
+      echo "dnf $*" >>"$t/pm"
+      [ -z "${FAIL:-}" ]
+    }
+    pacman() { echo "pacman $*" >>"$t/pm"; }
+    # package_for has a local named family, so the stub reads another name.
+    for fam in debian fedora arch; do
+      distro_family() { echo "$fam"; }
+      install_isolation_packages
+    done
+    distro_family() { echo debian; }
+    STALE=1 install_isolation_packages
+    distro_family() { echo fedora; }
+    FAIL=1 install_isolation_packages
+    virsh() { echo " 1  clean-traffic"; }
+    command_exists() { :; }
+    install_isolation_packages
+  )
+  [ "$(cat "$t/pm")" = "$(printf '%s\n' "apt-get install -y libvirt-daemon-config-nwfilter ebtables noninteractive" \
+    "dnf install -y libvirt-daemon-config-nwfilter iptables-nft" "pacman -S --noconfirm --needed libvirt iptables" \
+    "apt-get install -y libvirt-daemon-config-nwfilter ebtables noninteractive" "apt-get update " \
+    "apt-get install -y libvirt-daemon-config-nwfilter ebtables noninteractive" "dnf install -y libvirt-daemon-config-nwfilter iptables-nft")" ] && r+="installed "
+  [ "$(grep -c 'Could not install' <<<"$out")" = 1 ] && grep -q 'Could not install libvirt-daemon-config-nwfilter iptables-nft' <<<"$out" && r+="warned "
+  out=$(
+    exec 2>&1
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    for c in mkisofs virt-customize virsh qemu-img openssl bc; do eval "$c() { :; }"; done
+    virt-install() { echo VIRT-INSTALL; }
+    isolation_missing() { echo ebtables; }
+    check_dependencies
+  )
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs ebtables: install it' <<<"$out" && r+="create-refused "
+  out=$(
+    exec 2>&1
+    source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1
+    for c in require_root virsh virt-install qemu-img; do eval "$c() { :; }"; done
+    isolation_missing() { echo iptables-nft; }
+    check_iso_dependencies
+  )
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs iptables-nft: install it' <<<"$out" && r+="iso-refused "
+  mkdir -p "$t/backups/vm1-$ts" "$t/st/vms"
+  echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices>\n    <disk type='file' device='disk'><source file='x'/></disk>\n  </devices>\n</domain>\n" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  rst() {
+    rm -f "$t/calls"
+    (
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      stage_backup_disk() { echo staged >>"$t/calls"; }
+      DCVM_STATE_DIR="$t/st" DCVM_VM_LOCKS=vm1-new
+      eval "$1"
+      restore_vm vm1 "$ts" "" "" vm1-new </dev/null
+    ) >"$t/out" 2>&1
+  }
+  rst 'isolation_missing() { echo ebtables; }'
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs ebtables: install it' "$t/out" && ! grep -q 'staged\|virsh define' "$t/calls" 2>/dev/null && r+="restore-refused "
+  rst ':'
+  grep -q staged "$t/calls" 2>/dev/null && r+="restore-runs "
+  if [ "$r" = "installed warned create-refused iso-refused restore-refused restore-runs " ]; then
+    log_test "PASS" "post-update installs the packages VM isolation needs with the distro's package manager; create, create-iso and restore refuse without them, before any disk or virt-install (#221)"
+  else
+    log_test "FAIL" "post-update installs the packages VM isolation needs with the distro's package manager; create, create-iso and restore refuse without them, before any disk or virt-install (#221)" "$r; $(tr '\n' '|' <"$t/pm")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by refresh_vm_filters, remove_vm_filters and legacy_name_warnings
+test_legacy_vm_names() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "legacy VM names (python3 not installed)"
+    return
+  fi
+  local t r uuid=0f8fad5b-d9cb-469f-a165-70867728950e
+  t=$(mktemp -d)
+  mkdir -p "$t/base/vms/123" "$t/base/vms/$uuid" "$t/base/config/network"
+  r=$(
+    DCVM_STATE_DIR="$t/state" DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net NETWORK_SUBNET=10.10.10 BRIDGE_NAME=none
+    eval "$(sed -n '/^legacy_name_warnings()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
+    eval "$(sed -n '/^strip_dcvm_filterrefs()/,/^}/p; /^remove_vm_filters()/,/^}/p' "$SCRIPT_DIR/../installation/pre-revert.sh")"
+    get_vm_state() { echo "shut off"; }
+    check_vm_exists() { :; }
+    virsh() {
+      case "$1" in
+      net-dumpxml) echo "<network><mac address='52:54:00:AA:BB:CC'/></network>" ;;
+      list) printf 'web1\n123\n%s\nother.vm\n' "$uuid" ;;
+      domiflist)
+        echo "${*: -1}" >>"$t/touched"
+        printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:01\n'
+        ;;
+      dumpxml)
+        echo "${*: -1}" >>"$t/touched"
+        echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:01'/><source network='datacenter-net'/><filterref filter='dcvm-private'/></interface></devices></domain>"
+        ;;
+      update-device) echo "${*: -2:1}" >>"$t/updated" ;;
+      esac
+    }
+    refresh_vm_filters >/dev/null 2>&1
+    remove_vm_filters >/dev/null 2>&1
+    echo "touched: $(sort -u "$t/touched" | tr '\n' ' ')"
+    echo "updated: $(sort -u "$t/updated" | tr '\n' ' ')"
+    legacy_name_warnings 2>&1
+  )
+  if grep -qx 'touched: web1 ' <<<"$r" && grep -qx 'updated: web1 ' <<<"$r" && grep -q '123: 1.0 refuses all-digit and UUID-shaped names.*virsh domrename' <<<"$r" &&
+    grep -q "$uuid: 1.0 refuses" <<<"$r" && ! grep -q 'web1: 1.0\|other.vm: 1.0' <<<"$r"; then
+    log_test "PASS" "filter refresh and revert skip all-digit and UUID-shaped VM names from 0.9, and post-update names those VMs with how to rename them (#218)"
+  else
+    log_test "FAIL" "filter refresh and revert skip all-digit and UUID-shaped VM names from 0.9, and post-update names those VMs with how to rename them (#218)" "$(tr '\n' '|' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317 # stubs are called by network_ignore_clid and create_network
 test_network_ignore_clid() {
   if ! command -v python3 >/dev/null 2>&1; then
@@ -7152,6 +7304,7 @@ test_idempotent_create_delete() {
       get_vm_ip() { :; }
       vnc_password_of() { echo vncpw; }
       virsh() { :; }
+      isolation_missing() { :; }
       json_run main "$@"
     ) 2>/dev/null
   }
@@ -8647,6 +8800,9 @@ test_common_functions() {
   test_remove_bridge_hook_flag
   test_isolation_prerequisites
   test_pre_revert_filters
+  test_post_update_keeps_protected_vms
+  test_isolation_packages_and_refusal
+  test_legacy_vm_names
   test_network_ignore_clid
   test_share_and_owner_refresh_filters
   test_share_policy

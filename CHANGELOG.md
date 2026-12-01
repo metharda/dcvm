@@ -26,6 +26,9 @@ history, so the commit or PR is listed for each release.
 ### Changed
 
 - The reaper deletes an expired VM even when it is protected; `protect` only guards against a manual `delete` or `restore` (#206)
+- `self-update` from 0.9 removes the expiry of every protected VM and names each one, so these VMs keep living as they did under 0.9; `dcvm ttl <vm> 1d` sets one again (#206, #213)
+- `self-update` installs the packages VM isolation needs when they are missing (`ebtables` on Debian and Ubuntu, `libvirt-daemon-config-nwfilter` and `iptables-nft` on Fedora), and warns when that fails (#221)
+- `create`, `create-iso` and `backup restore` refuse with `unsupported` (exit 1), naming the packages, when VM isolation can't be set up, instead of making a VM without network (#221)
 - Exit statuses are fixed and documented in docs/compatibility.md: 2 for a bad argument or usage, 69 when libvirt doesn't answer, 70 when the dcvm service fails, 75 when a VM is busy, 77 when refused or over quota, 1 for other failures such as a missing VM (which used to exit 77 for group users) (#204)
 - The dcvm client and service check each other's protocol version and refuse a mismatched one with a message that says which side is older (#204)
 - Traffic between VMs on dcvm's bridge passes iptables (`nf_call_iptables` on that bridge only, set each time the bridge is created by a udev rule, `/etc/udev/rules.d/90-dcvm-bridge.rules`, which runs `/etc/dcvm/bridge-netfilter`); other bridges of the host are left as they were. The installer also installs `ebtables` (Debian, Ubuntu) and `libvirt-daemon-config-nwfilter` (Fedora) (#208, #220)
@@ -67,6 +70,7 @@ history, so the commit or PR is listed for each release.
 - A restored or imported VM keeps its NVRAM file only when it is the VM's own `<name>_VARS.fd`, so a crafted package can no longer point it at another VM's UEFI variables (#235)
 - `backup export` and restoring a backup as a new VM take the cloud-init files and static IP of the VM now named so only when it still belongs to the backup's owner (#236)
 - A VM name that is all digits or shaped like a UUID is refused: virsh reads such a name as another VM's ID or UUID, so `stop`, `console` or `delete` of a VM named `005` could act on another user's VM (#218)
+- VMs from 0.9 with such a name are left out of the network filters; `self-update` and `dcvm doctor` name them with how to rename them (#218)
 - While a VM has port forwards, its address is reserved for it in DHCP, so once it stops another user's VM can't take the address and receive the forwarded traffic; `ports remove` and `delete` drop the reservation, and `self-update` reserves the addresses of existing forwards (#219)
 - dnsmasq on the dcvm network ignores DHCP client-ids, so a VM can no longer get and use several addresses by sending different client-ids; a new install has it at once, an existing network from its next start (a reboot), since restarting it would cut every VM off. It needs dnsmasq 2.81 or later: on an older one (Ubuntu 20.04 without updates) dcvm leaves the option out, since that dnsmasq would not start, and warns (#233)
 - A private VM accepts related traffic, such as ICMP errors, only from the host and its owner's VMs, no longer from any VM (#234)
