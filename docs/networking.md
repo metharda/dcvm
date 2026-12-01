@@ -6,6 +6,11 @@ This guide explains DCVM networking and how to operate it.
 - Default libvirt NAT network: name `datacenter-net`, bridge `virbr-dc`, CIDR `10.10.10.0/24`.
 - Host IP on the bridge: `10.10.10.1`.
 - DHCP range: `10.10.10.10` – `10.10.10.200` (dnsmasq, run by libvirt).
+  dnsmasq hands out leases by MAC and ignores the DHCP client-id
+  (`dhcp-ignore-clid`), so a guest can't take many addresses by making up
+  client-ids. Networks created before 1.0 get the option in their saved
+  config at `self-update`, so it applies from the network's next start (a
+  reboot): restarting the network would cut every VM off.
 - VMs reach the internet through NAT on the host. Nothing outside the host
   can reach a VM until you [forward a port](#port-forwarding).
 - VMs of different owners can't reach each other; a user's own VMs can
@@ -76,12 +81,26 @@ dcvm create web -f -p "$VM_PASSWORD" --shared
 
 **Requirements.** libvirt's nwfilter driver with its standard filters
 (`clean-traffic`; package `libvirt-daemon-config-nwfilter` on Debian, Ubuntu
-and Fedora), `ebtables`, and bridge filtering: dcvm loads `br_netfilter` and
-sets `net.bridge.bridge-nf-call-iptables=1`, persisted in
-`/etc/modules-load.d/dcvm.conf` and `/etc/sysctl.d/91-dcvm-bridge.conf`.
-Without bridge filtering only the address checks work, and traffic between
-owners passes. `sudo dcvm doctor` checks all of it ("VM isolation") and
-`--fix` sets it up and re-applies every VM's filter.
+and Fedora), `ebtables`, and bridge filtering on dcvm's bridge:
+`/sys/class/net/virbr-dc/bridge/nf_call_iptables` set to 1. A libvirt network
+hook sets it at every start of the dcvm network, boot included:
+`/etc/libvirt/hooks/network`, or `/etc/libvirt/hooks/network.d/dcvm` when the
+host already has a hook of its own (libvirt 6.5 or later reads that folder;
+on older libvirt `dcvm-boot.service` and `dcvm doctor --fix` set it instead).
+libvirt notices a new hook only when it starts, so after an install or
+update the hook runs from the next boot or libvirt restart on; dcvm sets the
+flag itself meanwhile. The hook also loads `br_netfilter` if nothing has.
+Loading it turns the host-wide switches (`net.bridge.bridge-nf-call-iptables`,
+`-ip6tables`, `-arptables`) on, which would send every bridge's traffic
+through iptables; when it was dcvm that loaded the module, the hook turns
+them back off, unless the host's own sysctl.d sets them. When something else
+loaded it first (Docker does, and sets `bridge-nf-call-iptables=1` itself),
+dcvm leaves them alone. Without bridge filtering only the address checks
+work, and traffic between owners passes. `sudo dcvm doctor` checks all of it
+("VM isolation") and `--fix` sets it up and re-applies every VM's filter.
+If the nwfilter package or `ebtables` is missing, the installer,
+`self-update` and `doctor --fix` leave every VM as it is and name the
+packages to install.
 
 **Upgrading from 0.9.** `dcvm self-update` puts every existing VM under its
 filter, running VMs included, without a restart; a running guest on DHCP
@@ -196,6 +215,18 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
     ```bash
     dcvm network ports apply
     ```
+
+5.  **Reserved addresses:**
+    A forward leads to an address, so while a VM has forwards dcvm reserves
+    that address for the VM's MAC in the network's DHCP (`ip-dhcp-host`, as
+    for `--ip`). Once the VM stops and its lease runs out, dnsmasq still
+    won't give the address to another VM, which would then receive the
+    forwarded traffic. `ports remove` and `dcvm delete` drop the reservation
+    (a `--ip` VM keeps its own); `ports clear` keeps it, since the mappings
+    stay. `dcvm self-update` to 1.0 reserves the addresses of existing
+    forwards, and warns about a forward whose address another VM holds by
+    then (`dcvm network ports setup` gives that VM's forwards its new
+    address).
 
 ### Firewalls
 

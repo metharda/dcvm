@@ -695,6 +695,7 @@ create_network() {
 
   if virsh net-info "$net_name" >/dev/null 2>&1; then
     print_status_log "INFO" "Network '$net_name' already exists."
+    network_ignore_clid "$net_name" || print_status_log "WARNING" "Could not add dhcp-ignore-clid to '$net_name'"
     if [ "$(virsh net-info "$net_name" 2>/dev/null | awk '/^Active:/ { print $2 }')" != yes ]; then
       print_status_log "INFO" "Starting existing network '$net_name'..."
       if ! virsh net-start "$net_name" >/dev/null; then
@@ -736,6 +737,7 @@ EOF
   fi
   rm -f "$network_config"
   print_status_log "SUCCESS" "Network '$net_name' defined"
+  network_ignore_clid "$net_name" || print_status_log "WARNING" "Could not add dhcp-ignore-clid to '$net_name'"
 
   if ! virsh net-start "$net_name" >/dev/null; then
     print_status_log "ERROR" "Network '$net_name' defined but could not start (${subnet}.0/24 or bridge $bridge_name in use?): virsh net-start $net_name"

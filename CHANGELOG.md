@@ -28,7 +28,7 @@ history, so the commit or PR is listed for each release.
 - The reaper deletes an expired VM even when it is protected; `protect` only guards against a manual `delete` or `restore` (#206)
 - Exit statuses are fixed and documented in docs/compatibility.md: 2 for a bad argument or usage, 69 when libvirt doesn't answer, 70 when the dcvm service fails, 75 when a VM is busy, 77 when refused or over quota, 1 for other failures such as a missing VM (which used to exit 77 for group users) (#204)
 - The dcvm client and service check each other's protocol version and refuse a mismatched one with a message that says which side is older (#204)
-- dcvm loads `br_netfilter` and sets `net.bridge.bridge-nf-call-iptables=1` (`/etc/modules-load.d/dcvm.conf`, `/etc/sysctl.d/91-dcvm-bridge.conf`), so traffic between VMs on every bridge of the host passes iptables; the installer also installs `ebtables` (Debian, Ubuntu) and `libvirt-daemon-config-nwfilter` (Fedora) (#208)
+- Traffic between VMs on dcvm's bridge passes iptables (`nf_call_iptables` on that bridge only, set by a libvirt network hook, `/etc/libvirt/hooks/network` or `network.d/dcvm` when the host has its own hook); other bridges of the host are left as they were. The installer also installs `ebtables` (Debian, Ubuntu) and `libvirt-daemon-config-nwfilter` (Fedora) (#208, #220)
 - A VM with an address set by hand inside the guest (an ISO install without `--ip`) has no network once it is filtered: give it DHCP, or record the address (see docs/networking.md) (#208)
 - `dcvm delete` exits 77 for a protected VM (also as root), 69 when libvirt doesn't answer and 2 for a bad name or usage, instead of 1 (#207)
 - A user at their VM quota who retries a create of their own VM no longer gets `quota-exceeded` (#207)
@@ -52,6 +52,8 @@ history, so the commit or PR is listed for each release.
 - `dcvm delete` run as root waits for the VM's lock (exit 75 when it stays busy), so it can't race a user's command or the reaper, and leaves alone a VM a user is still creating (#229)
 - The service answers a non-ASCII digit in `-m` or `-c` (such as `²`) with `invalid-argument` instead of `internal` (#231)
 - `backup restore <vm> <id> <new-name>` refuses a new name taken by your own VM made with `create -f`, as for any taken name, instead of replacing that VM (#232)
+- `self-update`, the installer and `dcvm doctor --fix` no longer put network filters on VMs when libvirt's `clean-traffic` filter or `ebtables` is missing, which kept the VMs from starting; they name the packages to install and change nothing (#221)
+- `self-update --revert` to a version before 1.0 takes dcvm's network filters off every VM and removes them first, so VMs keep their network under the older version (#222)
 
 ### Security
 
@@ -61,6 +63,9 @@ history, so the commit or PR is listed for each release.
 - A restored or imported VM keeps its NVRAM file only when it is the VM's own `<name>_VARS.fd`, so a crafted package can no longer point it at another VM's UEFI variables (#235)
 - `backup export` and restoring a backup as a new VM take the cloud-init files and static IP of the VM now named so only when it still belongs to the backup's owner (#236)
 - A VM name that is all digits or shaped like a UUID is refused: virsh reads such a name as another VM's ID or UUID, so `stop`, `console` or `delete` of a VM named `005` could act on another user's VM (#218)
+- While a VM has port forwards, its address is reserved for it in DHCP, so once it stops another user's VM can't take the address and receive the forwarded traffic; `ports remove` and `delete` drop the reservation, and `self-update` reserves the addresses of existing forwards (#219)
+- dnsmasq on the dcvm network ignores DHCP client-ids, so one VM can no longer take many addresses; a new install has it at once, an existing network from its next start (a reboot), since restarting it would cut every VM off (#233)
+- A private VM accepts related traffic, such as ICMP errors, only from the host and its owner's VMs, no longer from any VM (#234)
 
 ## [0.9.13] - 2026-11-25
 

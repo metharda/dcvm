@@ -1149,6 +1149,37 @@ distro_family() {
   done
 }
 
+package_for() {
+  local family
+  family=$(distro_family)
+  case "${family:-debian}:$1" in
+  debian:qemu-img) echo qemu-utils ;;
+  debian:virsh) echo libvirt-clients ;;
+  debian:virt-install) echo virtinst ;;
+  debian:dhcp_release) echo dnsmasq-utils ;;
+  debian:aria2c) echo aria2 ;;
+  debian:virt-customize | debian:guestfish) echo libguestfs-tools ;;
+  debian:xz) echo xz-utils ;;
+  debian:genisoimage) echo genisoimage ;;
+  debian:nwfilter | fedora:nwfilter) echo libvirt-daemon-config-nwfilter ;;
+  fedora:ebtables) echo iptables-nft ;;
+  arch:nwfilter) echo libvirt ;;
+  arch:qemu-img) echo qemu-img ;;
+  arch:virsh) echo libvirt ;;
+  arch:dhcp_release) echo dnsmasq ;;
+  arch:aria2c) echo aria2 ;;
+  arch:virt-customize) echo guestfs-tools ;;
+  arch:genisoimage) echo cdrtools ;;
+  arch:python3) echo python ;;
+  fedora:virsh) echo libvirt-client ;;
+  fedora:dhcp_release) echo dnsmasq-utils ;;
+  fedora:aria2c) echo aria2 ;;
+  fedora:guestfish) echo libguestfs ;;
+  fedora:virt-customize) echo guestfs-tools ;;
+  *) echo "$1" ;;
+  esac
+}
+
 check_dependencies() {
   local missing_deps=()
   for cmd in "$@"; do
@@ -1610,12 +1641,14 @@ lock_vm_name() {
 # A failed in-place restore keeps the VM it had, so its old charge comes back.
 quota_release() { [ -z "${QUOTA_PREV+x}" ] || registry_set "$1" "${QUOTA_PREV[@]}"; }
 
-# Another VM's lease or static record: forwarding to it would reach that VM.
+# Another VM's lease, DHCP reservation or static record: forwarding to it would reach that VM.
 ip_held_by_other_vm() {
   local ip="$1" vm="$2" mac f
   mac=$(get_vm_mac "$vm" 2>/dev/null)
   virsh net-dhcp-leases "${NETWORK_NAME:-datacenter-net}" 2>/dev/null |
     awk -v ip="$ip/" -v mac="${mac,,}" 'index($5, ip) == 1 && tolower($3) != mac { f = 1 } END { exit !f }' && return 0
+  virsh net-dumpxml --inactive -- "${NETWORK_NAME:-datacenter-net}" 2>/dev/null |
+    awk -v ip="ip='$ip'" -v mac="mac='${mac,,}'" '/<host / && index($0, ip) && !index(tolower($0), mac) { f = 1 } END { exit !f }' && return 0
   for f in "${DATACENTER_BASE:-/srv/datacenter}"/config/network/*.conf; do
     [ -f "$f" ] && [ "${f##*/}" != "$vm.conf" ] && grep -qE "^IP=\"?${ip//./\\.}\"?$" "$f" && return 0
   done
@@ -1663,7 +1696,10 @@ define_vm_filters() {
     <all/>
   </rule>
   <rule action='accept' direction='inout' priority='200'>
-    <all state='ESTABLISHED,RELATED'/>
+    <all state='ESTABLISHED'/>
+  </rule>
+  <rule action='accept' direction='in' priority='250'>
+    <all srcmacaddr='$DCVM_GW_MAC' state='RELATED'/>
   </rule>
   <rule action='accept' direction='in' priority='300'>
     <all srcmacaddr='$DCVM_PEERS'/>
@@ -1684,17 +1720,56 @@ XML
   return $rc
 }
 
+DCVM_NET_HOOK=/etc/libvirt/hooks/network
+
+# An admin's own hook stays; ours then goes beside it in network.d, which libvirt reads from 6.5 on.
+bridge_hook_file() {
+  if [ ! -e "$DCVM_NET_HOOK" ] || grep -qs '^# dcvm:' "$DCVM_NET_HOOK"; then
+    echo "$DCVM_NET_HOOK"
+  else
+    echo "$DCVM_NET_HOOK.d/dcvm"
+  fi
+}
+
+# Loading br_netfilter turns iptables on for every bridge, which a FORWARD DROP host (ufw, firewalld) then drops:
+# only dcvm's bridge gets it, and the globals go back off only when it was this hook that loaded the module.
+bridge_hook_script() {
+  cat <<EOF
+#!/bin/sh
+# dcvm: iptables, and so the VM filters, on ${BRIDGE_NAME:-virbr-dc} only; set at each start of ${NETWORK_NAME:-datacenter-net}
+[ "\$1" = '${NETWORK_NAME:-datacenter-net}' ] && [ "\$2" = started ] || exit 0
+if [ ! -d /proc/sys/net/bridge ]; then
+  modprobe br_netfilter 2>/dev/null || exit 0
+  for k in iptables ip6tables arptables; do echo 0 >/proc/sys/net/bridge/bridge-nf-call-\$k; done 2>/dev/null
+  # The host's own sysctl.d settings for them still win.
+  for s in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do [ -x "\$s" ] && "\$s" --prefix=/net/bridge && break; done 2>/dev/null
+fi
+echo 1 >/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables 2>/dev/null
+exit 0
+EOF
+}
+
 # The filters' iptables rules see VM-to-VM traffic only when the bridge hands it to iptables.
 bridge_filtering_on() {
-  [ "$(cat /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null)" = 1 ] &&
-    [ -f /etc/modules-load.d/dcvm.conf ] && [ -f /etc/sysctl.d/91-dcvm-bridge.conf ]
+  [ -d /proc/sys/net/bridge ] && [ "$(cat "/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables" 2>/dev/null)" = 1 ] &&
+    [ "$(cat "$(bridge_hook_file)" 2>/dev/null)" = "$(bridge_hook_script)" ]
 }
 
 enable_bridge_filtering() {
-  modprobe br_netfilter 2>/dev/null
-  sysctl -qw net.bridge.bridge-nf-call-iptables=1 >/dev/null 2>&1 || return 1
-  echo br_netfilter >/etc/modules-load.d/dcvm.conf &&
-    echo "net.bridge.bridge-nf-call-iptables=1" >/etc/sysctl.d/91-dcvm-bridge.conf
+  local f
+  f=$(bridge_hook_file)
+  mkdir -p "${f%/*}" && bridge_hook_script >"$f" && chmod 755 "$f" || return 1
+  # Under SELinux libvirt runs only a hook with the hooks' label, which a new file takes from its folder instead.
+  ! command_exists restorecon || restorecon -R "${DCVM_NET_HOOK%/*}" 2>/dev/null
+  # libvirt runs a new hook from its next start on; the network is up already.
+  "$f" "${NETWORK_NAME:-datacenter-net}" started begin - && bridge_filtering_on
+}
+
+remove_bridge_hook() {
+  local f
+  for f in "$DCVM_NET_HOOK" "$DCVM_NET_HOOK.d/dcvm"; do
+    ! grep -qs '^# dcvm:' "$f" || rm -f "$f"
+  done
 }
 
 # Prints "<relink> <mac> <interface>" for each changed NIC of the domain XML on stdin; relink is 1 when the guest must ask DHCP again.
@@ -1804,8 +1879,30 @@ refresh_vm_filters() {
   return $rc
 }
 
+# Packages the filters need that are missing: a VM whose filter refers to a missing one can't start.
+isolation_missing() {
+  local m=""
+  virsh nwfilter-list 2>/dev/null | grep -qw clean-traffic || m+="$(package_for nwfilter) "
+  command_exists ebtables || m+="$(package_for ebtables) "
+  printf '%s' "${m% }"
+}
+
 setup_vm_isolation() {
+  local missing
+  missing=$(isolation_missing)
+  if [ -n "$missing" ]; then
+    print_warning "VM isolation needs $missing: install it, then sudo dcvm doctor --fix (no VM was changed)"
+    return 1
+  fi
   { bridge_filtering_on || enable_bridge_filtering; } && define_vm_filters && refresh_vm_filters
+}
+
+# Referencing filters first: libvirt keeps a filter another one uses.
+undefine_vm_filters() {
+  local f
+  for f in dcvm-private dcvm-shared dcvm-base dcvm-private-arp dcvm-hairpin dcvm-new; do
+    virsh nwfilter-undefine "$f" >/dev/null 2>&1 || true
+  done
 }
 
 # `shift 2` fails without shifting when the value is missing; looping on it never ends.
@@ -1891,6 +1988,61 @@ save_static_ip() {
   fi
   # Separately: with --live too, an inactive network fails the whole update.
   virsh net-update "$net" add ip-dhcp-host "$host" --live >/dev/null 2>&1 || true
+}
+
+# A forward leads to an address, not a VM: unreserved, dnsmasq leases it to another guest once this one's lease ends.
+reserve_forward_ip() {
+  local vm="$1" ip="$2" net="${NETWORK_NAME:-datacenter-net}" mac host
+  # A --ip VM's reservation is its static record's; forwards leave it alone.
+  [ ! -f "${DATACENTER_BASE:-/srv/datacenter}/config/network/$vm.conf" ] || return 0
+  if [ "$DRY_RUN" = true ]; then
+    would "reserve $ip for $vm in $net's DHCP"
+    return 0
+  fi
+  mac=$(get_vm_mac "$vm")
+  [ -n "$mac" ] || return 1
+  host="<host mac='${mac,,}' ip='$ip'/>"
+  virsh net-dumpxml --inactive -- "$net" 2>/dev/null | grep -qF "$host" && return 0
+  # libvirt takes one entry per MAC: an older forward's goes first.
+  release_forward_ip "$vm"
+  virsh net-update "$net" add ip-dhcp-host "$host" --config >/dev/null 2>&1 || return 1
+  virsh net-update "$net" add ip-dhcp-host "$host" --live >/dev/null 2>&1 || true
+}
+
+release_forward_ip() {
+  local vm="$1" net="${NETWORK_NAME:-datacenter-net}" mac
+  [ ! -f "${DATACENTER_BASE:-/srv/datacenter}/config/network/$vm.conf" ] || return 0
+  if [ "$DRY_RUN" = true ]; then
+    would "drop $vm's DHCP reservation in $net"
+    return 0
+  fi
+  mac=$(get_vm_mac "$vm")
+  [ -n "$mac" ] || return 0
+  virsh net-update "$net" delete ip-dhcp-host "<host mac='${mac,,}'/>" --config >/dev/null 2>&1
+  virsh net-update "$net" delete ip-dhcp-host "<host mac='${mac,,}'/>" --live >/dev/null 2>&1
+  return 0
+}
+
+# dnsmasq keys leases on the client-id a guest makes up, so one guest could take many addresses.
+# Saved config only (libvirt 5.6+): it applies at the network's next start, as a restart cuts every VM off.
+network_ignore_clid() {
+  local net="${1:-${NETWORK_NAME:-datacenter-net}}" xml tmp rc=0
+  xml=$(virsh net-dumpxml --inactive -- "$net" 2>/dev/null) || return 1
+  grep -q "value=['\"]dhcp-ignore-clid['\"]" <<<"$xml" && return 0
+  tmp=$(mktemp) || return 1
+  python3 -I -S -c '
+import sys, xml.etree.ElementTree as ET
+ns = "http://libvirt.org/schemas/network/dnsmasq/1.0"
+ET.register_namespace("dnsmasq", ns)
+root = ET.fromstring(sys.stdin.read())
+opts = root.find("{%s}options" % ns)
+if opts is None:
+    opts = ET.SubElement(root, "{%s}options" % ns)
+ET.SubElement(opts, "{%s}option" % ns, {"value": "dhcp-ignore-clid"})
+sys.stdout.write(ET.tostring(root, encoding="unicode"))
+' <<<"$xml" >"$tmp" && virsh net-define -- "$tmp" >/dev/null 2>&1 || rc=1
+  rm -f "$tmp"
+  return $rc
 }
 
 size_gb() {

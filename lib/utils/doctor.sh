@@ -31,37 +31,6 @@ report() {
   ui_step "$kind" "$@"
 }
 
-package_for() {
-  local family
-  family=$(distro_family)
-  case "${family:-debian}:$1" in
-  debian:qemu-img) echo qemu-utils ;;
-  debian:virsh) echo libvirt-clients ;;
-  debian:virt-install) echo virtinst ;;
-  debian:dhcp_release) echo dnsmasq-utils ;;
-  debian:aria2c) echo aria2 ;;
-  debian:virt-customize | debian:guestfish) echo libguestfs-tools ;;
-  debian:xz) echo xz-utils ;;
-  debian:genisoimage) echo genisoimage ;;
-  debian:nwfilter | fedora:nwfilter) echo libvirt-daemon-config-nwfilter ;;
-  fedora:ebtables) echo iptables-nft ;;
-  arch:nwfilter) echo libvirt ;;
-  arch:qemu-img) echo qemu-img ;;
-  arch:virsh) echo libvirt ;;
-  arch:dhcp_release) echo dnsmasq ;;
-  arch:aria2c) echo aria2 ;;
-  arch:virt-customize) echo guestfs-tools ;;
-  arch:genisoimage) echo cdrtools ;;
-  arch:python3) echo python ;;
-  fedora:virsh) echo libvirt-client ;;
-  fedora:dhcp_release) echo dnsmasq-utils ;;
-  fedora:aria2c) echo aria2 ;;
-  fedora:guestfish) echo libguestfs ;;
-  fedora:virt-customize) echo guestfs-tools ;;
-  *) echo "$1" ;;
-  esac
-}
-
 # A seed's user-data holds password hashes and keys: its folder and files are root's alone.
 vm_permissions() {
   local vms="$DATACENTER_BASE/vms" vm_files vm_dirs seeds open_seeds backups_open=0 net_open
@@ -283,21 +252,22 @@ check_network() {
     report warn "DHCP leases" "$(plural "$stale" "stale lease") (MAC of no VM): --fix releases them"
   fi
 
-  local filters bare=""
+  local filters bare="" missing
   filters=$(virsh nwfilter-list 2>/dev/null)
   while read -r vm; do
     [ -n "$vm" ] && [ -n "$(vm_network_macs "$vm" "$NETWORK_NAME")" ] || continue
     virsh dumpxml --inactive -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || bare+="${bare:+, }$vm"
   done < <(virsh list --all --name 2>/dev/null)
-  if ! grep -qw clean-traffic <<<"$filters"; then
-    report fail "VM isolation" "libvirt has no clean-traffic filter: install $(package_for nwfilter), then dcvm doctor --fix"
+  missing=$(isolation_missing)
+  if [ -n "$missing" ]; then
+    report fail "VM isolation" "needs libvirt's clean-traffic filter and ebtables: install $missing, then dcvm doctor --fix"
   elif $FIX && setup_vm_isolation; then
     # Always re-derived with --fix: a filter can be there with parameters from before a change.
     report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
   elif [ -z "$bare" ] && bridge_filtering_on && grep -qw dcvm-private <<<"$filters" && grep -qw dcvm-shared <<<"$filters"; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
   else
-    report fail "VM isolation" "$([ -n "$bare" ] && echo "no owner filter on $bare: other users' VMs can reach them" || echo "bridge filtering off or dcvm's filters missing"): --fix sets it up"
+    report fail "VM isolation" "$([ -n "$bare" ] && echo "no owner filter on $bare: other users' VMs can reach them" || echo "iptables off on $BRIDGE_NAME (nf_call_iptables), its libvirt hook missing, or dcvm's filters missing"): --fix sets it up"
   fi
 }
 

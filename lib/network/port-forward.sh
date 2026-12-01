@@ -27,6 +27,10 @@ get_vm_ip_advanced() {
 setup_vm_forwarding() {
   local vm="$1" vm_ip="$2" ssh_port="$3" http_port="$4" host_ip="$5"
   print_info "Setting up port forwarding for $vm ($vm_ip)"
+  if ! reserve_forward_ip "$vm" "$vm_ip"; then
+    print_error "  Could not reserve $vm_ip for $vm in $NETWORK_NAME's DHCP (another VM's reservation?); not forwarded"
+    return 1
+  fi
   # Only traffic to this host: routed traffic (VM egress, docker, VPNs) to the same port is never rewritten.
   local match=(! -i "$BRIDGE_NAME" -p tcp -m addrtype --dst-type LOCAL)
   if run_or_show iptables -w -t nat -I PREROUTING "${match[@]}" --dport "$ssh_port" -j DNAT --to-destination "$vm_ip:22" 2>/dev/null &&
@@ -275,11 +279,13 @@ cmd_remove() {
     ui_quiet
     cleanup_port_forwarding_for_vm "$ip" "$ssh_port" "$http_port"
     drop_port_mapping "$vm"
+    release_forward_ip "$vm"
     ui_done skip "$vm's port forwards would be removed" "SSH $ssh_port, HTTP $http_port"
     return 0
   fi
   cleanup_port_forwarding_for_vm "$ip" "$ssh_port" "$http_port" >/dev/null
   drop_port_mapping "$vm"
+  release_forward_ip "$vm"
   ui_done ok "$vm's port forwards removed" "SSH $ssh_port, HTTP $http_port"
 }
 

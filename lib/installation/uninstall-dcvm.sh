@@ -130,11 +130,10 @@ main() {
   else
     ui_step skip "Network" "$NETWORK_NAME not found"
   fi
-  local f
-  # Referencing filters first: libvirt keeps a filter another one uses.
-  for f in dcvm-private dcvm-shared dcvm-base dcvm-private-arp dcvm-hairpin dcvm-new; do
-    virsh nwfilter-undefine "$f" >/dev/null 2>&1 || true
-  done
+  undefine_vm_filters
+  remove_bridge_hook
+  # Left by development builds of 1.0, which turned bridge netfilter on for every bridge.
+  rm -f /etc/modules-load.d/dcvm.conf /etc/sysctl.d/91-dcvm-bridge.conf
 
   local share="$DATACENTER_BASE/nfs-share" tmp
   if awk -v p="$share" '$1 == p { f = 1 } END { exit !f }' /etc/exports 2>/dev/null && tmp=$(mktemp); then

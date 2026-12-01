@@ -4424,7 +4424,7 @@ case "$*" in
 esac
 STUB
   chmod +x "$t/bin/iptables"
-  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && BRIDGE_NAME=virbr-dc &&
+  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && reserve_forward_ip() { :; } && BRIDGE_NAME=virbr-dc &&
     setup_vm_forwarding web 10.10.10.5 2221 8081 192.0.2.1) >/dev/null 2>&1
   [ "$(cat "$t/bin/calls" 2>/dev/null)" = "$(printf '%s\n' \
     '-w -t nat -I PREROUTING ! -i virbr-dc -p tcp -m addrtype --dst-type LOCAL --dport 2221 -j DNAT --to-destination 10.10.10.5:22' \
@@ -4486,6 +4486,7 @@ STUB
   out=$(
     PATH="$t/bin:$PATH" BRIDGE_NAME=virbr-dc MAPPINGS_TMP="$t/tmp"
     source "$pf"
+    reserve_forward_ip() { :; }
     cleanup_port_forwarding_for_vm() { echo "rollback $*" >>"$t/bin/calls"; }
     setup_vm_forwarding web 10.10.10.5 2221 9001 192.0.2.1 >/dev/null 2>&1
     echo "rc=$?"
@@ -4498,6 +4499,7 @@ STUB
   (
     PATH="$t/bin:$PATH" SSH_PORT_START=3000 HTTP_PORT_START=9000
     source "$pf"
+    reserve_forward_ip() { :; }
     BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10
     get_port_mappings_file() { echo "$t/map"; }
     check_vm_exists() { :; }
@@ -5445,7 +5447,7 @@ test_network_trust() {
   mkdir -p "$t/bin"
   printf '#!/bin/bash\necho "$*" >>"${0%%/*}/calls"\n' >"$t/bin/iptables"
   chmod +x "$t/bin/iptables"
-  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && BRIDGE_NAME=br &&
+  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && reserve_forward_ip() { :; } && BRIDGE_NAME=br &&
     setup_vm_forwarding web 10.10.10.5 2221 8081 192.0.2.1) >/dev/null 2>&1
   [ "$(grep -cE -- '-I FORWARD -p tcp -d 10\.10\.10\.5 --dport (22|80) -m conntrack --ctstate DNAT -j ACCEPT' "$t/bin/calls")" = 2 ] && r+="dnat-only "
   rm -f "$t/bin/calls"
@@ -6069,6 +6071,10 @@ p = rules("dcvm-private")
 if ("accept", "in", None, '<all srcmacaddr="$DCVM_PEERS" />') in p and p[-1][:3] == ("drop", "in", "false") and \
         ("accept", "out", None, "<all />") in p and not [x for x in p if x[0] == "accept" and x[1] in ("in", "inout") and "srcmacaddr" not in x[3] and "state=" not in x[3]]:
     ok.append("private")
+# ICMP errors are RELATED whatever sent them: only the host (the internet's errors too) and the owner's VMs.
+if ("accept", "inout", None, '<all state="ESTABLISHED" />') in p and ("accept", "in", None, '<all srcmacaddr="$DCVM_GW_MAC" state="RELATED" />') in p and \
+        not [x for x in p if "RELATED" in x[3] and "srcmacaddr" not in x[3]]:
+    ok.append("related")
 a = rules("dcvm-private-arp")
 if f["dcvm-private-arp"].get("chain").startswith("arp-") and a[-1][:2] == ("drop", "in") and \
         '<arp srcmacaddr="$DCVM_ARP" />' in [x[3] for x in a] and '<arp srcmacaddr="$DCVM_GW_MAC" />' in [x[3] for x in a]:
@@ -6080,10 +6086,10 @@ if h[0][0] == "return" and "dstipaddr=\"$DHCPSERVER\"" in h[0][3] and h[1][0] ==
 print(" ".join(ok))
 PY
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "defined six tree private arp hairpin " ]; then
-    log_test "PASS" "dcvm's nwfilters: clean-traffic for all, private VMs accept new traffic only from their owner's MACs, ARP likewise, no hairpin through the host, quarantine drops all (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "defined six tree private related arp hairpin " ]; then
+    log_test "PASS" "dcvm's nwfilters: clean-traffic for all, private VMs accept new and related traffic only from their owner's MACs (related also from the host), ARP likewise, no hairpin through the host, quarantine drops all (#208, #234)"
   else
-    log_test "FAIL" "dcvm's nwfilters: clean-traffic for all, private VMs accept new traffic only from their owner's MACs, ARP likewise, no hairpin through the host, quarantine drops all (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "dcvm's nwfilters: clean-traffic for all, private VMs accept new and related traffic only from their owner's MACs (related also from the host), ARP likewise, no hairpin through the host, quarantine drops all (#208, #234)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -6175,6 +6181,244 @@ test_refresh_vm_filters() {
     log_test "PASS" "refresh_vm_filters updates saved and running NICs of every dcvm VM under one lock, makes a running DHCP guest ask again, and fails when libvirt refuses an existing VM (#208)"
   else
     log_test "FAIL" "refresh_vm_filters updates saved and running NICs of every dcvm VM under one lock, makes a running DHCP guest ask again, and fails when libvirt refuses an existing VM (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs are called by the code under test
+test_forward_ip_reservation() {
+  local t r="" out pf="$SCRIPT_DIR/../network/port-forward.sh" post="$SCRIPT_DIR/../installation/post-update.sh"
+  local host="<host mac='52:54:00:00:00:0a' ip='10.10.10.5'/>"
+  t=$(mktemp -d)
+  mkdir -p "$t/config/network"
+  printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\nweb 10.10.10.5 2221 8081\ngone 10.10.10.7 2223 8083\ntaken 10.10.10.8 2224 8084\n' >"$t/port-mappings.txt"
+  res() {
+    (
+      DATACENTER_BASE="$t" NETWORK_NAME=net NETWORK_SUBNET=10.10.10
+      get_vm_mac() { case "$1" in web) echo 52:54:00:00:00:0A ;; db) echo 52:54:00:00:00:0b ;; esac }
+      virsh() {
+        echo "virsh $*" >>"$t/calls"
+        case "$1" in
+        net-dumpxml) cat "$t/net.xml" 2>/dev/null ;;
+        net-update) [ "$*" != "${FAIL:-}" ] ;;
+        esac
+      }
+      eval "$1"
+    ) 2>&1
+  }
+  res 'reserve_forward_ip web 10.10.10.5' >/dev/null && [ "$(cat "$t/calls")" = "$(printf '%s\n' "virsh net-dumpxml --inactive -- net" \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --config" \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --live" \
+    "virsh net-update net add ip-dhcp-host $host --config" "virsh net-update net add ip-dhcp-host $host --live")" ] && r+="reserved "
+  : >"$t/calls"
+  printf "<network>\n  <ip>\n    <dhcp>\n      %s\n      <host mac='52:54:00:00:00:0b' ip='10.10.10.6'/>\n    </dhcp>\n  </ip>\n</network>\n" "$host" >"$t/net.xml"
+  res 'reserve_forward_ip web 10.10.10.5' >/dev/null && [ "$(cat "$t/calls")" = "virsh net-dumpxml --inactive -- net" ] && r+="kept "
+  rm -f "$t/net.xml" "$t/calls"
+  ! res "FAIL=\"net-update net add ip-dhcp-host $host --config\" reserve_forward_ip web 10.10.10.5" >/dev/null && r+="refused "
+  : >"$t/calls"
+  echo 'IP="10.10.10.5"' >"$t/config/network/web.conf"
+  res 'reserve_forward_ip web 10.10.10.5 && release_forward_ip web' >/dev/null && [ ! -s "$t/calls" ] && r+="static-untouched "
+  rm -f "$t/config/network/web.conf"
+  res 'release_forward_ip web' >/dev/null && [ "$(cat "$t/calls")" = "$(printf '%s\n' \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --config" \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --live")" ] && r+="released "
+  printf "<network><ip><dhcp>\n<host mac='52:54:00:00:00:0b' ip='10.10.10.6'/>\n</dhcp></ip></network>\n" >"$t/net.xml"
+  res 'ip_held_by_other_vm 10.10.10.6 web' >/dev/null && ! res 'ip_held_by_other_vm 10.10.10.6 db' >/dev/null &&
+    ! res 'ip_held_by_other_vm 10.10.10.60 web' >/dev/null && r+="held "
+  : >"$t/calls"
+  ! out=$(
+    source "$pf"
+    reserve_forward_ip() { return 1; }
+    iptables() { echo "iptables $*" >>"$t/calls"; }
+    setup_vm_forwarding web 10.10.10.5 2221 8081 192.0.2.1 2>&1
+  ) && [ ! -s "$t/calls" ] && grep -q 'Could not reserve 10.10.10.5' <<<"$out" && r+="no-forward-unreserved "
+  (
+    source "$pf"
+    is_vm_in_network() { :; }
+    lock_port_mappings() { :; }
+    get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+    drop_port_mapping() { :; }
+    cleanup_port_forwarding_for_vm() { :; }
+    release_forward_ip() { echo "release $1" >>"$t/calls"; }
+    cmd_remove web
+  ) >/dev/null 2>&1
+  grep -qx 'release web' "$t/calls" && r+="remove-releases "
+  : >"$t/calls"
+  out=$(
+    eval "$(sed -n '/^reserve_forwarded_ips()/,/^}/p' "$post")"
+    NETWORK_NAME=net NETWORK_SUBNET=10.10.10
+    lock_port_mappings() { :; }
+    get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+    check_vm_exists() { [ "$1" != gone ]; }
+    ip_held_by_other_vm() { [ "$1" = 10.10.10.8 ]; }
+    reserve_forward_ip() { echo "reserve $*" >>"$t/calls"; }
+    reserve_forwarded_ips 2>&1
+  )
+  [ "$(cat "$t/calls")" = "reserve web 10.10.10.5" ] && grep -q "taken's port forward leads to 10.10.10.8" <<<"$out" && r+="upgrade "
+  if [ "$r" = "reserved kept refused static-untouched released held no-forward-unreserved remove-releases upgrade " ]; then
+    log_test "PASS" "a forwarded VM's address is reserved in DHCP (not a --ip VM's, which has its own), no forward without it, released with the forwards; self-update reserves existing forwards; other VMs' reservations count as taken (#219)"
+  else
+    log_test "FAIL" "a forwarded VM's address is reserved in DHCP (not a --ip VM's, which has its own), no forward without it, released with the forwards; self-update reserves existing forwards; other VMs' reservations count as taken (#219)" "$r; $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # globals read by the hook functions; stubs
+test_bridge_netfilter_hook() {
+  local t r
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/sd" "$t/net/virbr-dc/bridge" "$t/hooks"
+  printf '#!/bin/sh\necho "modprobe $*" >>"%s/calls"\nmkdir -p "%s/br"\nfor k in iptables ip6tables arptables; do echo 1 >"%s/br/bridge-nf-call-$k"; done\n' "$t" "$t" "$t" >"$t/bin/modprobe"
+  printf '#!/bin/sh\necho "sysctl $*" >>"%s/calls"\n' "$t" >"$t/sd/systemd-sysctl"
+  chmod +x "$t/bin/modprobe" "$t/sd/systemd-sysctl"
+  r=$(
+    PATH="$t/bin:$PATH" DCVM_NET_HOOK="$t/hooks/network" NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc
+    flag() { cat "$t/net/virbr-dc/bridge/nf_call_iptables" 2>/dev/null; }
+    # The hook's paths moved under $t: a test run as root must never touch the host's bridges.
+    eval "real_$(declare -f bridge_hook_script)"
+    bridge_hook_script() {
+      real_bridge_hook_script | sed -e "s#/proc/sys/net/bridge#$t/br#g; s#/sys/class/net/#$t/net/#g" \
+        -e "s#/usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl#$t/sd/systemd-sysctl#"
+    }
+    real_bridge_hook_script | grep -q "^\[ \"\$1\" = 'datacenter-net' \] && \[ \"\$2\" = started \]" &&
+      real_bridge_hook_script | grep -q '/sys/class/net/virbr-dc/bridge/nf_call_iptables' && echo real-paths
+    enable_bridge_filtering >/dev/null 2>&1
+    [ -x "$t/hooks/network" ] && [ "$(cat "$t/hooks/network")" = "$(bridge_hook_script)" ] && echo installed
+    [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables" "$t/br/bridge-nf-call-ip6tables" "$t/br/bridge-nf-call-arptables" | tr -d '\n')" = 000 ] &&
+      [ "$(tr '\n' ' ' <"$t/calls")" = "modprobe br_netfilter sysctl --prefix=/net/bridge " ] && echo own-bridge-only
+    # Loaded before (docker): the global values are someone else's.
+    echo 1 >"$t/br/bridge-nf-call-iptables"
+    echo 0 >"$t/net/virbr-dc/bridge/nf_call_iptables"
+    : >"$t/calls"
+    "$t/hooks/network" datacenter-net started begin - && [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables")" = 1 ] && [ ! -s "$t/calls" ] && echo others-kept
+    echo 0 >"$t/net/virbr-dc/bridge/nf_call_iptables"
+    "$t/hooks/network" default started begin - && "$t/hooks/network" datacenter-net stopped end - && [ "$(flag)" = 0 ] && echo other-events
+    remove_bridge_hook
+    [ ! -e "$t/hooks/network" ] && echo removed
+    echo '#!/bin/sh' >"$t/hooks/network"
+    enable_bridge_filtering >/dev/null 2>&1
+    [ "$(cat "$t/hooks/network")" = '#!/bin/sh' ] && [ "$(cat "$t/hooks/network.d/dcvm")" = "$(bridge_hook_script)" ] && echo beside-admin
+    remove_bridge_hook
+    [ -e "$t/hooks/network" ] && [ ! -e "$t/hooks/network.d/dcvm" ] && echo admin-kept
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "real-paths installed own-bridge-only others-kept other-events removed beside-admin admin-kept " ]; then
+    log_test "PASS" "bridge netfilter: a libvirt network hook turns iptables on for dcvm's bridge only; the global switches go back off only when dcvm loaded the module; an admin's own hook stays (#220)"
+  else
+    log_test "FAIL" "bridge netfilter: a libvirt network hook turns iptables on for dcvm's bridge only; the global switches go back off only when dcvm loaded the module; an admin's own hook stays (#220)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by setup_vm_isolation
+test_isolation_prerequisites() {
+  local r
+  r=$(
+    distro_family() { echo fedora; }
+    bridge_filtering_on() { echo bridge; }
+    define_vm_filters() { echo define; }
+    refresh_vm_filters() { echo refresh; }
+    virsh() { [ "$1" = nwfilter-list ] && printf ' UUID   Name\n---\n 1   %s\n' "${FILTERS:-allow-arp}"; }
+    command_exists() { [ "$1" != ebtables ] || [ -n "${EBT:-}" ]; }
+    out=$(setup_vm_isolation 2>&1) || echo "refused: $out"
+    out=$(FILTERS=clean-traffic setup_vm_isolation 2>&1) || echo "refused: $out"
+    FILTERS=clean-traffic EBT=1 setup_vm_isolation 2>&1
+  )
+  if [ "$(grep -c '^refused: .*VM isolation needs' <<<"$r")" = 2 ] && grep -q 'needs libvirt-daemon-config-nwfilter iptables-nft:' <<<"$r" &&
+    grep -q '^refused: .*needs iptables-nft:' <<<"$r" && [ "$(grep -vc '^refused' <<<"$r")" = 3 ] && [ "$(tail -3 <<<"$r" | tr '\n' ' ')" = "bridge define refresh " ]; then
+    log_test "PASS" "VM isolation changes nothing and names the packages when libvirt's clean-traffic filter or ebtables is missing (#221)"
+  else
+    log_test "FAIL" "VM isolation changes nothing and names the packages when libvirt's clean-traffic filter or ebtables is missing (#221)" "$(tr '\n' '|' <<<"$r")"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by the pre-revert functions
+test_pre_revert_filters() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "pre-revert takes the filters off (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t/state"
+    eval "$(sed -n '/^strip_dcvm_filterrefs()/,/^}/p; /^remove_vm_filters()/,/^}/p' "$SCRIPT_DIR/../installation/pre-revert.sh")"
+    get_vm_state() { [ "$1" = a1 ] && echo running || echo "shut off"; }
+    check_vm_exists() { :; }
+    virsh() {
+      local after="$*"
+      case "$1" in
+      list) printf 'a1\nb1\n' ;;
+      dumpxml)
+        printf "<domain>\n  <devices>\n    <interface type='network'>\n      <mac address='52:54:00:00:00:%s'/>\n      <source network='datacenter-net'/>\n      <filterref filter='dcvm-private'>\n        <parameter name='DCVM_PEERS' value='52:54:00:00:00:a1'/>\n      </filterref>\n    </interface>\n    <interface type='network'>\n      <source network='other'/>\n    </interface>\n  </devices>\n</domain>\n" "${*: -1}"
+        ;;
+      update-device)
+        after=${after#*-- }
+        [[ " $after " != *" --"* ]] || return 1
+        cp "$5" "$t/upd-$4$2"
+        [ -z "${FAIL:-}" ]
+        ;;
+      nwfilter-undefine) echo "$2" >>"$t/undef" ;;
+      esac
+    }
+    remove_vm_filters && echo ok
+    ls "$t" | grep '^upd-' | tr '\n' ' '
+    echo
+    ! grep -q filterref "$t"/upd-* && grep -q 'address="52:54:00:00:00:a1"' "$t/upd-a1--live" && grep -q 'network="datacenter-net"' "$t/upd-b1--config" &&
+      [ "$(cat "$t"/upd-* | grep -c .)" = 3 ] && ! grep -q 'network="other"' "$t"/upd-* && echo stripped
+    [ "$(tr '\n' ' ' <"$t/undef")" = "dcvm-private dcvm-shared dcvm-base dcvm-private-arp dcvm-hairpin dcvm-new " ] && echo undefined
+    rm -f "$t"/upd-* "$t/undef"
+    FAIL=1 remove_vm_filters || echo failed
+    [ ! -e "$t/undef" ] && echo filters-kept
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok upd-a1--config upd-a1--live upd-b1--config  stripped undefined failed filters-kept " ]; then
+    log_test "PASS" "pre-revert takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222)"
+  else
+    log_test "FAIL" "pre-revert takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by network_ignore_clid and create_network
+test_network_ignore_clid() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "dhcp-ignore-clid (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  printf "<network>\n  <name>net</name>\n  <ip address='10.10.10.1' netmask='255.255.255.0'>\n    <dhcp>\n      <range start='10.10.10.10' end='10.10.10.200'/>\n      <host mac='52:54:00:00:00:01' ip='10.10.10.50'/>\n    </dhcp>\n  </ip>\n</network>\n" >"$t/net.xml"
+  r=$(
+    virsh() {
+      echo "virsh $*" >>"$t/calls"
+      case "$1" in
+      net-dumpxml) cat "$t/net.xml" ;;
+      net-define) cp "$3" "$t/net.xml" ;;
+      esac
+    }
+    network_ignore_clid net && echo added
+    python3 -I -S -c 'import sys, xml.etree.ElementTree as ET
+r = ET.parse(sys.argv[1]).getroot()
+print(" ".join(o.get("value") for o in r.iter("{http://libvirt.org/schemas/network/dnsmasq/1.0}option")), len(r.findall("./ip/dhcp/host")))' "$t/net.xml"
+    grep -q '<network xmlns:dnsmasq="http://libvirt.org/schemas/network/dnsmasq/1.0">' "$t/net.xml" && echo prefixed
+    : >"$t/calls"
+    network_ignore_clid net && [ "$(cat "$t/calls")" = "virsh net-dumpxml --inactive -- net" ] && echo once
+    eval "$(sed -n '/^create_network()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
+    print_status_log() { :; }
+    uuidgen() { echo u; }
+    network_ignore_clid() { echo "clid $1" >>"$t/calls"; }
+    virsh() {
+      case $1 in
+      net-info) return 1 ;;
+      net-start) echo start >>"$t/calls" ;;
+      esac
+    }
+    : >"$t/calls"
+    create_network n virbr-n && [ "$(tr '\n' ' ' <"$t/calls")" = "clid n start " ] && echo new-network
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "added dhcp-ignore-clid 1 prefixed once new-network " ]; then
+    log_test "PASS" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once (#233)"
+  else
+    log_test "FAIL" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once (#233)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -8343,6 +8587,11 @@ test_common_functions() {
   test_vm_filter_definitions
   test_nic_filter_updates
   test_refresh_vm_filters
+  test_forward_ip_reservation
+  test_bridge_netfilter_hook
+  test_isolation_prerequisites
+  test_pre_revert_filters
+  test_network_ignore_clid
   test_share_and_owner_refresh_filters
   test_share_policy
   test_delete_names_and_leftovers
