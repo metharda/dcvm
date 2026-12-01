@@ -19,6 +19,8 @@ history, so the commit or PR is listed for each release.
 - Every `--json` output carries `"api": 1`; `dcvm version --json` prints the version, the API level and the optional features (`extensions`) (#203)
 - A `--json` command that fails prints `{"api": 1, "error": {"code": "...", "message": "..."}}` on stdout, with a fixed error code such as `not-found`, `denied` or `quota-exceeded` (#204)
 - `dcvm share <vm>` and `dcvm unshare <vm>`, and `--shared` for `create` and `create-iso`: a shared VM accepts connections from every user's VMs; users can share their own VMs (#208)
+- Running the same `create -f` again returns your existing VM with exit 0 (`"created": false` in JSON, `"created": true` for a new one) instead of failing, as long as it was made with the same options and password; your own VM made with other options fails with `exists-different` (#207)
+- `dcvm delete <vm> --json` prints `{"api":1,"name":...,"deleted":true}`, and `"deleted":false` with exit 0 for a VM that doesn't exist or isn't yours, so a retried delete doesn't fail (#207)
 
 ### Changed
 
@@ -27,6 +29,8 @@ history, so the commit or PR is listed for each release.
 - The dcvm client and service check each other's protocol version and refuse a mismatched one with a message that says which side is older (#204)
 - dcvm loads `br_netfilter` and sets `net.bridge.bridge-nf-call-iptables=1` (`/etc/modules-load.d/dcvm.conf`, `/etc/sysctl.d/91-dcvm-bridge.conf`), so traffic between VMs on every bridge of the host passes iptables; the installer also installs `ebtables` (Debian, Ubuntu) and `libvirt-daemon-config-nwfilter` (Fedora) (#208)
 - A VM with an address set by hand inside the guest (an ISO install without `--ip`) has no network once it is filtered: give it DHCP, or record the address (see docs/networking.md) (#208)
+- `dcvm delete` exits 77 for a protected VM (also as root), 69 when libvirt doesn't answer and 2 for a bad name or usage, instead of 1 (#207)
+- A user at their VM quota who retries a create of their own VM no longer gets `quota-exceeded` (#207)
 
 ### Fixed
 

@@ -253,12 +253,23 @@ interactive_prompt_static_ip() {
   done
 }
 
-validate_vm_not_exists() {
-  if virsh list --all --name 2>/dev/null | grep -qx "$VM_NAME"; then
-    print_error "VM '$VM_NAME' already exists"
-    echo "Use: dcvm delete $VM_NAME (to delete it first)"
-    exit 1
-  fi
+# The ISO by its size: the service passes the size of the caller's file when it doesn't stage it again.
+# ponytail: size, not contents; two ISOs of the same size match. Hash them if that ever matters.
+iso_spec() {
+  local disk=${DISK_SIZE:-20G}
+  printf 'iso=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s graphics=%s boot=%s os_variant=%s copy_iso=%s uefi=%s ttl=%s shared=%s' \
+    "${DCVM_ISO_BYTES:-$(stat -Lc %s -- "$ISO_PATH" 2>/dev/null)}" "${CPUS:-2}" "${MEMORY:-2048}" "${disk^^}" \
+    "$STATIC_IP" "$LOGIN_USER" "${GRAPHICS:-vnc}" "${BOOT_ORDER:-hd,cdrom}" "$OS_VARIANT" "${COPY_ISO:-false}" "$UEFI" "${TTL:-}" "$SHARED"
+}
+
+answer_if_exists() {
+  check_vm_exists "$VM_NAME" || return 0
+  same_vm_or_die "$VM_NAME" "$ISO_SPEC" ""
+  LOGIN_USER=$(registry_get "$VM_NAME" user) VNC_PW=$(vnc_password_of "$VM_NAME")
+  ui_done ok "$VM_NAME already exists" "made earlier with the same options; nothing was changed"
+  VM_CREATED=false
+  print_result
+  exit
 }
 
 prompt_iso_path() {
@@ -498,7 +509,7 @@ run_virt_install() {
   [ -n "$STATIC_IP" ] && save_static_ip "$VM_NAME" "$STATIC_IP"
   virsh autostart "$VM_NAME" >/dev/null 2>&1 || true
   register_vm "$VM_NAME" "source=iso" "user=$LOGIN_USER" "cpus=$CPUS" "memory_mb=$MEMORY" "disk_gb=$(size_gb "$DISK_SIZE")" \
-    "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" "shared=$([ "$SHARED" = true ] && echo 1 || echo 0)"
+    "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" "shared=$([ "$SHARED" = true ] && echo 1 || echo 0)" "spec=${ISO_SPEC:-}"
   refresh_vm_filters || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
   ui_step ok "VM" "defined and booting the ISO"
   [ -n "${VNC_PW:-}" ] && ui_step ok "${GRAPHICS^^}" "password $VNC_PW (dcvm network vnc status $VM_NAME shows it again)"
@@ -548,17 +559,17 @@ print_result() {
     fi
   fi
   [ "$JSON" = true ] || {
-    show_post_creation_info
+    [ "${VM_CREATED:-true}" = false ] || show_post_creation_info
     [ "$ready" != false ]
     return
   }
   [ -n "$ip" ] || ip=$(get_vm_ip "$VM_NAME")
   valid_vm_ip "$ip" || ip=""
   [ "$GRAPHICS" = none ] || display=$(virsh domdisplay "$VM_NAME" 2>/dev/null | head -1)
-  printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":%s,"expires":%s,"ready":%s,"display":%s,"display_password":%s}\n' \
+  printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":%s,"expires":%s,"ready":%s,"display":%s,"display_password":%s,"created":%s}\n' \
     "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" "$([ -n "$ip" ] && echo "\"$ip\"" || echo null)" \
     "$([ -n "$LOGIN_USER" ] && echo "\"$LOGIN_USER\"" || echo null)" "$(registry_get "$VM_NAME" expires | grep . || echo null)" \
-    "$ready" "$([ -n "$display" ] && echo "\"$display\"" || echo null)" "$([ -n "${VNC_PW:-}" ] && echo "\"$VNC_PW\"" || echo null)" >&3
+    "$ready" "$([ -n "$display" ] && echo "\"$display\"" || echo null)" "$([ -n "${VNC_PW:-}" ] && echo "\"$VNC_PW\"" || echo null)" "${VM_CREATED:-true}" >&3
   [ "$ready" != false ]
 }
 
@@ -591,9 +602,12 @@ main() {
   validate_vm_name "$VM_NAME" || exit 1
 
   check_iso_dependencies
-  prompt_iso_path
+  # Before later steps change them (check_iso_accessibility can turn on --copy-iso).
+  [ "$FORCE_MODE" = true ] && ISO_SPEC=$(iso_spec)
+  # Before the ISO is looked at: the service doesn't stage a retry's ISO.
   lock_vm_name "$VM_NAME" || exit
-  validate_vm_not_exists
+  answer_if_exists
+  prompt_iso_path
   if [ -e "$DATACENTER_BASE/vms/$VM_NAME/$VM_NAME-disk.qcow2" ]; then
     print_error "$DATACENTER_BASE/vms/$VM_NAME already has a disk; remove it or pick another name"
     exit 1

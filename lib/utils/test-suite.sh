@@ -6699,6 +6699,148 @@ PY
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC2016,SC1091 # stubs; globals are read by the sourced scripts
+test_idempotent_create_delete() {
+  local t r="" out rc
+  t=$(mktemp -d)
+  mkdir -p "$t/state/vms" "$t/base/vms" "$t/bin"
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    command -v openssl >/dev/null || generate_password_hash() { printf '$6$%s$%s\n' "${2:-salt}" "$(printf '%s%s' "${2:-salt}" "$1" | sha256sum | cut -c1-40)"; }
+    export DCVM_STATE_DIR="$t/state" DCVM_CALLER_UID=4242
+    FORCE_MODE=true FLAG_PASSWORD=pw-one VM_NAMES=(n1 n2) BASE_STATIC_IP=10.10.10.50
+    for i in 0 1; do registry_set "n$((i + 1))" owner_uid=4242 "spec=$(create_spec "$i")" "spec_secret=$(generate_password_hash "$(create_secrets)")"; done
+    registry_set n3 owner_uid=4242 state=ready
+    try() { (DCVM_ERROR_FILE="$t/err" && "$@" >/dev/null 2>&1) && echo same || head -1 "$t/err"; }
+    echo "match=$(try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "second=$(try same_vm_or_die n2 "$(create_spec 1)" "$(create_secrets)")"
+    echo "ip=$(try same_vm_or_die n1 "$(create_spec 1)" "$(create_secrets)")"
+    echo "cpus=$(FLAG_CPUS=4 && try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "password=$(FLAG_PASSWORD=pw-two && try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "foreign=$(DCVM_CALLER_UID=1 && try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "asked=$(FORCE_MODE=false && try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "old=$(try same_vm_or_die n3 "$(create_spec 0)" "$(create_secrets)")"
+    get_vm_state() { echo running; }
+    get_vm_ip() { :; }
+    FLAG_JSON=true VM_NAME=n1 VM_USERNAME=u VNC_PW=""
+    echo "json=$(report_vm false 3>&1 >/dev/null 2>&1)"
+  )
+  grep -qx 'match=same' <<<"$out" && grep -qx 'second=same' <<<"$out" && r+="same "
+  [ "$(grep -c '=exists-different$' <<<"$out")" = 3 ] && grep -qx 'ip=exists-different' <<<"$out" && r+="different "
+  grep -qx 'foreign=exists' <<<"$out" && grep -qx 'asked=exists' <<<"$out" && grep -qx 'old=exists' <<<"$out" && r+="exists "
+  ! grep -rq pw-one "$t/state" && grep -q '^spec_secret=\$6\$' "$t/state/vms/n1" && r+="no-clear-secret "
+  grep -q '"created":false}$' <<<"$out" && r+="created-false "
+  [ "$(grep -c 'same_vm_or_die "$\(vm\|VM_NAME\)" "${SPECS\[i\]:-}"' "$SCRIPT_DIR/../core/create-vm.sh")" = 2 ] &&
+    grep -qF '"spec=${SPECS[i]:-}"' "$SCRIPT_DIR/../core/create-vm.sh" && grep -qF '"spec=${ISO_SPEC:-}"' "$SCRIPT_DIR/../core/custom-iso.sh" && r+="wired "
+
+  printf 'iso data\n' >"$t/x.iso"
+  for c in virsh virt-install qemu-img; do printf '#!/bin/sh\nexit 1\n' >"$t/bin/$c" && chmod +x "$t/bin/$c"; done
+  iso_main() {
+    (
+      export PATH="$t/bin:$PATH" DCVM_STATE_DIR="$t/state" DCVM_CALLER_UID=4242 DCVM_ORIGIN=terminal
+      source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1
+      load_dcvm_config() { DATACENTER_BASE=$t/base; }
+      require_root() { :; }
+      check_vm_exists() { [ "$1" = iso1 ]; }
+      get_vm_state() { echo running; }
+      get_vm_ip() { :; }
+      vnc_password_of() { echo vncpw; }
+      virsh() { :; }
+      json_run main "$@"
+    ) 2>/dev/null
+  }
+  printf 'owner_uid=4242\nuser=runner\nspec=%s\n' "$(source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1 && parse_args iso1 --iso "$t/x.iso" -f -m 1024 && iso_spec)" >"$t/state/vms/iso1"
+  out=$(iso_main iso1 --iso "$t/x.iso" -f -m 1024 --json)
+  rc=$?
+  [ "$rc" = 0 ] && grep -q '"name":"iso1".*"user":"runner".*"display_password":"vncpw","created":false}$' <<<"$out" && r+="iso-same "
+  out=$(DCVM_ISO_BYTES=9 iso_main iso1 --iso "$t/base/vms/iso1/installer.iso" -f -m 1024 --json)
+  [ $? = 0 ] && grep -q '"created":false' <<<"$out" && r+="iso-not-staged "
+  out=$(iso_main iso1 --iso "$t/x.iso" -f -m 2048 --json)
+  rc=$?
+  [ "$rc" = 1 ] && grep -q '"code":"exists-different"' <<<"$out" && r+="iso-different "
+
+  del_main() {
+    (
+      export DCVM_STATE_DIR="$t/state"
+      source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+      load_dcvm_config() { DATACENTER_BASE=$t/base NETWORK_NAME=n; }
+      virsh() { [ "$1" = list ]; }
+      prune_builds() { :; }
+      list_datacenter_vms() { :; }
+      main "$@"
+    )
+  }
+  out=$(del_main ghost --yes --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 0 ] && [ "$out" = '{"api":1,"name":"ghost","deleted":false}' ] && r+="delete-absent "
+  del_main ghost --yes >/dev/null 2>&1
+  [ $? = 1 ] && r+="delete-human-error "
+  printf 'owner_uid=0\n' >"$t/state/vms/gone"
+  out=$(del_main gone --json 2>/dev/null)
+  [ "$out" = '{"api":1,"name":"gone","deleted":true}' ] && [ ! -e "$t/state/vms/gone" ] && r+="delete-leftover "
+  del_main --all --json >/dev/null 2>&1
+  [ $? = 2 ] && r+="delete-all-unchanged "
+  if [ "$r" = "same different exists no-clear-secret created-false wired iso-same iso-not-staged iso-different delete-absent delete-human-error delete-leftover delete-all-unchanged " ]; then
+    log_test "PASS" "a retried create gets the caller's own VM made with the same spec (created:false), else exists or exists-different; delete --json of a missing VM is deleted:false (#207)"
+  else
+    log_test "FAIL" "a retried create gets the caller's own VM made with the same spec (created:false), else exists or exists-different; delete --json of a missing VM is deleted:false (#207)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+test_idempotent_socket() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "retried create and delete over the socket (python3 not installed)"
+    return
+  fi
+  local t r="" uid srv out rc
+  t=$(mktemp -d)
+  uid=$(id -u)
+  mkdir -p "$t/state/vms" "$t/base/vms" "$t/home/.ssh"
+  echo "ssh-ed25519 AAAAtest test@x" >"$t/home/.ssh/id_ed25519.pub"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  printf 'vms=3\n' >"$t/limits"
+  printf 'iso data\n' >"$t/x.iso"
+  printf 'owner_uid=%s\nowner=me\nstate=ready\nspec=os=4 cpus=2\ncpus=2\nmemory_mb=2048\ndisk_gb=30\n' "$uid" >"$t/state/vms/mine"
+  printf 'owner_uid=%s\nowner=me\nstate=ready\ncpus=2\nmemory_mb=2048\ndisk_gb=30\n' "$uid" >"$t/state/vms/old"
+  printf 'owner_uid=99999\nowner=else\nstate=ready\nspec=os=4 cpus=2\n' >"$t/state/vms/theirs"
+  python3 -I -S "$SCRIPT_DIR/../server/dcvm-server.py" --listen "$t/sock" --dry-run --state "$t/state" \
+    --config "$t/conf" --limits "$t/limits" --role "$uid=user" 2>"$t/server.log" &
+  srv=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -S "$t/sock" ] && break
+    sleep 0.2
+  done
+  ask() { DCVM_SOCKET="$t/sock" DCVM_ORIGIN=agent HOME="$t/home" python3 -I -S "$SCRIPT_DIR/../server/dcvm-client.py" "$@" </dev/null; }
+  out=$(ask create old -f 2>&1)
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'the name old is taken' <<<"$out" && [ "${out//old/X}" = "$(ask create theirs -f 2>&1 | sed 's/theirs/X/g')" ] && r+="taken-alike "
+  # At the quota now: a retry asks for nothing new, another VM is over it.
+  printf 'vms=2\n' >"$t/limits"
+  out=$(ask create mine -f -p pw --json 2>&1)
+  grep -q '"argv": \["create", "mine", "-f", "--json"\]' <<<"$out" && grep -q '"DCVM_QUOTA_LIMITS"' <<<"$out" && r+="retry-reaches-module "
+  grep -q 'over your VM quota' <<<"$(ask create other -f 2>&1)" && r+="quota "
+  out=$(ask create mine -o "$t/x.iso" -f --json 2>&1)
+  grep -qF "\"-o\", \"$t/base/vms/mine/installer.iso\"" <<<"$out" && grep -q '"DCVM_ISO_BYTES": "9"' <<<"$out" &&
+    [ ! -e "$t/base/vms/mine/installer.iso" ] && r+="iso-not-staged "
+  out=$(ask delete ghost --yes --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 0 ] && [ "$out" = '{"api":1,"name":"ghost","deleted":false}' ] &&
+    [ "$(ask delete theirs --yes --json 2>/dev/null)" = '{"api":1,"name":"theirs","deleted":false}' ] && r+="delete-absent "
+  grep -q '"argv": \["delete", "mine", "--json"\]' <<<"$(ask delete mine --yes --json 2>&1)" && r+="delete-own "
+  out=$(ask delete theirs --yes 2>&1)
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'you have no VM named theirs' <<<"$out" && r+="delete-human "
+  kill "$srv" 2>/dev/null
+  wait "$srv" 2>/dev/null
+  if [ "$r" = "taken-alike retry-reaches-module quota iso-not-staged delete-absent delete-own delete-human " ]; then
+    log_test "PASS" "socket: a retried create reaches the module only for the caller's own VM with a spec; delete --json of another user's VM looks missing (#207)"
+  else
+    log_test "FAIL" "socket: a retried create reaches the module only for the caller's own VM with a spec; delete --json of another user's VM looks missing (#207)" "$r | $(tail -c 400 "$t/server.log" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 test_fix_lock_definition() {
   if ! command -v python3 >/dev/null 2>&1; then
     log_test "SKIP" "fix-lock definition repair (python3 not installed)"
@@ -7602,6 +7744,8 @@ test_common_functions() {
   test_ttl_policy
   test_info_and_connect_exit
   test_json_contract
+  test_idempotent_create_delete
+  test_idempotent_socket
   test_fix_lock_definition
   test_create_os_choice_and_batch
   test_storage_cleanup_reports

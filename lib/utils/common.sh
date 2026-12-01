@@ -1406,7 +1406,7 @@ read_password() {
 
 generate_password_hash() {
   local password="$1"
-  local salt=$(openssl rand -base64 16 | tr -d "=+/" | cut -c1-16)
+  local salt=${2:-$(openssl rand -base64 16 | tr -d "=+/" | cut -c1-16)}
   printf '%s\n' "$password" | openssl passwd -6 -salt "$salt" -stdin
 }
 
@@ -2089,6 +2089,19 @@ register_vm() {
   local vm="$1"
   shift
   registry_set "$vm" "owner_uid=$(caller_uid)" "owner=$(caller_user)" "state=ready" "created=$(date +%s)" "$@"
+}
+
+# A retried create gets back the caller's own VM when it asks for exactly what made it (docs/compatibility.md#retries).
+same_vm_or_die() {
+  local vm="$1" spec="$2" secrets="$3" had had_secret
+  had=$(registry_get "$vm" spec) had_secret=$(registry_get "$vm" spec_secret)
+  # Without -f the options come from questions asked later; VMs made before 1.0 recorded none.
+  if [ "$FORCE_MODE" != true ] || [ -z "$had" ] || [ "$(vm_owner_uid "$vm")" != "$(caller_uid)" ]; then
+    die exists "VM $vm already exists"
+  fi
+  if [ "$had" != "$spec" ] || [ "$had_secret" != "$([ -z "$secrets" ] || generate_password_hash "$secrets" "$(cut -d'$' -f3 <<<"$had_secret")")" ]; then
+    die exists-different "VM $vm exists with other options ($had, or other passwords); delete it or pick another name"
+  fi
 }
 
 is_vm_in_network() {

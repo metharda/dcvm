@@ -17,6 +17,7 @@ import termios
 import time
 
 PROTOCOL = 2
+API = 1
 # 1.x servers keep answering every client from 1.0 on.
 OLDEST_PROTOCOL = 2
 MAX_REQUEST = 256 * 1024
@@ -66,6 +67,10 @@ class Denied(Exception):
     def __init__(self, message, code="denied"):
         super().__init__(message)
         self.code = code
+
+
+class Absent(Exception):
+    """delete --json of a VM that isn't the caller's: the answer for one that is already gone."""
 
 
 SECRET_FLAGS = ("-p", "--password", "-r", "--root-password", "--tailscale-authkey")
@@ -455,7 +460,8 @@ def parse_create(ctx, args, iso_mode):
         ctx["iso_bytes"] = os.fstat(ctx["iso_fd"]).st_size
         ctx["iso_gb"] = -(-ctx["iso_bytes"] // 1024 ** 3)
         disk += ctx["iso_gb"]
-    check_quota(ctx["uid"], ctx["user"], cpus, memory, disk)
+    # A retry of the caller's own create asks for no more than the VM it gets back.
+    check_quota(ctx["uid"], ctx["user"], cpus, memory, disk, exclude=vm if owner_of(vm) == ctx["uid"] else None)
     ctx.update(vm=vm, new_vm=True, mutating=True, quota=(cpus, memory, disk))
     return [vm] + out
 
@@ -519,10 +525,16 @@ def decide_user(ctx, argv):
             raise Denied("delete takes one VM", "invalid-argument")
         if ctx["origin"] != "terminal" and len(rest) == len(plain):
             raise Denied("deleting without a terminal needs --yes", "invalid-argument")
-        own_vm(ctx, rest[0])
+        try:
+            own_vm(ctx, rest[0])
+        except Denied as e:
+            # Another user's VM answers like a missing one (docs/compatibility.md#retries).
+            if e.code == "not-found" and json_flag:
+                raise Absent(rest[0])
+            raise
         protected(rest[0])
         ctx.update(vm=rest[0], mutating=True)
-        return ["delete", rest[0]]
+        return ["delete", rest[0]] + json_flag
     if cmd == "ttl" and len(plain) in (1, 2) and not any(a.startswith("-") for a in plain):
         own_vm(ctx, plain[0])
         if len(plain) == 2:
@@ -761,6 +773,8 @@ def module_env(ctx, req):
     env["DCVM_ORIGIN"] = ctx["origin"]
     if ctx.get("quota_limits"):
         env["DCVM_QUOTA_LIMITS"] = ctx["quota_limits"]
+    if ctx.get("retry") and ctx.get("iso_fd") is not None:
+        env["DCVM_ISO_BYTES"] = str(os.fstat(ctx["iso_fd"]).st_size)
     if ctx.get("vm") and not ctx.get("lock"):
         # The per-VM locks execute() holds; the module takes any other VM's itself.
         env["DCVM_VM_LOCKS"] = " ".join(ctx.get("vms") or [ctx["vm"]])
@@ -1102,6 +1116,12 @@ def handle(conn):
         rc = execute(ctx, conn, final, req, fdmap)
         audit(ctx, argv, "allow", rc=rc, started=started)
         send(conn, {"v": PROTOCOL, "exit": rc})
+    except Absent as e:
+        out = fdmap_get(req, files, "stdout")
+        if out is not None:
+            write_some(out, (json.dumps({"api": API, "name": str(e), "deleted": False}, separators=(",", ":")) + "\n").encode())
+        audit(ctx, argv, "allow", rc=0, started=started)
+        send(conn, {"v": PROTOCOL, "exit": 0})
     except Denied as e:
         err = fdmap_get(req, files, "stderr")
         shown = say(err, redact_text(str(e), argv) if isinstance(argv, list) else str(e))
@@ -1178,12 +1198,23 @@ def name_taken(vm):
     return vm_dir
 
 
+def own_retry(ctx, vm, settled):
+    """The caller's own VM that create compares its spec with (docs/compatibility.md#retries); unsettled, also one still being made."""
+    entry = registry_read(vm) or {}
+    if entry.get("owner_uid") != str(ctx["uid"]):
+        return False
+    if not settled and entry.get("state") == "creating":
+        return True
+    return bool(entry.get("spec")) and domain_known(vm) is True
+
+
 def execute(ctx, conn, argv, req, fds):
     vm = ctx.get("vm")
     held = []
     reserve = ctx.get("new_vm") and vm and ctx["role"] == "user"
+    retry = ctx.get("new_vm") and vm and own_retry(ctx, vm, False)
     try:
-        if reserve:
+        if reserve and not retry:
             # Before the VM's lock too, so asking for a taken name never holds up its owner.
             name_taken(vm)
         if vm:
@@ -1205,7 +1236,14 @@ def execute(ctx, conn, argv, req, fds):
             with open(ctx["reservation"], "w") as f:
                 f.write("%d\n" % ctx["backup_need"])
             os.close(held.pop())
-        if reserve:
+        if retry:
+            # Settled under the lock: a create that was still running has finished or given up.
+            ctx["retry"] = retry = own_retry(ctx, vm, True)
+        if reserve and retry:
+            # The module only answers for the VM, but should the VM vanish it must not make one past the quota.
+            cpus, memory, disk = ctx["quota"]
+            ctx["quota_limits"] = check_quota(ctx["uid"], ctx["user"], cpus, memory, disk, exclude=vm)
+        elif reserve:
             held.append(lock("global"))
             # Nothing was there, so whatever a failed run leaves in it is ours to remove.
             ctx["staged_dir"] = name_taken(vm)
@@ -1219,7 +1257,9 @@ def execute(ctx, conn, argv, req, fds):
             if ctx.get("iso_fd") is not None:
                 if not vm:
                     raise Denied("VM name required", "invalid-argument")
-                path = stage_iso(ctx, ctx["iso_fd"], vm)
+                # A retry's ISO is compared by size (DCVM_ISO_BYTES), never copied over the VM's own.
+                path = os.path.join(read_config()["DATACENTER_BASE"], "vms", vm, "installer.iso") if retry \
+                    else stage_iso(ctx, ctx["iso_fd"], vm)
                 argv = [path if a == "@ISO@" else a for a in argv]
             if ctx["role"] != "root" and argv[0] in ("create", "create-iso"):
                 write_pubkey(ctx, req)

@@ -183,7 +183,7 @@ main() {
   shift
 
   case "$command" in
-  create | create-iso | info | list | ttl | whoami)
+  create | create-iso | delete | info | list | ttl | whoami)
     if [[ " $* " == *" --json "* ]]; then
       json_run route_command "$command" "$@"
       exit

@@ -284,6 +284,25 @@ iso_handoff_check() {
   fi
 }
 
+# Only a path or an .iso name is an ISO, so a stray file named 4 in the cwd is not.
+is_iso_choice() { [[ "$1" == *.[iI][sS][oO] ]] || [[ "$1" == */* && -f "$1" ]]; }
+
+# Every option but -f, --wait, --json and the secrets (create_secrets), with defaults filled in (docs/compatibility.md#retries).
+create_spec() {
+  local ip="" root=on ssh_key=on
+  [ -z "$BASE_STATIC_IP" ] || ip=$(compute_incremental_ip "$BASE_STATIC_IP" "$1" "${#VM_NAMES[@]}" 2>/dev/null)
+  [ "$FLAG_DISABLE_ROOT" = true ] && root=off
+  [ "$FLAG_DISABLE_SSH_KEY" = true ] && [ "$FLAG_WITH_SSH_KEY" != true ] && ssh_key=off
+  printf 'os=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s packages=%s root=%s ssh_key=%s graphics=%s uefi=%s ttl=%s shared=%s' \
+    "${FLAG_OS:-$DEFAULT_OS}" "${FLAG_CPUS:-$DEFAULT_CPUS}" "${FLAG_MEMORY:-$DEFAULT_MEMORY}" "${FLAG_DISK_SIZE:-$DEFAULT_DISK_SIZE}" \
+    "$ip" "$FLAG_USERNAME" "${ADDITIONAL_PACKAGES//[[:space:]]/}" "$root" "$ssh_key" "$FLAG_GRAPHICS" "$FLAG_UEFI" "$FLAG_TTL" "$FLAG_SHARED"
+}
+
+# Length-prefixed, so no two different sets of secrets join to the same text.
+create_secrets() {
+  printf '%s:%s%s:%s%s' "${#FLAG_PASSWORD}" "$FLAG_PASSWORD" "${#FLAG_ROOT_PASSWORD}" "$FLAG_ROOT_PASSWORD" "$FLAG_TAILSCALE_AUTHKEY"
+}
+
 select_os() {
   [ "$FORCE_MODE" = true ] && [ -z "$VM_OS_CHOICE" ] && VM_OS_CHOICE="$DEFAULT_OS"
   if [ "$FORCE_MODE" != true ] && [ -z "$FLAG_OS" ]; then
@@ -350,8 +369,7 @@ select_os() {
     ;;
   *)
 
-    # Only a path or an .iso name is an ISO, so a stray file named 4 in the cwd is not.
-    if [[ "$VM_OS_CHOICE" == *.[iI][sS][oO] ]] || [[ "$VM_OS_CHOICE" == */* && -f "$VM_OS_CHOICE" ]]; then
+    if is_iso_choice "$VM_OS_CHOICE"; then
       if [ "$(caller_role)" != root ] && [ "$VM_OS_CHOICE" != "$DATACENTER_BASE/vms/$VM_NAME/installer.iso" ]; then
         print_error "Pass the ISO as a file instead: dcvm create $VM_NAME -o <file.iso>"
         exit 1
@@ -1675,6 +1693,28 @@ EOF
   fi
 }
 
+report_vm() {
+  local vm_ip="" ready=null
+  if [ "$FLAG_WAIT" = true ]; then
+    if vm_ip=$(wait_for_vm "$VM_NAME" 600); then
+      ready=true
+      ui_step ok "Ready" "SSH answers on $vm_ip"
+    else
+      ready=false WAIT_FAILED=true
+      ui_step warn "Ready" "SSH did not answer within 10 minutes; the VM exists (dcvm info $VM_NAME)"
+    fi
+  fi
+  if [ "$FLAG_JSON" = true ]; then
+    [ -n "$vm_ip" ] || vm_ip=$(get_vm_ip "$VM_NAME")
+    valid_vm_ip "$vm_ip" || vm_ip=""
+    printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":"%s","expires":%s,"ready":%s,"display_password":%s,"created":%s}\n' "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" \
+      "$([ -n "$vm_ip" ] && echo "\"$vm_ip\"" || echo null)" "$VM_USERNAME" "$(registry_get "$VM_NAME" expires | grep . || echo null)" "$ready" \
+      "$([ -n "$VNC_PW" ] && echo "\"$VNC_PW\"" || echo null)" "$1" >&3
+  elif [ "$1" = false ]; then
+    return 0
+  elif [ "${DCVM_VERBOSE:-0}" = 1 ]; then show_post_creation_info_verbose; else show_post_creation_info; fi
+}
+
 main() {
   if [[ "${1:-}" == "-h" ]] || [[ "${1:-}" == "--help" ]]; then
     show_usage
@@ -1740,13 +1780,19 @@ main() {
   IFS=',' read -ra VM_NAMES <<<"$VM_NAME"
   BASE_STATIC_IP="$FLAG_STATIC_IP"
 
-  for vm in "${VM_NAMES[@]}"; do
-    vm=$(trim_whitespace "$vm")
+  if is_iso_choice "$FLAG_OS"; then
+    VM_NAME=$(trim_whitespace "${VM_NAMES[0]}") VM_OS_CHOICE=$FLAG_OS
+    select_os
+  fi
+
+  # Specs before any VM is made: setting up one changes flags (setup_tailscale adds a package).
+  SPECS=()
+  for i in "${!VM_NAMES[@]}"; do
+    vm=$(trim_whitespace "${VM_NAMES[$i]}")
     [ -z "$vm" ] && continue
+    [ "$FORCE_MODE" = true ] && SPECS[i]=$(create_spec "$i")
     if check_vm_exists "$vm" && [ "$(registry_get "$vm" state)" != creating ]; then
-      print_error "VM $vm already exists"
-      echo "Use: dcvm delete $vm (to delete it first)"
-      exit 1
+      same_vm_or_die "$vm" "${SPECS[i]:-}" "$(create_secrets)"
     fi
   done
 
@@ -1767,8 +1813,11 @@ main() {
     fi
     lock_vm_name "$VM_NAME" || exit
     if check_vm_exists "$VM_NAME"; then
-      print_error "VM $VM_NAME already exists"
-      exit 1
+      same_vm_or_die "$VM_NAME" "${SPECS[i]:-}" "$(create_secrets)"
+      VM_USERNAME=$(registry_get "$VM_NAME" user) VNC_PW=$(vnc_password_of "$VM_NAME")
+      ui_done ok "$VM_NAME already exists" "made earlier with the same options; nothing was changed"
+      report_vm false
+      continue
     fi
     # qemu-img create would truncate a disk left in the folder.
     if [ -e "$DATACENTER_BASE/vms/$VM_NAME/${VM_NAME}-disk.qcow2" ]; then
@@ -1822,7 +1871,8 @@ main() {
     [ -n "${VNC_PW:-}" ] && ui_step ok "Display" "password $VNC_PW (dcvm network vnc status $VM_NAME shows it again)"
     register_vm "$VM_NAME" "user=$VM_USERNAME" "cpus=$VM_CPUS" "memory_mb=${VM_MEMORY%MB}" \
       "disk_gb=$(size_gb "$VM_DISK_SIZE")" "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" \
-      "shared=$([ "$FLAG_SHARED" = true ] && echo 1 || echo 0)"
+      "shared=$([ "$FLAG_SHARED" = true ] && echo 1 || echo 0)" "spec=${SPECS[i]:-}" \
+      "spec_secret=$([ -z "${SPECS[i]:-}" ] || generate_password_hash "$(create_secrets)")"
     refresh_vm_filters || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
     CREATING=false
     if [ "${VM_AUTOSTART_OK:-true}" = true ]; then
@@ -1830,23 +1880,7 @@ main() {
     else
       ui_step warn "VM" "defined and started, but autostart could not be set"
     fi
-    local vm_ip="" ready=null
-    if [ "$FLAG_WAIT" = true ]; then
-      if vm_ip=$(wait_for_vm "$VM_NAME" 600); then
-        ready=true
-        ui_step ok "Ready" "SSH answers on $vm_ip"
-      else
-        ready=false WAIT_FAILED=true
-        ui_step warn "Ready" "SSH did not answer within 10 minutes; the VM exists (dcvm info $VM_NAME)"
-      fi
-    fi
-    if [ "$FLAG_JSON" = true ]; then
-      [ -n "$vm_ip" ] || vm_ip=$(get_vm_ip "$VM_NAME")
-      valid_vm_ip "$vm_ip" || vm_ip=""
-      printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":"%s","expires":%s,"ready":%s,"display_password":%s}\n' "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" \
-        "$([ -n "$vm_ip" ] && echo "\"$vm_ip\"" || echo null)" "$VM_USERNAME" "$(registry_get "$VM_NAME" expires | grep . || echo null)" "$ready" \
-        "$([ -n "$VNC_PW" ] && echo "\"$VNC_PW\"" || echo null)" >&3
-    elif [ "${DCVM_VERBOSE:-0}" = 1 ]; then show_post_creation_info_verbose; else show_post_creation_info; fi
+    report_vm true
   done
 
   if [ ${#VM_NAMES[@]} -gt 1 ]; then
