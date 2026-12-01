@@ -40,7 +40,7 @@ package_for() {
   debian:virt-install) echo virtinst ;;
   debian:dhcp_release) echo dnsmasq-utils ;;
   debian:aria2c) echo aria2 ;;
-  debian:virt-customize) echo libguestfs-tools ;;
+  debian:virt-customize | debian:guestfish) echo libguestfs-tools ;;
   debian:xz) echo xz-utils ;;
   debian:genisoimage) echo genisoimage ;;
   debian:nwfilter | fedora:nwfilter) echo libvirt-daemon-config-nwfilter ;;

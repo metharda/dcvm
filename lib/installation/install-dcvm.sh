@@ -385,7 +385,7 @@ prompt_yes_no() {
 install_required_packages() {
   print_status "INFO" "Checking and installing required packages..."
 
-  local debian_packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc guestfish libguestfs-tools jq dnsmasq-utils iptables ebtables aria2 python3 ovmf)
+  local debian_packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc libguestfs-tools jq dnsmasq-utils iptables ebtables aria2 python3 ovmf)
   local arch_packages=(qemu-full libvirt bridge-utils virt-install wget curl nfs-utils cdrtools dnsmasq ebtables iptables dmidecode bc util-linux guestfish libguestfs-tools jq aria2 python edk2-ovmf)
 
   local fedora_packages=(qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network libvirt-daemon-config-nwfilter libvirt-client bridge-utils virt-install wget curl nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils iptables-nft aria2 xz python3 edk2-ovmf)
@@ -583,7 +583,7 @@ check_directory_structure() {
     print_status_log "ERROR" "Could not make the folders in $DATACENTER_BASE root-owned"
     return 1
   }
-  chmod 700 "$DATACENTER_BASE/backups"
+  chmod 700 "$DATACENTER_BASE/backups" "$DATACENTER_BASE/config/network"
   # Search only: libvirt reaches each VM's folder by name, other users cannot list the VM names.
   chmod 711 "$DATACENTER_BASE/vms"
 
