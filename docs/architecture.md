@@ -96,7 +96,8 @@ sequenceDiagram
     G->>G: cloud-init: user, password hash, SSH key, packages, services
 ```
 
-1. **Validation.** VM names (3-64 characters of letters, digits, `_`, `-`),
+1. **Validation.** VM names (3-64 characters of letters, digits, `_`, `-`; not all digits
+   or shaped like a UUID, which virsh would read as another VM's ID or UUID),
    usernames, passwords, `-k` package names and `--ip` are checked before
    anything is written. A comma-separated name list (`web,db,cache`, root and admins
    only) creates several VMs in force mode, with incrementing static IPs if `--ip` is given.
