@@ -165,10 +165,10 @@ route_command() {
     fi
     ;;
   *)
-    print_error "Unknown command: $command"
+    print_error "Unknown command: $command" invalid-argument
     echo ""
     show_usage
-    exit 1
+    exit 2
     ;;
   esac
 }

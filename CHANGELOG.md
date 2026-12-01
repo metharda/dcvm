@@ -33,6 +33,7 @@ history, so the commit or PR is listed for each release.
 - `dcvm delete` exits 77 for a protected VM (also as root), 69 when libvirt doesn't answer and 2 for a bad name or usage, instead of 1 (#207)
 - A user at their VM quota who retries a create of their own VM no longer gets `quota-exceeded` (#207)
 - An invalid VM name in `create` and `create-iso` exits 2 (`invalid-argument`) instead of 1 (#218)
+- A busy VM in `dcvm ttl`, `share`, `unshare` and `backup restore` exits 75 (`busy`) instead of 1, restoring over a protected VM exits 77 (`denied`) as root too, and `dcvm <unknown command>` exits 2 (#230)
 
 ### Fixed
 

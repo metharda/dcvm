@@ -70,7 +70,7 @@ set_shared() {
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
     no_such_vm "$vm"
   fi
-  lock_vm_name "$vm" || return 1
+  lock_vm_name "$vm" || return
   [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
   registry_set "$vm" "shared=$value" || return 1
   if ! refresh_vm_filters; then
@@ -97,7 +97,7 @@ vm_ttl() {
     else
       die invalid-argument "The TTL must look like 90m, 2h or 3d (at most 3650d), or off"
     fi
-    lock_vm_name "$vm" || return 1
+    lock_vm_name "$vm" || return
     [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
     registry_set "$vm" "expires=$expires" || return 1
   else

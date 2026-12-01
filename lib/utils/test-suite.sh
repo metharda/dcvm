@@ -7870,6 +7870,59 @@ test_delete_locks_and_spares_creating() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs are called by access.sh and backup.sh functions
+test_busy_and_protected_statuses() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "busy, protected and unknown-command exit statuses (flock not installed)"
+    return
+  fi
+  local t r="" out ts=20260101_120000
+  t=$(mktemp -d)
+  mkdir -p "$t/state/run/locks" "$t/backups/vm1-$ts"
+  echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  echo '<domain><name>vm1</name></domain>' >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  printf ' 1    vm1    running\n' >"$t/list"
+  out=$(
+    DCVM_STATE_DIR="$t/state"
+    unset DCVM_VM_LOCKS
+    eval "$(sed -n '/^set_shared()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    flock() { command flock -n "${@: -1}"; }
+    check_vm_exists() { :; }
+    is_vm_in_network() { :; }
+    exec {held}>>"$t/state/run/locks/vm-web"
+    command flock -n "$held"
+    (vm_ttl web 2h >/dev/null 2>&1)
+    echo "ttl=$?"
+    (set_shared web 1 >/dev/null 2>&1)
+    echo "share=$?"
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "ttl=75 share=75 " ] && r+="access "
+  out=$(
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    DCVM_STATE_DIR="$t/state"
+    unset DCVM_VM_LOCKS DCVM_CALLER_ROLE
+    flock() { command flock -n "${@: -1}"; }
+    registry_set vm1 protected=1
+    (restore_vm vm1 "$ts" true </dev/null >/dev/null 2>&1)
+    echo "protected=$?"
+    exec {held}>>"$t/state/run/locks/vm-vm1"
+    command flock -n "$held"
+    (restore_vm vm1 "$ts" true </dev/null >/dev/null 2>&1)
+    echo "busy=$?"
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "protected=77 busy=75 " ] && [ "$(cat "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2")" = disk ] && r+="restore "
+  # Root's own dispatch: a group user's dcvm hands every command to the service.
+  (eval "$(sed -n '/^show_usage()/,/^}/p; /^route_command()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && DCVM_ERROR_FILE="$t/err" && route_command no-such-command) >/dev/null 2>&1
+  [ $? = 2 ] && [ "$(head -1 "$t/err")" = invalid-argument ] && r+="unknown "
+  if [ "$r" = "access restore unknown " ]; then
+    log_test "PASS" "ttl, share and restore keep busy (75) from the VM's lock, restoring over a protected VM is denied (77) for root too, and an unknown command is bad usage (2) (#230)"
+  else
+    log_test "FAIL" "ttl, share and restore keep busy (75) from the VM's lock, restoring over a protected VM is denied (77) for root too, and an unknown command is bad usage (2) (#230)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -8055,6 +8108,7 @@ test_common_functions() {
   test_libvirt_down_is_not_missing
   test_spec_secret_long_keys
   test_delete_locks_and_spares_creating
+  test_busy_and_protected_statuses
   test_idempotent_socket
   test_fix_lock_definition
   test_create_os_choice_and_batch
