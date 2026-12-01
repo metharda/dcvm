@@ -4369,7 +4369,10 @@ with open(t + "/limits", "w") as f:
     f.write("disk_gb=21\n")
 sparse = os.open(t + "/sparse.iso", os.O_RDONLY)
 pc = lambda *a, iso=False: denied(s.parse_create, dict(user(), files={3: sparse}), list(a), iso)
-if "+ 22 requested > 21" in pc("isovm", "--iso", "fd:3", iso=True) and pc("cloudvm", "-f", "-d", "20G").startswith("allowed"):
+def quota(*a, iso=False):
+    ctx = dict(user(), files={3: sparse})
+    return denied(lambda: s.execute(ctx, None, ["create-iso" if iso else "create"] + s.parse_create(ctx, list(a), iso), {}, {}))
+if "+ 22 requested > 21" in quota("isovm", "--iso", "fd:3", iso=True) and quota("cloudvm", "-f", "-d", "20G").startswith("allowed"):
     print("iso-quota")
 if "allowed" in denied(s.decide_backup, user(), ["restore", "web", "20260101_120000", "copy"]):
     print("restore-new-quota")
@@ -8844,6 +8847,101 @@ PY
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC1091,SC2016 # stubs; globals are read by the sourced scripts; code is matched literally
+test_exit_statuses_match_contract() {
+  local t r="" out rc
+  t=$(mktemp -d)
+  mkdir -p "$t/a/b" "$t/state/vms"
+  st() {
+    ("$@") >/dev/null 2>&1 </dev/null
+    echo $?
+  }
+  conn() { eval "$(sed -n '/^resolve_vm()/,/^}/p; /^ssh_opts()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/connect.sh")" && SCRIPT_DIR="$t/a/b" HOME="$t" && main "$@"; }
+  [ "$(st conn exec t1)$(st conn exec t1 --)$(st conn ssh)$(st conn cp a)$(st conn cp a b)" = 22222 ] && r+="connect "
+  vmm() { source "$SCRIPT_DIR/../core/vm-manager.sh" && load_dcvm_config() { :; } && main "$@"; }
+  [ "$(st vmm status x)$(st vmm start)" = 22 ] && r+="status "
+  acc() { eval "$(sed -n '/^show_whoami()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")" && load_dcvm_config() { :; } && main "$@"; }
+  out=$(json_run acc whoami extra --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q '"code":"invalid-argument"' <<<"$out" && [ "$(st acc whoami extra)" = 2 ] && r+="whoami "
+  out=$("$SCRIPT_DIR/../../dcvm" version extra --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q '"code":"invalid-argument"' <<<"$out" && [ "$(st "$SCRIPT_DIR/../../dcvm" version extra)" = 2 ] && r+="version "
+  cv() { source "$SCRIPT_DIR/../core/create-vm.sh" && FORCE_MODE=true VM_OS=ubuntu24.04 MAX_VM_MEMORY=99999 MAX_VM_CPUS=99 && eval "$1"; }
+  [ "$(st cv setup_user_account)$(st cv 'FLAG_PASSWORD=abc; setup_user_account')$(st cv 'FLAG_DISK_SIZE=5G; setup_vm_resources')" = 222 ] &&
+    [ "$(st cv 'FLAG_DISK_SIZE=10G; setup_vm_resources')" = 0 ] && r+="create-args "
+  ci() { source "$SCRIPT_DIR/../core/custom-iso.sh" && NETWORK_SUBNET=10.10.10 DCVM_ERROR_FILE="$t/err" MEMORY=2048 CPUS=2 DISK_SIZE=20G STATIC_IP=$1 && validate_iso_options; }
+  [ "$(st ci 10.10.11.5)" = 2 ] && grep -q 'not in subnet' "$t/err" && [ "$(st ci 10.10.10.255)" = 2 ] && grep -q broadcast "$t/err" &&
+    [ "$(st ci 10.10.10.5)" = 0 ] && r+="iso-ip "
+  grep -qF '[ -z "$BASE_STATIC_IP" ] || validate_ip_in_subnet "$BASE_STATIC_IP" >&2 || exit "$(error_status invalid-argument)"' "$SCRIPT_DIR/../core/create-vm.sh" &&
+    grep -q 'die invalid-argument "No terminal to ask on' "$SCRIPT_DIR/../core/create-vm.sh" && r+="create-wired "
+  (DCVM_STATE_DIR="$t/state" DCVM_CALLER_UID=1001 DCVM_QUOTA_LIMITS="1 512 1" DCVM_ERROR_FILE="$t/qerr" && within_quota 2 512 1 q1) >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 77 ] && [ "$(head -1 "$t/qerr")" = quota-exceeded ] && r+="quota-77 "
+  [ "$(grep -c 'within_quota .* || exit$' "$SCRIPT_DIR/../core/create-vm.sh" "$SCRIPT_DIR/../core/custom-iso.sh" | grep -c ':1$')" = 2 ] &&
+    grep -q 'return "$quota_rc"' "$SCRIPT_DIR/../storage/backup.sh" && r+="quota-callers "
+  if command -v python3 >/dev/null 2>&1; then
+    out=$(
+      wave4_server "$t" <<'PY'
+import json, socket, struct
+with open(s.LIMITS, "w") as f:
+    f.write("vms=1\nvcpus=2\n")
+ran = []
+s.run_module = lambda ctx, conn, argv, *_a: ran.append(argv[1]) or 0
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+s.registry_write("mine", {"owner_uid": 4242, "owner": "u", "state": "ready", "spec": "os=4", "cpus": 2, "memory_mb": 2048, "disk_gb": 30})
+s.registry_write("theirs", {"owner_uid": 1, "owner": "o", "state": "ready", "cpus": 2, "memory_mb": 2048, "disk_gb": 30})
+def create(*a):
+    ctx = user()
+    return code(lambda: s.execute(ctx, None, ["create"] + s.parse_create(ctx, list(a), False), {}, {}))
+print("order", create("mine", "-f", "-c", "4"), create("theirs", "-f"), ran)
+os.unlink(s.LIMITS)
+argv = s.parse_create(user(), ["vm1", "-m", "0512", "-c", "01"], False)
+print("numbers", argv[argv.index("-m") + 1], argv[argv.index("-c") + 1])
+s.DCVM = "/bin/false"
+null = os.open("/dev/null", os.O_RDWR)
+wonly = os.open(t + "/w.iso", os.O_WRONLY | os.O_CREAT, 0o600)
+os.makedirs(t + "/base", exist_ok=True)
+def raw(extra, fds=(null, null, null), role="user"):
+    s.ROLE_MAP[os.getuid()] = role
+    a, b = socket.socketpair()
+    if os.fork() == 0:
+        try:
+            a.close()
+            s.handle(b)
+        finally:
+            os._exit(0)
+    b.close()
+    req = dict({"v": 2, "stdin": 0, "stdout": 1, "stderr": 2}, **extra)
+    d = json.dumps(req).encode()
+    a.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("%di" % len(fds), *fds))])
+    data = b""
+    while True:
+        chunk = a.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    os.wait()
+    return json.loads(data[4:]).get("code") if len(data) > 4 else None
+print("malformed", raw({"argv": ["template", "list", "a\x00b"]}), raw({"argv": ["list", "x\x00"]}, role="admin"),
+      raw({"argv": ["list"], "secrets": ["pw"]}), raw({"argv": ["list"], "term": 5}), raw({"argv": ["\ud800"]}),
+      raw({"argv": ["create-iso", "isow", "--iso", "fd:3"]}, fds=(null, null, null, wonly)))
+PY
+    )
+    [ "$(sed -n 's/^order //p' <<<"$out")" = "allowed exists ['mine']" ] && r+="quota-order "
+    [ "$(sed -n 's/^numbers //p' <<<"$out")" = "512 1" ] && r+="numbers "
+    [ "$(sed -n 's/^malformed //p' <<<"$out")" = "invalid-argument invalid-argument invalid-argument invalid-argument invalid-argument invalid-argument" ] && r+="malformed "
+  else
+    r+="quota-order numbers malformed "
+  fi
+  if [ "$r" = "connect status whoami version create-args iso-ip create-wired quota-77 quota-callers quota-order numbers malformed " ]; then
+    log_test "PASS" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota, -m 0512 is -m 512, malformed requests are invalid-argument (#243)"
+  else
+    log_test "FAIL" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota, -m 0512 is -m 512, malformed requests are invalid-argument (#243)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -9027,6 +9125,7 @@ test_common_functions() {
   test_info_and_connect_exit
   test_json_contract
   test_json_only_where_supported
+  test_exit_statuses_match_contract
   test_client_key_once
   test_client_json_compact
   test_idempotent_create_delete

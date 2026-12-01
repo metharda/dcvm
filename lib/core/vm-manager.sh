@@ -332,8 +332,7 @@ main() {
     # An empty name (an unset variable) must not fall through to --all.
     if [ "$n" -ne 1 ] || [[ "${args[0]:-}" == -* ]] || { [ "$every" = false ] && [ -z "${args[0]}" ]; } ||
       { [ "$force" = true ] && [ "$every" = true ]; }; then
-      print_error "Usage: dcvm $cmd <vm> | --all$([ "$cmd" = stop ] && echo ", or dcvm stop <vm> --force")"
-      exit 1
+      die invalid-argument "Usage: dcvm $cmd <vm> | --all$([ "$cmd" = stop ] && echo ", or dcvm stop <vm> --force")"
     fi
     if [ "$every" = false ] && safe_vm_name "${args[0]}"; then
       lock_vm_name "${args[0]}" || exit
@@ -341,7 +340,7 @@ main() {
     "${cmd}_vms" "${args[0]:---all}" "$force"
     ;;
   status)
-    [ $# -le 1 ] || { print_error "Usage: dcvm status (one VM: dcvm info $2)" && exit 1; }
+    [ $# -le 1 ] || die invalid-argument "Usage: dcvm status (one VM: dcvm info $2)"
     show_enhanced_status
     ;;
   list)

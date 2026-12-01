@@ -474,15 +474,10 @@ setup_user_account() {
   if [ -n "$FLAG_PASSWORD" ]; then
     [ "$FORCE_MODE" = true ] && print_info "Password setup" || ui_section "Password" "for $VM_USERNAME"
     VM_PASSWORD="$FLAG_PASSWORD"
-    validation_result=$(validate_password "$VM_PASSWORD")
-    [ $? -ne 0 ] && {
-      print_error "Invalid password: $validation_result"
-      exit 1
-    }
+    validation_result=$(validate_password "$VM_PASSWORD") || die invalid-argument "Invalid password: $validation_result"
     [ "$FORCE_MODE" = true ] && print_success "Password configured" || print_success "User '$VM_USERNAME' password configured successfully"
   elif [ "$FORCE_MODE" = true ]; then
-    print_error "Password is required in force mode. Use -p <password>"
-    exit 1
+    die invalid-argument "Password is required in force mode. Use -p <password>"
   else
     interactive_prompt_password
   fi
@@ -520,11 +515,7 @@ setup_root_access() {
     if [[ "$ENABLE_ROOT" =~ ^[Yy]$ ]]; then
       if [ -n "$FLAG_ROOT_PASSWORD" ]; then
         ROOT_PASSWORD="$FLAG_ROOT_PASSWORD"
-        validation_result=$(validate_password "$ROOT_PASSWORD")
-        [ $? -ne 0 ] && {
-          print_error "Invalid root password: $validation_result"
-          exit 1
-        }
+        validation_result=$(validate_password "$ROOT_PASSWORD") || die invalid-argument "Invalid root password: $validation_result"
       else
         ROOT_PASSWORD="$VM_PASSWORD"
       fi
@@ -540,11 +531,7 @@ setup_root_access() {
       if [[ "$ENABLE_ROOT" =~ ^[Yy]$ ]]; then
         if [ -n "$FLAG_ROOT_PASSWORD" ]; then
           ROOT_PASSWORD="$FLAG_ROOT_PASSWORD"
-          validation_result=$(validate_password "$ROOT_PASSWORD")
-          [ $? -ne 0 ] && {
-            print_error "Invalid root password: $validation_result"
-            exit 1
-          }
+          validation_result=$(validate_password "$ROOT_PASSWORD") || die invalid-argument "Invalid root password: $validation_result"
         else
           ROOT_PASSWORD="$VM_PASSWORD"
         fi
@@ -1019,7 +1006,7 @@ setup_vm_resources() {
       exit 1
     }
     [ "$VM_CPUS" -gt "$MAX_VM_CPUS" ] && print_warning "Warning: Requested ${VM_CPUS} CPUs exceeds recommended ${MAX_VM_CPUS}"
-    validate_disk_size "$VM_DISK_SIZE" || exit 1
+    validate_disk_size "$VM_DISK_SIZE" || exit "$(error_status invalid-argument)"
   else
     if [ -n "$FLAG_MEMORY" ]; then
       VM_MEMORY="$FLAG_MEMORY"
@@ -1051,7 +1038,7 @@ setup_vm_resources() {
     fi
     if [ -n "$FLAG_DISK_SIZE" ]; then
       VM_DISK_SIZE="$FLAG_DISK_SIZE"
-      validate_disk_size "$VM_DISK_SIZE" || exit 1
+      validate_disk_size "$VM_DISK_SIZE" || exit "$(error_status invalid-argument)"
     else
       interactive_prompt_disk
     fi
@@ -1763,8 +1750,7 @@ main() {
   if [ "${DCVM_ORIGIN:-terminal}" = agent ] && [ ! -t 0 ] && [ "$FORCE_MODE" != true ]; then
     FORCE_MODE=true
     if [ -z "$FLAG_PASSWORD" ] && [[ "$FLAG_OS" != *.iso && "$FLAG_OS" != *.ISO ]]; then
-      print_error "No terminal to ask on: pass -p <password> or set DCVM_PASSWORD (and -f for defaults)"
-      exit 1
+      die invalid-argument "No terminal to ask on: pass -p <password> or set DCVM_PASSWORD (and -f for defaults)"
     fi
   fi
   if [ "$FLAG_JSON" = true ]; then
@@ -1790,6 +1776,7 @@ main() {
 
   IFS=',' read -ra VM_NAMES <<<"$VM_NAME"
   BASE_STATIC_IP="$FLAG_STATIC_IP"
+  [ -z "$BASE_STATIC_IP" ] || validate_ip_in_subnet "$BASE_STATIC_IP" >&2 || exit "$(error_status invalid-argument)"
 
   if is_iso_choice "$FLAG_OS"; then
     VM_NAME=$(trim_whitespace "${VM_NAMES[0]}") VM_OS_CHOICE=$FLAG_OS
@@ -1859,7 +1846,7 @@ main() {
     setup_static_ip
     setup_tailscale
     setup_vm_resources
-    within_quota "$VM_CPUS" "${VM_MEMORY%MB}" "$(size_gb "$VM_DISK_SIZE")" "$VM_NAME" || exit 1
+    within_quota "$VM_CPUS" "${VM_MEMORY%MB}" "$(size_gb "$VM_DISK_SIZE")" "$VM_NAME" || exit
     show_vm_summary
     confirm_vm_creation
     ui_quiet

@@ -440,9 +440,8 @@ validate_iso_options() {
     print_error "Invalid OS variant: $OS_VARIANT"
     exit 1
   fi
-  if [ -n "$STATIC_IP" ] && ! valid_vm_ip "$STATIC_IP"; then
-    print_error "Invalid static IP: $STATIC_IP"
-    exit 1
+  if [ -n "$STATIC_IP" ] && ! validate_ip_in_subnet "$STATIC_IP" >&2; then
+    exit "$(error_status invalid-argument)"
   fi
   if [[ ! "$LOGIN_USER" =~ ^([a-z_][a-z0-9_-]{0,31})?$ ]]; then
     print_error "Invalid username: $LOGIN_USER"
@@ -625,7 +624,7 @@ main() {
   validate_iso_options
   show_vm_summary
   [ "$FORCE_MODE" = true ] || confirm_creation
-  within_quota "$CPUS" "$MEMORY" "$(size_gb "$DISK_SIZE")" "$VM_NAME" || exit 1
+  within_quota "$CPUS" "$MEMORY" "$(size_gb "$DISK_SIZE")" "$VM_NAME" || exit
   if [ -n "$STATIC_IP" ]; then
     claim_static_ip "$VM_NAME" "$STATIC_IP" || exit 1
   fi

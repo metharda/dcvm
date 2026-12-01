@@ -1632,8 +1632,8 @@ within_quota() {
     print_error "Could not read your VMs' usage; try again"
     rc=1
   elif ((uc + cpus > c || um + mem > m || ud + disk > d)); then
-    print_error "Over your quota: this VM needs $cpus vCPU, $mem MB, $disk GB; you have $((c - uc)) vCPU, $((m - um)) MB, $((d - ud)) GB left"
-    rc=1
+    print_error "Over your quota: this VM needs $cpus vCPU, $mem MB, $disk GB; you have $((c - uc)) vCPU, $((m - um)) MB, $((d - ud)) GB left" quota-exceeded
+    rc=$(error_status quota-exceeded)
   else
     QUOTA_PREV=("cpus=$oc" "memory_mb=$om" "disk_gb=$od")
     # The larger of the old and new size stays charged until the operation records its real one.

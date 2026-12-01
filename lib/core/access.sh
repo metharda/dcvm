@@ -267,7 +267,10 @@ main() {
   fi
   load_dcvm_config
   case "$cmd" in
-  whoami) show_whoami "$@" ;;
+  whoami)
+    [ $# -le 1 ] && [ "${1:---json}" = --json ] || die invalid-argument "Usage: dcvm whoami [--json]"
+    show_whoami "$@"
+    ;;
   info)
     [ -n "${1:-}" ] || die invalid-argument "Usage: dcvm info <vm> [--json]"
     show_info "$@"

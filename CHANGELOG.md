@@ -40,6 +40,10 @@ history, so the commit or PR is listed for each release.
 - A busy VM in `dcvm ttl`, `share`, `unshare` and `backup restore` exits 75 (`busy`) instead of 1, restoring over a protected VM exits 77 (`denied`) as root too, and `dcvm <unknown command>` exits 2 (#230)
 - Ubuntu 20.04 and Debian 11 hosts are end of life: dcvm 1.0 still works on them, best effort, and a 1.x release may drop them with a notice here (docs/compatibility.md) (#214)
 - Commands without JSON output (`start`, `stop`, `share`, `status`, `network`, `backup` and the others) refuse `--json` with `invalid-argument` (exit 2) and the JSON error envelope, for users and root, instead of running and printing text (#241)
+- Usage errors of `ssh`, `exec`, `cp`, `status`, `start`, `stop` and `restart`, and `whoami` or `version` with extra arguments, exit 2 (`invalid-argument`, with the JSON error under `--json`) instead of 1 or a normal answer (#243)
+- `create` and `create-iso` answer an `--ip` outside the dcvm subnet or on its network, gateway or broadcast address, a missing or invalid password without a terminal, and a disk below the OS's minimum with `invalid-argument` (exit 2) and the exact reason, instead of `failed` (#243)
+- Going over your vCPU, memory or disk quota in `create`, `create-iso` or `backup restore` exits 77 (`quota-exceeded`) instead of 1 (#243)
+- A user's `create` of a taken name gets `exists`, and a retry of their own VM with other options `exists-different`, also at their quota, instead of `quota-exceeded` (#243)
 
 ### Fixed
 
@@ -67,6 +71,8 @@ history, so the commit or PR is listed for each release.
 - `self-update --revert` to a version before 1.0 takes dcvm's network filters off every VM and removes them first, so VMs keep their network under the older version (#222)
 - `self-update --revert` and `uninstall` turn iptables back off on dcvm's bridge instead of leaving it on until the next reboot (#220)
 - `backup import` without a terminal (an agent, a script) no longer waits for an answer to the SSH key question; it prints the `dcvm backup ssh-setup` hint instead (#214)
+- A user's `create -m 0512` or `-c 01` and its retry with `-m 512` or `-c 1` ask for the same VM, instead of the retry getting `exists-different` (#243)
+- Malformed requests to the dcvm service (a NUL byte in an argument, a field of the wrong type, text that isn't valid Unicode, an ISO file not opened for reading) get `invalid-argument` (exit 2) instead of `internal` (70) (#243)
 
 ### Security
 

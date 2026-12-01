@@ -1373,10 +1373,11 @@ restore_vm() {
     rm -f "$temp_config" "$staged"
     return 1
   fi
-  if ! within_quota "${cpus:-1}" "$mem_mb" "$disk_gb" "$vm_name"; then
+  within_quota "${cpus:-1}" "$mem_mb" "$disk_gb" "$vm_name" || {
+    local quota_rc=$?
     rm -f "$temp_config" "$staged"
-    return 1
-  fi
+    return "$quota_rc"
+  }
 
   print_info "Preparing VM directory..."
   if ! mkdir -p "$vm_dir" || ! chmod 711 "$vm_dir"; then

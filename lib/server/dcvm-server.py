@@ -382,13 +382,14 @@ def parse_create(ctx, args, iso_mode):
             if not re.fullmatch(r"[0-9]+", v) or not 512 <= int(v) <= 1048576:
                 raise Denied("--memory must be MB between 512 and 1048576", "invalid-argument")
             memory = int(v)
-            out += ["-m", v]
+            # A retry compares options as text: -m 0512 must ask for the same VM as -m 512.
+            out += ["-m", str(memory)]
         elif opt in ("-c", "--cpus"):
             v, i = take_value(args, i, opt)
             if not re.fullmatch(r"[0-9]+", v) or not 1 <= int(v) <= 256:
                 raise Denied("--cpus must be a number between 1 and 256", "invalid-argument")
             cpus = int(v)
-            out += ["-c", v]
+            out += ["-c", str(cpus)]
         elif opt in ("-d", "--disk"):
             v, i = take_value(args, i, opt)
             if not SIZE.match(v):
@@ -469,8 +470,7 @@ def parse_create(ctx, args, iso_mode):
         ctx["iso_bytes"] = os.fstat(ctx["iso_fd"]).st_size
         ctx["iso_gb"] = -(-ctx["iso_bytes"] // 1024 ** 3)
         disk += ctx["iso_gb"]
-    # A retry of the caller's own create asks for no more than the VM it gets back.
-    check_quota(ctx["uid"], ctx["user"], cpus, memory, disk, exclude=vm if owner_of(vm) == ctx["uid"] else None)
+    # execute() checks the quota after the name, so a taken name or another spec is told as such (docs/compatibility.md#retries).
     ctx.update(vm=vm, new_vm=True, mutating=True, quota=(cpus, memory, disk))
     return [vm] + out
 
@@ -587,7 +587,7 @@ def decide_user(ctx, argv):
         return decide_backup(ctx, ["restore"] + args)
     if cmd == "backup":
         return decide_backup(ctx, args)
-    if cmd == "whoami":
+    if cmd == "whoami" and not plain:
         return argv
     refuse(argv)
 
@@ -610,6 +610,7 @@ USAGE = {
     "list": "dcvm list [--json]",
     "status": "dcvm status (one VM: dcvm info <vm>)",
     "info": "dcvm info <vm> [--json]",
+    "whoami": "dcvm whoami [--json]",
     "protect": "dcvm protect <vm>",
     "unprotect": "dcvm unprotect <vm>",
     "share": "dcvm share <vm>",
@@ -797,8 +798,9 @@ def module_env(ctx, req):
 
 def stage_iso(ctx, fd, vm):
     st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode):
-        raise Denied("the ISO must be a regular file")
+    flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+    if not stat.S_ISREG(st.st_mode) or flags & getattr(os, "O_PATH", 0) or (flags & os.O_ACCMODE) == os.O_WRONLY:
+        raise Denied("the ISO must be a regular file you opened for reading", "invalid-argument")
     if st.st_size > MAX_ISO:
         raise Denied("the ISO is larger than 16 GB", "invalid-argument")
     if st.st_size > ctx.get("iso_bytes", st.st_size):
@@ -920,6 +922,13 @@ def recv_request(conn):
         raise Denied("this dcvm client (protocol %s) and the dcvm service (protocol %s) don't match; use the dcvm "
                      "installed on this host, or ask an admin to reinstall it: sudo dcvm self-update --force"
                      % (clip(repr(req.get("v")), 20), "-".join(map(str, sorted({OLDEST_PROTOCOL, PROTOCOL})))), "version-mismatch")
+    if not isinstance(req.get("secrets") or {}, dict) or not isinstance(req.get("term") or "", str):
+        raise Denied("malformed request", "invalid-argument")
+    try:
+        # JSON can carry a lone surrogate ("\ud800"), which no command line or message can.
+        json.dumps(req, ensure_ascii=False).encode()
+    except (UnicodeEncodeError, RecursionError):
+        raise Denied("malformed request", "invalid-argument")
     return req, fds
 
 
@@ -1119,7 +1128,7 @@ def handle(conn):
         ttys = all(fdmap.get(n) is not None and os.isatty(fdmap[n]) for n in ("stdin", "stdout"))
         ctx["origin"] = "terminal" if req.get("origin") == "terminal" and ttys else "agent"
         argv = req.get("argv")
-        if not isinstance(argv, list) or not all(isinstance(a, str) and len(a) <= 4096 for a in argv) or len(argv) > 64:
+        if not isinstance(argv, list) or not all(isinstance(a, str) and len(a) <= 4096 and "\0" not in a for a in argv) or len(argv) > 64:
             raise Denied("malformed request", "invalid-argument")
         if ctx["role"] == "user":
             final = decide_user(ctx, argv)
@@ -1255,9 +1264,8 @@ def execute(ctx, conn, argv, req, fds):
             # Settled under the lock: a create that was still running has finished or given up.
             ctx["retry"] = retry = own_retry(ctx, vm, True)
         if reserve and retry:
-            # The module only answers for the VM, but should the VM vanish it must not make one past the quota.
-            cpus, memory, disk = ctx["quota"]
-            ctx["quota_limits"] = check_quota(ctx["uid"], ctx["user"], cpus, memory, disk, exclude=vm)
+            # The module answers for the existing VM before any quota counts; the limits matter only should the VM vanish.
+            ctx["quota_limits"] = check_quota(ctx["uid"], ctx["user"], 0, 0, 0, exclude=vm, vms=0)
         elif reserve:
             held.append(lock("global"))
             # Nothing was there, so whatever a failed run leaves in it is ours to remove.
