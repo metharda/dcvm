@@ -11,6 +11,7 @@ dcvm version --json      # {"api":1,"version":"...","extensions":["dry-run","ttl
 
 Commands with `--json` print JSON on stdout, every object with `"api": 1`; on
 failure they print `{"api":1,"error":{"code":"...","message":"..."}}` instead.
+The other commands refuse `--json` (`invalid-argument`, exit 2) and run nothing.
 Exit statuses, error codes and everything else that stays stable through 1.x
 are listed in [Compatibility](compatibility.md).
 

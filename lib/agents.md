@@ -56,6 +56,9 @@ to 30 minutes for SSH. The JSON adds `"display"` (e.g. `vnc://127.0.0.1:1`) and
 
 Every JSON object has `"api": 1`. A `--json` command that fails prints
 `{"api":1,"error":{"code":"not-found","message":"..."}}` on stdout instead.
+Only `create`, `create-iso`, `list`, `info`, `delete`, `ttl`, `whoami` and
+`version` print JSON; any other command refuses `--json` (exit 2,
+`invalid-argument`) and runs nothing.
 
 ## Other commands you may use on your own VMs
 
