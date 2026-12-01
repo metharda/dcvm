@@ -237,7 +237,7 @@ def limits_for(user):
                 k, _, v = line.partition("=")
                 k, v = k.strip(), v.strip()
                 prefix, _, name = k.rpartition(".")
-                if name != "max_ttl" and v.isdigit():
+                if name != "max_ttl" and re.fullmatch(r"[0-9]+", v):
                     v = int(v)
                 elif name != "max_ttl" or not ttl_seconds(v):
                     continue
@@ -379,13 +379,13 @@ def parse_create(ctx, args, iso_mode):
             raise Denied("%s does nothing with an ISO: the installer sets up the OS" % opt, "invalid-argument")
         elif opt in ("-m", "--memory"):
             v, i = take_value(args, i, opt)
-            if not v.isdigit() or not 512 <= int(v) <= 1048576:
+            if not re.fullmatch(r"[0-9]+", v) or not 512 <= int(v) <= 1048576:
                 raise Denied("--memory must be MB between 512 and 1048576", "invalid-argument")
             memory = int(v)
             out += ["-m", v]
         elif opt in ("-c", "--cpus"):
             v, i = take_value(args, i, opt)
-            if not v.isdigit() or not 1 <= int(v) <= 256:
+            if not re.fullmatch(r"[0-9]+", v) or not 1 <= int(v) <= 256:
                 raise Denied("--cpus must be a number between 1 and 256", "invalid-argument")
             cpus = int(v)
             out += ["-c", v]
@@ -1221,7 +1221,8 @@ def execute(ctx, conn, argv, req, fds):
     vm = ctx.get("vm")
     held = []
     reserve = ctx.get("new_vm") and vm and ctx["role"] == "user"
-    retry = ctx.get("new_vm") and vm and own_retry(ctx, vm, False)
+    # Only a create compares specs; any other new name (a restore's target) must be free.
+    retry = ctx.get("new_vm") and vm and argv[0] in ("create", "create-iso") and own_retry(ctx, vm, False)
     try:
         if reserve and not retry:
             # Before the VM's lock too, so asking for a taken name never holds up its owner.

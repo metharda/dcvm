@@ -7923,6 +7923,40 @@ test_busy_and_protected_statuses() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2016 # Python, not shell
+test_server_numbers_and_restore_target() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "server numeric options and restore target (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    wave4_server "$t" <<'PY'
+pc = lambda *a: code(s.parse_create, user(), list(a), False)
+print("digits", pc("vm1", "-m", "\u00b2"), pc("vm1", "-c", "\u0661"), pc("vm1", "-m", "2048", "-c", "2"))
+with open(s.LIMITS, "w") as f:
+    f.write("vms=\u00b2\n")
+print("limits", s.limits_for("u")["vms"])
+os.unlink(s.LIMITS)
+ran = []
+s.run_module = lambda ctx, conn, argv, *_a: ran.append(argv[0]) or 0
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+s.registry_write("b", {"owner_uid": 4242, "owner": "u", "state": "ready", "spec": "os=4", "cpus": 2, "memory_mb": 2048, "disk_gb": 30})
+ctx = dict(user(), vm="b", new_vm=True, quota=(0, 0, 0), mutating=True)
+print("restore", code(s.execute, ctx, None, ["backup", "restore", "a", "latest", "b", "--yes"], {}, {}), ran)
+ctx = dict(user(), vm="b", new_vm=True, quota=(2, 2048, 30), mutating=True)
+print("create", code(s.execute, ctx, None, ["create", "b", "-f"], {}, {}), ran)
+PY
+  )
+  if [ "$out" = $'digits invalid-argument invalid-argument allowed\nlimits 5\nrestore exists []\ncreate allowed [\'create\']' ]; then
+    log_test "PASS" "the server takes only ASCII digits for -m/-c and limits, and a restore's new name never replaces the caller's own -f VM (#231 #232)"
+  else
+    log_test "FAIL" "the server takes only ASCII digits for -m/-c and limits, and a restore's new name never replaces the caller's own -f VM (#231 #232)" "$(tr '\n' '|' <<<"$out" | cut -c1-500)"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -8109,6 +8143,7 @@ test_common_functions() {
   test_spec_secret_long_keys
   test_delete_locks_and_spares_creating
   test_busy_and_protected_statuses
+  test_server_numbers_and_restore_target
   test_idempotent_socket
   test_fix_lock_definition
   test_create_os_choice_and_batch

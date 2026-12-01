@@ -47,6 +47,8 @@ history, so the commit or PR is listed for each release.
 - While libvirt doesn't answer, a user's `create`, and `info`, `ttl`, `protect`, `share` and `owner`, fail with `libvirt-unavailable` (69) instead of `exists` or `not-found` (#226)
 - A create retry whose passwords or Tailscale key differ from the first only after 256 bytes gets `exists-different` instead of the existing VM (#228)
 - `dcvm delete` run as root waits for the VM's lock (exit 75 when it stays busy), so it can't race a user's command or the reaper, and leaves alone a VM a user is still creating (#229)
+- The service answers a non-ASCII digit in `-m` or `-c` (such as `²`) with `invalid-argument` instead of `internal` (#231)
+- `backup restore <vm> <id> <new-name>` refuses a new name taken by your own VM made with `create -f`, as for any taken name, instead of replacing that VM (#232)
 
 ### Security
 
