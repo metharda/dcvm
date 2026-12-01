@@ -375,6 +375,9 @@ check_vms() {
   elif [ ${#stale[@]} -gt 0 ]; then
     report warn "Owners" "owner records of VMs that no longer exist: ${stale[*]}: --fix removes them"
   fi
+  while read -r vm; do
+    report warn "$vm" "all-digit or UUID-shaped name from 0.9: no owner and no network filter until renamed (shut it off, virsh domrename, then move its folder, ${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$vm and $DATACENTER_BASE/config/network/$vm.conf; docs/installation.md)"
+  done < <(legacy_vm_names <<<"${defined:-}")
   while IFS=$'\t' read -r vm disk base; do
     is_vm_in_network "$vm" || continue
     [ -z "$VM_FILTER" ] || [ "$vm" = "$VM_FILTER" ] || continue

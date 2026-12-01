@@ -1313,6 +1313,7 @@ restore_vm() {
     fi
   fi
 
+  vm_isolation_ready || return "$(error_status unsupported)"
   stage_backup_disk "$disk_backup" "$staged" "$(dirname "$disk_backup")/base" || return 1
 
   local vm_dir="$DATACENTER_BASE/vms/$vm_name"
