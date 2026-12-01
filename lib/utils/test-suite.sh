@@ -6873,10 +6873,10 @@ test_isolation_packages_and_refusal() {
     command_exists() { :; }
     install_isolation_packages
   )
-  [ "$(cat "$t/pm")" = "$(printf '%s\n' "apt-get install -y libvirt-daemon-config-nwfilter ebtables noninteractive" \
-    "dnf install -y libvirt-daemon-config-nwfilter iptables-nft" "pacman -S --noconfirm --needed libvirt iptables" \
-    "apt-get install -y libvirt-daemon-config-nwfilter ebtables noninteractive" "apt-get update " \
-    "apt-get install -y libvirt-daemon-config-nwfilter ebtables noninteractive" "dnf install -y libvirt-daemon-config-nwfilter iptables-nft")" ] && r+="installed "
+  [ "$(cat "$t/pm")" = "$(printf '%s\n' "apt-get install -y libvirt-daemon-config-nwfilter ebtables lsof noninteractive" \
+    "dnf install -y libvirt-daemon-config-nwfilter iptables-nft lsof" "pacman -S --noconfirm --needed libvirt iptables lsof" \
+    "apt-get install -y libvirt-daemon-config-nwfilter ebtables lsof noninteractive" "apt-get update " \
+    "apt-get install -y libvirt-daemon-config-nwfilter ebtables lsof noninteractive" "dnf install -y libvirt-daemon-config-nwfilter iptables-nft lsof")" ] && r+="installed "
   [ "$(grep -c 'Could not install' <<<"$out")" = 1 ] && grep -q 'Could not install libvirt-daemon-config-nwfilter iptables-nft' <<<"$out" && r+="warned "
   out=$(
     exec 2>&1

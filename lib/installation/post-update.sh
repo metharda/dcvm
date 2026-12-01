@@ -49,8 +49,10 @@ keep_protected_vms() {
 install_isolation_packages() {
   local missing
   missing=$(isolation_missing)
+  # fix-lock needs lsof, which installs from before 1.0 lack.
+  command_exists lsof || missing="${missing:+$missing }lsof"
   [ -n "$missing" ] || return 0
-  print_info "Installing $missing for VM isolation"
+  print_info "Installing $missing"
   # shellcheck disable=SC2086 # one word per package
   case "$(distro_family)" in
   debian) DEBIAN_FRONTEND=noninteractive apt-get install -y $missing || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y $missing; } ;;
