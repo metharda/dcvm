@@ -123,7 +123,8 @@ would go over a limit is refused before anything is created.
 `max_ttl` takes a duration like `--ttl` (`90m`, `2h`, `3d`). With it set, a
 user's `create` and `create-iso` need a `--ttl` of at most that,
 `dcvm ttl <vm> <duration>` is capped at it, and `dcvm ttl <vm> off` is refused.
-It doesn't change VMs that already exist: one created without a TTL before
+A backup a user restores as a new VM (`backup restore <vm> <id> <new-name>`)
+expires after `max_ttl`; a restore over an existing VM keeps its expiry. It doesn't change VMs that already exist: one created without a TTL before
 `max_ttl` was set keeps none until its owner or an admin sets one. Admins and
 root are not limited.
 
