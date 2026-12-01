@@ -132,9 +132,9 @@ reap_expired() {
     ttl_ended "$vm" || continue
     # The server holds this lock while a user works on the VM; a busy VM waits for the next run.
     # Checked again under the lock: a dcvm ttl that renewed it meanwhile wins.
-    # delete-vm.sh also clears what a VM already gone from libvirt left: folder, static IP, port forwards.
+    # delete-vm.sh (told this lock is held) also clears what a VM already gone from libvirt left: folder, static IP, port forwards.
     exec {lockfd}>>"$locks/vm-$vm"
-    if flock -n "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) && "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
+    if flock -n "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) && DCVM_VM_LOCKS="$vm" "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
       count=$((count + 1))
       log_to_file "/var/log/dcvm-reaper.log" "deleted $vm (ttl ended $(date -d "@$expires" -Is))" 2>/dev/null
     fi

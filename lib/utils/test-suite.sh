@@ -7817,6 +7817,59 @@ test_spec_secret_long_keys() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs are called by delete-vm.sh and access.sh
+test_delete_locks_and_spares_creating() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "delete takes the VM's lock and leaves a create in progress alone (flock not installed)"
+    return
+  fi
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/run/locks" "$t/base/vms/mk" "$t/base/vms/web" "$t/fake"
+  out=$(
+    source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t" DATACENTER_BASE="$t/base"
+    unset DCVM_VM_LOCKS
+    flock() { command flock -n "${@: -1}"; }
+    virsh() { :; }
+    check_vm_exists() { return 1; }
+    get_port_mappings_file() { echo "$t/pm"; }
+    drop_port_mapping() { :; }
+    registry_set mk owner_uid=4242 state=creating
+    registry_set web owner_uid=0 state=ready
+    exec {held}>>"$t/run/locks/vm-web"
+    command flock -n "$held"
+    (delete_single_vm web >/dev/null 2>&1)
+    echo "busy-rc=$?"
+    [ -f "$t/vms/web" ] && [ -d "$t/base/vms/web" ] && echo web-kept
+    (DCVM_VM_LOCKS=web delete_single_vm web >/dev/null 2>&1)
+    echo "held-rc=$?"
+    [ ! -e "$t/vms/web" ] && [ ! -e "$t/base/vms/web" ] && echo web-gone
+    (delete_single_vm mk >/dev/null 2>&1)
+    echo "creating-rc=$?"
+    [ -f "$t/vms/mk" ] && [ -d "$t/base/vms/mk" ] && echo mk-kept
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "busy-rc=75 web-kept held-rc=0 web-gone creating-rc=75 mk-kept " ] && r+="delete "
+  printf '#!/bin/bash\necho "$DCVM_VM_LOCKS" >"%s/seen"\n' "$t" >"$t/fake/delete-vm.sh"
+  chmod +x "$t/fake/delete-vm.sh"
+  (
+    DCVM_STATE_DIR="$t"
+    eval "$(sed -n '/^reap_expired()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    SCRIPT_DIR="$t/fake"
+    virsh() { :; }
+    log_to_file() { :; }
+    registry_set old "expires=1"
+    reap_expired
+  ) >/dev/null 2>&1
+  [ "$(cat "$t/seen" 2>/dev/null)" = old ] && r+="reaper "
+  if [ "$r" = "delete reaper " ]; then
+    log_test "PASS" "delete takes the VM's lock (busy, 75) unless the server or reaper holds it, and leaves a record still being created alone (#229)"
+  else
+    log_test "FAIL" "delete takes the VM's lock (busy, 75) unless the server or reaper holds it, and leaves a record still being created alone (#229)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -8001,6 +8054,7 @@ test_common_functions() {
   test_bulk_start_stop_locks
   test_libvirt_down_is_not_missing
   test_spec_secret_long_keys
+  test_delete_locks_and_spares_creating
   test_idempotent_socket
   test_fix_lock_definition
   test_create_os_choice_and_batch

@@ -36,6 +36,11 @@ delete_leftovers() {
     print_error "VM $vm does not exist" not-found
     return 1
   fi
+  # The service's reservation for a create in progress; the service removes it if that create fails.
+  if [ "$(registry_get "$vm" state)" = creating ]; then
+    print_error "$vm is still being created; try again once that finishes" busy
+    return "$(error_status busy)"
+  fi
   port_file=$(get_port_mappings_file)
   exec {lockfd}>>"$port_file.lock"
   flock -w 30 "$lockfd" || {
@@ -60,6 +65,7 @@ delete_single_vm() {
     print_error "Invalid VM name: $VM_NAME" invalid-argument
     return "$(error_status invalid-argument)"
   fi
+  lock_vm_name "$VM_NAME" || return
   # TTL wins over protect, so the reaper can delete a protected VM whose time ran out.
   if [ "$(registry_get "$VM_NAME" protected)" = 1 ] && ! ttl_ended "$VM_NAME"; then
     print_error "$VM_NAME is protected: dcvm unprotect $VM_NAME first" denied
