@@ -188,7 +188,12 @@ read or write anyway, never a path root opens. Passwords and Tailscale keys
 travel inside the request and reach the script through a pipe, never as
 command-line arguments. The user's terminal is passed through, so prompts
 and progress look the same as for root; Ctrl-C asks the server to stop, and
-a command that changes a VM finishes safely first.
+a command that changes a VM finishes safely first. Without a terminal, a
+`create --wait` or `create-iso --wait` whose client goes away (Ctrl-C, killed)
+finishes making the VM, then stops waiting for SSH and frees the VM; the
+client exits 130. A question that holds a VM's lock (an in-place restore,
+`network vnc enable` of a running VM) waits at most 5 minutes for an answer;
+then the command stops there and exits 130 (`interrupted`).
 
 Root doesn't use the socket: `sudo -i` then `dcvm …` runs the scripts
 directly, as before. They take the same per-VM locks, so root's create,

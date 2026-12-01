@@ -184,7 +184,7 @@ for people and may change; branch on the code.
 | 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
 | 75 | Busy: another command holds the VM, or you have too many commands running; try again (`busy`) |
 | 77 | Refused: not allowed, not in the `dcvm` group, or over a quota (`denied`, `quota-exceeded`) |
-| 130 | Interrupted (Ctrl-C), or a question answered no (`interrupted`) |
+| 130 | Interrupted (Ctrl-C), or a question answered no or left unanswered for 5 minutes (`interrupted`) |
 | 128+N | Killed by signal N (143 for SIGTERM, 129 for SIGHUP) |
 
 `dcvm exec` and `dcvm ssh <vm> -- <command>` exit with the remote command's

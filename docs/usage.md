@@ -54,7 +54,8 @@ dcvm create t1 --ttl 2h --wait --json    # deleted after 2 hours; returns once S
 - `--ttl 90m|2h|3d` deletes the VM when the time is up (at most 3650d;
   checked every 5 minutes by `dcvm-reaper.timer`), even if it is protected.
   `dcvm ttl` changes it later (see [Time to live](#time-to-live)).
-- `--wait` returns only once the VM answers on SSH.
+- `--wait` returns only once the VM answers on SSH. Ctrl-C stops the wait
+  (exit 130); the VM stays.
 - `--json` prints one JSON object per VM on stdout (`api`, `name`, `state`,
   `ip`, `user`, `expires`, `ready`, `display_password`, `created`); progress
   goes to stderr.

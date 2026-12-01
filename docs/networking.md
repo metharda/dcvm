@@ -81,6 +81,13 @@ dcvm create web -f -p "$VM_PASSWORD" --shared
 ```
 
 `dcvm info <vm>` shows whether a VM is shared (`"shared"` in `--json`).
+Every change re-applies the filters of all VMs, one change at a time; changes
+that queue up behind a running one are applied together. If the VM's own
+filter can't be updated, `share` and `unshare` fail (exit 1) but keep the
+choice: the next update of the filters (anyone's `create`, `share` or
+`restore`, running the command again, or `sudo dcvm doctor --fix`) applies
+it. When only other VMs' filters fail, the command succeeds with a warning
+(admins see those VMs' names).
 
 **Requirements.** libvirt's nwfilter driver with its standard filters
 (`clean-traffic`; package `libvirt-daemon-config-nwfilter` on Debian, Ubuntu
