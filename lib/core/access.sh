@@ -13,10 +13,16 @@ show_whoami() {
   echo ""
 }
 
+# dominfo fails while libvirt is down too; a caller must not read that as the VM being gone.
+no_such_vm() {
+  virsh list --all --name >/dev/null 2>&1 || die libvirt-unavailable "libvirt is not answering; an admin can check: dcvm doctor"
+  die not-found "No VM named $1"
+}
+
 show_info() {
   local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created shared
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    die not-found "No VM named $vm"
+    no_such_vm "$vm"
   fi
   state=$(get_vm_state "$vm")
   # dcvm ssh/exec/cp connect to this address; a guest agent could name another VM's.
@@ -48,8 +54,7 @@ show_info() {
 set_protected() {
   local vm="$1" value="$2"
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    no_such_vm "$vm"
   fi
   [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
   registry_set "$vm" "protected=$value"
@@ -63,8 +68,7 @@ set_protected() {
 set_shared() {
   local vm="$1" value="$2"
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    no_such_vm "$vm"
   fi
   lock_vm_name "$vm" || return 1
   [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
@@ -83,7 +87,7 @@ set_shared() {
 vm_ttl() {
   local vm="$1" value="$2" json="$3" secs expires
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    die not-found "No VM named $vm"
+    no_such_vm "$vm"
   fi
   if [ -n "$value" ]; then
     if [ "$value" = off ]; then
@@ -224,8 +228,7 @@ set_owner() {
   require_admin
   local vm="$1" name="$2" uid
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    no_such_vm "$vm"
   fi
   uid=$(id -u "$name" 2>/dev/null) || {
     print_error "No such user: $name"

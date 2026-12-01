@@ -206,6 +206,13 @@ def vm_exists(vm):
     return domain_known(vm) is not False
 
 
+def domain_defined(vm):
+    known = domain_known(vm)
+    if known is None:
+        raise Denied("libvirt is not answering; try again later, or ask an admin to check: dcvm doctor", "libvirt-unavailable")
+    return known
+
+
 def lock(name):
     os.makedirs(os.path.join(RUN, "locks"), mode=0o700, exist_ok=True)
     fd = os.open(os.path.join(RUN, "locks", name), os.O_RDWR | os.O_CREAT, 0o600)
@@ -794,7 +801,7 @@ def stage_iso(ctx, fd, vm):
     base = read_config()["DATACENTER_BASE"]
     vm_dir = os.path.join(base, "vms", vm)
     # Users' names were checked when reserved; anyone else must not stage into (or later remove) a folder in use.
-    if not ctx.get("reserved") and (vm_exists(vm) or os.path.lexists(vm_dir)):
+    if not ctx.get("reserved") and (domain_defined(vm) or os.path.lexists(vm_dir)):
         raise Denied("VM %s already exists (or %s is left over)" % (vm, vm_dir), "exists")
     fs = os.statvfs(base)
     if fs.f_bavail * fs.f_frsize < st.st_size + 2 * 1024 ** 3:
@@ -1195,7 +1202,7 @@ def admin_vms(argv):
 
 def name_taken(vm):
     vm_dir = os.path.join(read_config()["DATACENTER_BASE"], "vms", vm)
-    if vm_exists(vm) or registry_read(vm) is not None or os.path.lexists(vm_dir):
+    if domain_defined(vm) or registry_read(vm) is not None or os.path.lexists(vm_dir):
         raise Denied("the name %s is taken" % vm, "exists")
     return vm_dir
 
@@ -1278,7 +1285,7 @@ def execute(ctx, conn, argv, req, fds):
         known = domain_known(vm) if ctx.get("staged_dir") or ctx.get("reserved") else True
         if known is None:
             say(fds.get("stderr"), "libvirt did not answer, so dcvm kept the record and folder of %s; check it with: dcvm info %s" % (vm, vm))
-            return rc or 70
+            return rc or 69
         if ctx.get("staged_dir") and not ctx.get("reserved") and not known and not DRY_RUN:
             subprocess.run(["rm", "-rf", "--", ctx["staged_dir"]])
         if ctx.get("reserved"):

@@ -4125,7 +4125,7 @@ s.run_module, s.domain_known = fake_run, lambda vm: up[0]
 ctx = user()
 r, w = os.pipe()
 rc = s.execute(ctx, None, ["create"] + s.parse_create(ctx, ["limbo", "-f"], False), {}, {"stderr": w})
-if rc == 70 and s.registry_read("limbo") and os.path.isdir(t + "/base/vms/limbo") and b"libvirt did not answer" in os.read(r, 4096):
+if rc == 69 and s.registry_read("limbo") and os.path.isdir(t + "/base/vms/limbo") and b"libvirt did not answer" in os.read(r, 4096):
     print("libvirt-down")
 s.audit(user(), ["create", "x" * 5000] + ["y"] * 100, "deny", reason="z" * 5000)
 with open(s.AUDIT) as f:
@@ -6444,7 +6444,7 @@ test_ttl_command() {
   out=$(
     DCVM_STATE_DIR="$t"
     unset DCVM_CALLER_ROLE
-    eval "$(sed -n '/^json_str()/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    eval "$(sed -n '/^json_str()/p; /^no_such_vm()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
     check_vm_exists() { [ "$1" != ghost ]; }
     is_vm_in_network() { :; }
     vm_ttl web 2h --json
@@ -6618,9 +6618,9 @@ test_info_and_connect_exit() {
   printf '#!/bin/bash\nprintf "%%s\\n" "$@" >"%s/argv"\n' "$t" >"$t/bin/ssh"
   chmod +x "$t/dcvm" "$t/bin/ssh"
   (
-    eval "$(sed -n '/^show_info()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    eval "$(sed -n '/^no_such_vm()/,/^}/p; /^show_info()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
     load_dcvm_config() { :; }
-    virsh() { return 1; }
+    virsh() { [ "$1" = list ]; }
     (main info nosuch >/dev/null 2>&1) || echo missing-fails
     (main info >/dev/null 2>&1) || echo usage-fails
   ) >"$t/out"
@@ -7756,6 +7756,44 @@ test_bulk_start_stop_locks() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317 # stubs are called by access.sh functions
+test_libvirt_down_is_not_missing() {
+  local t r="" out
+  t=$(mktemp -d)
+  out=$(
+    eval "$(sed -n '/^no_such_vm()/,/^}/p; /^show_info()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    check_vm_exists() { return 1; }
+    virsh() { return 1; }
+    json_run show_info web --json 2>/dev/null
+    echo "rc=$?"
+    json_run vm_ttl web "" --json 2>/dev/null
+    echo "rc=$?"
+    virsh() { :; }
+    json_run show_info web --json 2>/dev/null
+    echo "rc=$?"
+  )
+  [ "$(grep -c '"code":"libvirt-unavailable"' <<<"$out")" = 2 ] && [ "$(grep -c '^rc=69$' <<<"$out")" = 2 ] &&
+    grep -q '"code":"not-found"' <<<"$out" && [ "$(tail -1 <<<"$out")" = rc=1 ] && r+="bash "
+  if ! command -v python3 >/dev/null 2>&1; then
+    r+="server "
+  elif [ "$(
+    wave4_server "$t" <<'PY'
+s.domain_known = lambda vm: None
+print(code(s.name_taken, "newvm"), s.EXIT["libvirt-unavailable"])
+s.domain_known = lambda vm: False
+print(code(s.name_taken, "newvm"))
+PY
+  )" = $'libvirt-unavailable 69\nallowed' ]; then
+    r+="server "
+  fi
+  if [ "$r" = "bash server " ]; then
+    log_test "PASS" "with libvirt down, info and ttl say libvirt-unavailable (69), not not-found, and the service no longer calls every new name taken (#226)"
+  else
+    log_test "FAIL" "with libvirt down, info and ttl say libvirt-unavailable (69), not not-found, and the service no longer calls every new name taken (#226)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -7938,6 +7976,7 @@ test_common_functions() {
   test_idempotent_create_delete
   test_vm_name_not_virsh_id
   test_bulk_start_stop_locks
+  test_libvirt_down_is_not_missing
   test_idempotent_socket
   test_fix_lock_definition
   test_create_os_choice_and_batch
