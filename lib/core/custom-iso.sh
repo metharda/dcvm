@@ -485,7 +485,10 @@ build_virt_install_opts() {
   else
     VIRT_INSTALL_OPTS+=(--graphics "$GRAPHICS,listen=127.0.0.1") # VNC listens on 127.0.0.1 for security - use SSH tunnel for remote access
   fi
-  VIRT_INSTALL_OPTS+=(--os-variant "${OS_VARIANT:-detect=on,require=off}")
+  # virt-install before 3.0 (Ubuntu 20.04) has no detect=: generic there.
+  local detect=detect=on,require=off
+  [[ "$(virt-install --version 2>/dev/null)" =~ ^[12]\. ]] && detect=generic
+  VIRT_INSTALL_OPTS+=(--os-variant "${OS_VARIANT:-$detect}")
 }
 
 run_virt_install() {

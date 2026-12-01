@@ -4862,15 +4862,19 @@ test_iso_create_options() {
     ! grep -q -- '--cdrom' <<<"$opts" && r+="boot "
   opts=$(iso eval 'VM_NAME=vm DISK_PATH=/d INSTALL_ISO=/i NETWORK_NAME=n MEMORY=512 CPUS=1 DISK_SIZE=2G UEFI=true OS_VARIANT=win10 build_virt_install_opts && echo "${VIRT_INSTALL_OPTS[*]}"')
   grep -q -- '--boot uefi,hd,cdrom' <<<"$opts" && grep -q -- '--disk path=/d,format=qcow2 ' <<<"$opts" && grep -q -- '--network network=n,filterref=dcvm-new ' <<<"$opts" && r+="uefi-win "
+  printf '#!/bin/sh\necho 2.2.1\n' >"$t/bin/virt-install"
+  chmod +x "$t/bin/virt-install"
+  opts=$(PATH="$t/bin:$PATH" iso eval 'VM_NAME=vm DISK_PATH=/d INSTALL_ISO=/i NETWORK_NAME=n MEMORY=512 CPUS=1 DISK_SIZE=2G build_virt_install_opts && echo "${VIRT_INSTALL_OPTS[*]}"')
+  grep -q -- '--os-variant generic' <<<"$opts" && r+="old-virt-install "
   grep -q 'needs a value' <<<"$(timeout 5 bash -c 'source "$1/../core/custom-iso.sh" >/dev/null 2>&1; parse_args web --iso' _ "$SCRIPT_DIR" 2>&1)" && r+="no-loop "
   grep -q 'Unknown option' <<<"$(iso parse_args web --bogus)" && r+="unknown "
   grep -q 'does nothing with an ISO' <<<"$(iso parse_args web -k vim)" && [ "$(iso ttl_seconds 3650d)" = 315360000 ] &&
     ! iso ttl_seconds 99999h >/dev/null && r+="cloud-opts-ttl "
   [ "$(PATH="$t/bin:$PATH" get_vm_disk_path vm)" = /srv/vm/vm-disk.qcow2 ] && r+="disk-not-iso "
-  if [ "$r" = "boot uefi-win no-loop unknown cloud-opts-ttl disk-not-iso " ]; then
-    log_test "PASS" "ISO VMs boot disk then ISO in one definition; UEFI, Windows devices, option errors"
+  if [ "$r" = "boot uefi-win old-virt-install no-loop unknown cloud-opts-ttl disk-not-iso " ]; then
+    log_test "PASS" "ISO VMs boot disk then ISO in one definition; UEFI, Windows devices, generic OS on virt-install 2, option errors"
   else
-    log_test "FAIL" "ISO VMs boot disk then ISO in one definition; UEFI, Windows devices, option errors" "$r | $(tr '\n' ' ' <<<"$opts" | cut -c1-300)"
+    log_test "FAIL" "ISO VMs boot disk then ISO in one definition; UEFI, Windows devices, generic OS on virt-install 2, option errors" "$r | $(tr '\n' ' ' <<<"$opts" | cut -c1-300)"
   fi
   rm -rf "$t"
 }
