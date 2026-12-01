@@ -2705,10 +2705,14 @@ test_installer_network() {
   echo 'NETWORK_NAME=datacenter-net' >"$t/conf"
   inst() {
     (
-      eval "$(sed -n '/^valid_bridge_name()/p; /^unused_subnet()/,/^}/p; /^create_network()/,/^}/p; /^main()/,/^}/p; /^dcvm_init()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
+      eval "$(sed -n '/^valid_bridge_name()/p; /^unused_subnet()/,/^}/p; /^create_network()/,/^}/p; /^main()/,/^}/p; /^dcvm_init()/,/^}/p; /^preflight()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
       CONFIG_FILE="$t/conf" LOG_FILE="$t/log" NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc NETWORK_ONLY=0 NETWORK_NAME_ARG="" NETWORK_SUBNET=10.10.10
       print_status_log() { echo "[$1] $2"; }
-      check_root() { :; }
+      id() { echo 0; }
+      run_installer() {
+        preflight "$@"
+        dcvm_init
+      }
       install_required_packages() { :; }
       start_libvirtd() { :; }
       enable_ip_forwarding() { echo forwarding-on; }
@@ -2720,16 +2724,16 @@ test_installer_network() {
     ) </dev/null 2>&1
   }
   local net='create_network() { echo "net=$1 bridge=$2"; }'
-  [ "$(inst "$net" dcvm_init --network-only --network-name staging-network | grep '^net=')" = "net=staging-network bridge=virbr-stagingne" ] && r+="space "
-  [ "$(inst "$net" dcvm_init --network-only --network-name datacenter-net | grep '^net=')" = "net=datacenter-net bridge=virbr-dc" ] && r+="primary-bridge "
+  [ "$(inst "$net" run_installer --network-only --network-name staging-network | grep '^net=')" = "net=staging-network bridge=virbr-stagingne" ] && r+="space "
+  [ "$(inst "$net" run_installer --network-only --network-name datacenter-net | grep '^net=')" = "net=datacenter-net bridge=virbr-dc" ] && r+="primary-bridge "
   out=$(inst 'create_network() { echo "net=$1 subnet=$NETWORK_SUBNET"; }
     ip() { [ "$2" = -o ] && echo "2: eth0    inet 10.10.0.5/24 brd 10.10.0.255 scope global eth0"; }
-    virsh() { case $1 in net-list) printf "datacenter-net\nother\n" ;; net-dumpxml) [ "$2" = other ] && echo "ip address 10.10.1.1" ;; *) return 1 ;; esac; }' dcvm_init --network-only --network-name lab)
+    virsh() { case $1 in net-list) printf "datacenter-net\nother\n" ;; net-dumpxml) [ "$2" = other ] && echo "ip address 10.10.1.1" ;; *) return 1 ;; esac; }' run_installer --network-only --network-name lab)
   grep -qx 'net=lab subnet=10.10.2' <<<"$out" && grep -qx forwarding-on <<<"$out" && r+="own-subnet-forwarding "
   inst 'virsh() { case $1 in net-info) return 1 ;; net-define) cat "$2" >"$t/xml" ;; esac; }; uuidgen() { echo u; }' create_network n virbr-n >/dev/null
   grep -q "<bridge name='virbr-n'" "$t/xml" 2>/dev/null && ! grep -q '<mac ' "$t/xml" && r+="no-fixed-mac "
-  [ "$(inst "$net" dcvm_init --network-name=lab --network-only | grep '^net=')" = "net=lab bridge=virbr-lab" ] && r+="equals "
-  ! out=$(inst "$net" dcvm_init --network-only --network-name) && grep -q 'requires a value' <<<"$out" && r+="no-value "
+  [ "$(inst "$net" run_installer --network-name=lab --network-only | grep '^net=')" = "net=lab bridge=virbr-lab" ] && r+="equals "
+  ! out=$(inst "$net" run_installer --network-only --network-name) && grep -q 'requires a value' <<<"$out" && r+="no-value "
   ! out=$(inst 'virsh() { case $1 in net-info) return 1 ;; net-start) echo "error: bridge in use" >&2; return 1 ;; esac; }' create_network n virbr-n) &&
     grep -q 'could not start' <<<"$out" && grep -q 'bridge in use' <<<"$out" && r+="new-start-fails "
   ! out=$(inst 'virsh() { case $1 in net-info) echo "Active:         no" ;; net-list) echo " n-old  active  yes  yes" ;; net-start) return 1 ;; esac; }' create_network n virbr-n) &&
@@ -3121,6 +3125,77 @@ test_installer_checkout_trust() {
     log_test "FAIL" "installer sources only a checkout no other user can write to" "sourced: $r"
   fi
   rm -rf "$base" "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by the eval'd installer functions
+test_installer_args() {
+  local f="$SCRIPT_DIR/../installation/install-dcvm.sh" out rc r="" a call checkout
+  pre() {
+    (
+      eval "$(sed -n '/^show_usage()/,/^}/p; /^preflight()/,/^}/p' "$f")"
+      local uid=$1
+      shift
+      id() { echo "$uid"; }
+      NETWORK_ONLY=0 NETWORK_NAME_ARG=""
+      preflight "$@"
+      echo "go network-only=$NETWORK_ONLY name=$NETWORK_NAME_ARG"
+    )
+  }
+  for a in --help -h; do
+    rc=0
+    out=$(pre 1000 --network-only "$a" 2>/dev/null) || rc=$?
+    [ "$rc" = 0 ] && grep -q -- '--network-name NAME' <<<"$out" && ! grep -q '^go' <<<"$out" && r+="$a "
+  done
+  rc=0
+  out=$(pre 0 --netwrok-only 2>&1 >/dev/null) || rc=$?
+  [ "$rc" = 2 ] && grep -q 'unknown argument: --netwrok-only' <<<"$out" && grep -q '^Usage:' <<<"$out" && r+="unknown "
+  rc=0
+  out=$(pre 0 --network-name 2>&1) || rc=$?
+  [ "$rc" = 2 ] && grep -q 'requires a value' <<<"$out" && ! grep -q '^go' <<<"$out" && r+="no-value "
+  rc=0
+  out=$(pre 1000 --network-only 2>&1) || rc=$?
+  [ "$rc" = 77 ] && grep -q 'must run as root' <<<"$out" && ! grep -q '^go' <<<"$out" && r+="not-root "
+  [ "$(pre 0 --network-only --network-name=lab 2>&1)" = "go network-only=1 name=lab" ] && r+="root "
+  call=$(grep -n '^  preflight "\$@"$' "$f" | cut -d: -f1)
+  checkout=$(grep -n '^DCVM_CHECKOUT=\$(checkout_root' "$f" | cut -d: -f1)
+  [ -n "$call" ] && [ -n "$checkout" ] && [ "$call" -lt "$checkout" ] && r+="first "
+  if [ "$r" = "--help -h unknown no-value not-root root first " ]; then
+    log_test "PASS" "installer: --help exits 0, an unknown argument exits 2 with the usage, no root stops it, all before any fetch or write (#217)"
+  else
+    log_test "FAIL" "installer: --help exits 0, an unknown argument exits 2 with the usage, no root stops it, all before any fetch or write (#217)" "$r"
+  fi
+}
+
+# shellcheck disable=SC2016 # the script runs in its own bash
+test_client_json_compact() {
+  local t user root
+  t=$(mktemp -d)
+  user=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server/dcvm-client.py" "$t/sock" 2>/dev/null <<'PY'
+import importlib.util, json, os, socket, struct, sys
+spec = importlib.util.spec_from_file_location("dcvm_client", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(sys.argv[2])
+srv.listen(1)
+if os.fork() == 0:
+    conn = srv.accept()[0]
+    conn.recv(65536)
+    d = json.dumps({"v": 2, "exit": 1, "code": "not-found", "error": "you have no VM named web", "show": False}).encode()
+    conn.sendall(struct.pack(">I", len(d)) + d)
+    os._exit(0)
+c.SOCKET = sys.argv[2]
+c.main(["info", "web", "--json"])
+PY
+  )
+  root=$(bash -c 'source "$1/../utils/common.sh" >/dev/null 2>&1; json_run die not-found "you have no VM named web" 2>/dev/null' _ "$SCRIPT_DIR")
+  if [ "$user" = "$root" ] && [ "$root" = '{"api":1,"error":{"code":"not-found","message":"you have no VM named web"}}' ]; then
+    log_test "PASS" "a --json error through the socket is byte for byte root's local output (#203)"
+  else
+    log_test "FAIL" "a --json error through the socket is byte for byte root's local output (#203)" "user: $user | root: $root"
+  fi
+  rm -rf "$t"
 }
 
 # shellcheck disable=SC2317 # stubs
@@ -7602,6 +7677,7 @@ test_common_functions() {
   test_ttl_policy
   test_info_and_connect_exit
   test_json_contract
+  test_client_json_compact
   test_fix_lock_definition
   test_create_os_choice_and_batch
   test_storage_cleanup_reports
@@ -7628,6 +7704,7 @@ test_common_functions() {
   test_disable_root_and_nfs_subnet
   test_installer_starts_dcvm_vms_only
   test_installer_checkout_trust
+  test_installer_args
   test_uninstall_exact_matches
   test_uninstall_root_and_leftovers
   test_network_name_exact

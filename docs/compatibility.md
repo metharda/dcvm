@@ -151,7 +151,7 @@ A `--json` command that fails prints one error object on stdout instead of
 its result, and exits with the status for its code:
 
 ```json
-{"api": 1, "error": {"code": "not-found", "message": "you have no VM named web"}}
+{"api":1,"error":{"code":"not-found","message":"you have no VM named web"}}
 ```
 
 The one exception: `create --wait --json` whose VM was made but didn't answer

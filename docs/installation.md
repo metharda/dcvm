@@ -51,6 +51,24 @@ DCVM_REPO_SLUG=you/dcvm DCVM_REPO_BRANCH=my-branch \
   bash -c "$(curl -fsSL https://raw.githubusercontent.com/you/dcvm/my-branch/lib/installation/install-dcvm.sh)"
 ```
 
+### Installer options
+
+| Option | What it does |
+| :----- | :----------- |
+| `--network-only` | Only create the dcvm network and turn on IP forwarding (for a network that was removed) |
+| `--network-name NAME` | With `--network-only`: create the network `NAME` instead, with its own bridge and a free subnet (also `--network-name=NAME`) |
+| `-h`, `--help` | Print the options and exit |
+
+To pass an option to the one-liner, put `_` before it:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/metharda/dcvm/main/lib/installation/install-dcvm.sh)" _ --network-only
+```
+
+The installer checks its arguments and that it runs as root before it
+downloads or writes anything. An unknown argument prints the options and exits
+with status 2; a run without root stops with status 77.
+
 ## Manual Installation
 
 ### 1. Check Virtualization Support

@@ -25,7 +25,8 @@ SECRET_ENV = {"DCVM_PASSWORD": "password", "DCVM_ROOT_PASSWORD": "root_password"
 
 
 def envelope(code, msg):
-    print(json.dumps({"api": API, "error": {"code": code, "message": msg}}), flush=True)
+    # Compact, so a user's output through the socket is byte for byte root's local output.
+    print(json.dumps({"api": API, "error": {"code": code, "message": msg}}, separators=(",", ":")), flush=True)
 
 
 def fail(msg, code="invalid-argument"):

@@ -17,8 +17,9 @@ history, so the commit or PR is listed for each release.
 - `dcvm ttl <vm> <90m|2h|3d>` renews a VM's expiry from now, `dcvm ttl <vm> off` removes it and `dcvm ttl <vm>` shows it (`--json` too); users can do this on their own VMs (#206)
 - `max_ttl` in `/etc/dcvm/limits.conf` (global or `user.<name>.max_ttl`, e.g. `7d`): users' VMs then need a `--ttl` of at most that, renewals are capped and `dcvm ttl <vm> off` is refused (#206)
 - Every `--json` output carries `"api": 1`; `dcvm version --json` prints the version, the API level and the optional features (`extensions`) (#203)
-- A `--json` command that fails prints `{"api": 1, "error": {"code": "...", "message": "..."}}` on stdout, with a fixed error code such as `not-found`, `denied` or `quota-exceeded` (#204)
+- A `--json` command that fails prints `{"api":1,"error":{"code":"...","message":"..."}}` on stdout, with a fixed error code such as `not-found`, `denied` or `quota-exceeded` (#204)
 - `dcvm share <vm>` and `dcvm unshare <vm>`, and `--shared` for `create` and `create-iso`: a shared VM accepts connections from every user's VMs; users can share their own VMs (#208)
+- `install-dcvm.sh --help` (or `-h`) lists the installer's options (#217)
 
 ### Changed
 
@@ -34,6 +35,8 @@ history, so the commit or PR is listed for each release.
 - An admin's `backup import` without a new name, and root's own `backup restore` and `backup import`, wait for the VM's lock, so they can't race a user's command on the same VM (#209)
 - Restoring a VM made from a user's ISO keeps the staged ISO on the user's disk quota (#210)
 - The reaper no longer deletes a VM whose TTL was renewed while it waited for the VM's lock (#206)
+- The installer refuses an unknown argument (it prints the usage and exits 2) instead of starting an install, and stops at once when not run as root, before it downloads or writes anything (#217)
+- A `--json` error a group user gets through the socket is byte for byte what root gets locally: compact, without spaces after `:` and `,` (#204)
 
 ### Security
 
