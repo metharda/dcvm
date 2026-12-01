@@ -5497,17 +5497,17 @@ test_delete_port_lock() {
       get_vm_mac() { echo 52:54:00:00:00:01; }
       get_vm_disk_path() { :; }
       get_port_mappings_file() { echo "$t/port-mappings.txt"; }
-      cleanup_port_forwarding_for_vm() { :; }
+      cleanup_port_forwarding_for_vm() { (command flock -n "$t/port-mappings.txt.lock" true) || echo fwd >>"$t/unlocked"; }
       sleep() { :; }
       "$1" vm1
     ) >/dev/null 2>&1
   }
   touch "$t/reg"
   run_delete delete_single_vm 'check_vm_exists() { :; }'
-  [ "$(tr '\n' ' ' <"$t/unlocked" 2>/dev/null)" = "stop dhcp " ] && ! grep -q '^vm1 ' "$t/port-mappings.txt" && r+="released "
+  [ "$(tr '\n' ' ' <"$t/unlocked" 2>/dev/null)" = "stop fwd dhcp " ] && ! grep -q '^vm1 ' "$t/port-mappings.txt" && r+="released "
   run_delete delete_single_vm 'check_vm_exists() { :; }; flock() { return 1; }'
   rc=$?
-  [ "$rc" = 75 ] && [ ! -e "$t/stopped" ] && grep -q '^vm1 ' "$t/port-mappings.txt" && r+="single-busy "
+  [ "$rc" = 75 ] && grep -q '^vm1 ' "$t/port-mappings.txt" && r+="single-busy "
   run_delete delete_leftovers 'flock() { return 1; }'
   rc=$?
   [ "$rc" = 75 ] && grep -q '^vm1 ' "$t/port-mappings.txt" && r+="leftovers-busy "
@@ -5521,9 +5521,9 @@ test_delete_port_lock() {
   rc=$?
   [ "$rc" = 75 ] && r+="ports-busy "
   if [ "$r" = "released single-busy leftovers-busy ports-busy " ]; then
-    log_test "PASS" "a port-mappings lock that stays taken makes delete and ports exit 75 (busy) before changing anything; delete holds it only for the forwards, not through shutdown and DHCP cleanup (#239)"
+    log_test "PASS" "a port-mappings lock that stays taken makes delete and ports exit 75 (busy) before changing the forwards; delete takes it after the shutdown and holds it only for the forwards, not through DHCP cleanup (#239)"
   else
-    log_test "FAIL" "a port-mappings lock that stays taken makes delete and ports exit 75 (busy) before changing anything; delete holds it only for the forwards, not through shutdown and DHCP cleanup (#239)" "$r"
+    log_test "FAIL" "a port-mappings lock that stays taken makes delete and ports exit 75 (busy) before changing the forwards; delete takes it after the shutdown and holds it only for the forwards, not through DHCP cleanup (#239)" "$r"
   fi
   rm -rf "$t"
 }
@@ -6486,13 +6486,37 @@ test_refresh_vm_filters_own_vm_and_merge() {
     (refresh_vm_filters b1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
     wait
     [ "$(wc -l <"$t/lists")" -eq 2 ] && [ "$(grep -c ok "$t/rcs")" -eq 3 ] && echo merged
+    # b1 fails in every run: refreshes of a1 queued behind one still merge.
+    flock() {
+      [ "$1" != -w ] || echo "$2" >>"$t/waits"
+      command flock "$@"
+    }
+    rm -f "$t/lists" "$t/rcs"
+    (SLOW=1 FAIL_UPDATE=b1 refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    for _ in $(seq 50); do [ -s "$t/lists" ] && break || sleep 0.1; done
+    (FAIL_UPDATE=b1 refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    (FAIL_UPDATE=b1 refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    wait
+    [ "$(wc -l <"$t/lists")" -eq 2 ] && [ "$(grep -c ok "$t/rcs")" -eq 3 ] && echo merged-past-failure
+    awk '$1 < 600 { bad = 1 } END { exit bad || !NR }' "$t/waits" && echo long-wait
+    # A later run that failed b1 serves a waiter for a1 (with the warning), but not one for b1 or for all VMs.
+    l="$t/state/run/locks"
+    rm -f "$t/lists"
+    echo 9 >"$l/nic-filters.run" && echo "99 b1" >"$l/nic-filters.done"
+    FAIL_UPDATE=b1 refresh_vm_filters a1 2>"$t/err" && [ ! -e "$t/lists" ] && grep -q 'network filters of: b1 ' "$t/err" && echo skip-warns
+    FAIL_UPDATE=b1 refresh_vm_filters b1 2>/dev/null
+    [ -e "$t/lists" ] && echo own-failed-runs
+    rm -f "$t/lists"
+    echo "99 b1" >"$l/nic-filters.done"
+    FAIL_UPDATE=b1 refresh_vm_filters 2>/dev/null
+    [ -e "$t/lists" ] && echo all-runs
   )
   grep -qF 'refresh_vm_filters "$VM_NAME" ||' "$SCRIPT_DIR/../core/create-vm.sh" && grep -qF 'refresh_vm_filters "$VM_NAME" ||' "$SCRIPT_DIR/../core/custom-iso.sh" &&
     grep -qF 'refresh_vm_filters "$vm_name" ||' "$SCRIPT_DIR/../storage/backup.sh" && r+=" callers"
-  if [ "$(tr '\n' ' ' <<<"$r")" = "own-ok own-fails all-fails user-unnamed noname-fails own-noname-fails merged callers " ]; then
-    log_test "PASS" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), and refreshes queued behind a running one merge (#238)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "own-ok own-fails all-fails user-unnamed noname-fails own-noname-fails merged merged-past-failure long-wait skip-warns own-failed-runs all-runs callers " ]; then
+    log_test "PASS" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), refreshes queued behind a running one merge even while another VM keeps failing, and the lock wait is long (#238)"
   else
-    log_test "FAIL" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), and refreshes queued behind a running one merge (#238)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), refreshes queued behind a running one merge even while another VM keeps failing, and the lock wait is long (#238)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -8910,6 +8934,31 @@ test_spec_secret_long_keys() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317,SC1091 # globals and stubs are read by the extracted lines of create-vm.sh
+test_create_root_env_secrets() {
+  local r=""
+  sec() {
+    (
+      source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+      read_dcvm_secrets() { :; }
+      eval "$1"
+      eval "$(sed -n '/^  read_dcvm_secrets$/,/DCVM_SECRET_TAILSCALE_AUTHKEY/p' "$SCRIPT_DIR/../core/create-vm.sh")"
+      echo "$FLAG_ROOT_PASSWORD/$FLAG_ENABLE_ROOT/$FLAG_TAILSCALE_AUTHKEY"
+    )
+  }
+  export DCVM_ROOT_PASSWORD=rp DCVM_TAILSCALE_AUTHKEY=tskey-env
+  [ "$(DCVM_CALLER_ROLE=root sec 'FLAG_OS=4')" = "rp/y/tskey-env" ] && r+="root-env "
+  [ "$(DCVM_CALLER_ROLE=root sec 'FLAG_ROOT_PASSWORD=flag FLAG_TAILSCALE_AUTHKEY=tskey-flag')" = "flag//tskey-flag" ] && r+="flag-wins "
+  [ "$(DCVM_CALLER_ROLE=root sec 'FLAG_OS=/srv/iso/x.iso')" = "//" ] && r+="iso-ignores "
+  [ "$(DCVM_CALLER_ROLE=user sec 'FLAG_OS=4')" = "//" ] && r+="user-ignores "
+  unset DCVM_ROOT_PASSWORD DCVM_TAILSCALE_AUTHKEY
+  if [ "$r" = "root-env flag-wins iso-ignores user-ignores " ]; then
+    log_test "PASS" "root's own create reads DCVM_ROOT_PASSWORD (enabling root, as -r does) and DCVM_TAILSCALE_AUTHKEY, a flag wins, and an ISO create or a user's module ignores them (#244)"
+  else
+    log_test "FAIL" "root's own create reads DCVM_ROOT_PASSWORD (enabling root, as -r does) and DCVM_TAILSCALE_AUTHKEY, a flag wins, and an ISO create or a user's module ignores them (#244)" "$r"
+  fi
+}
+
 # shellcheck disable=SC2317,SC2034 # stubs are called by delete-vm.sh and access.sh
 test_delete_locks_and_spares_creating() {
   if ! command -v flock >/dev/null 2>&1; then
@@ -9406,6 +9455,7 @@ test_common_functions() {
   test_bulk_start_stop_locks
   test_libvirt_down_is_not_missing
   test_spec_secret_long_keys
+  test_create_root_env_secrets
   test_delete_locks_and_spares_creating
   test_busy_and_protected_statuses
   test_server_numbers_and_restore_target
