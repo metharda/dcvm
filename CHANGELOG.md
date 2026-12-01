@@ -42,6 +42,7 @@ history, so the commit or PR is listed for each release.
 - The reaper no longer deletes a VM whose TTL was renewed while it waited for the VM's lock (#206)
 - The installer refuses an unknown argument (it prints the usage and exits 2) instead of starting an install, and stops at once when not run as root, before it downloads or writes anything (#217)
 - A `--json` error a group user gets through the socket is byte for byte what root gets locally: compact, without spaces after `:` and `,` (#204)
+- `dcvm start|stop|restart --all` takes each VM's lock and skips (and names) a VM another command is using, such as a backup copying its disk, then exits 1; `start|stop|restart <vm>` run as root waits for the VM's lock too (#225)
 
 ### Security
 

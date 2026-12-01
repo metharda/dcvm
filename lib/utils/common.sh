@@ -1600,7 +1600,7 @@ lock_vm_name() {
   local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   [ -z "${VM_LOCK_FD:-}" ] || exec {VM_LOCK_FD}>&-
-  if mkdir -p -m 700 "$locks" && exec {VM_LOCK_FD}>>"$locks/vm-$1" && flock -w 30 "$VM_LOCK_FD"; then
+  if mkdir -p -m 700 "$locks" && exec {VM_LOCK_FD}>>"$locks/vm-$1" && flock -w "${2:-30}" "$VM_LOCK_FD"; then
     return 0
   fi
   print_error "Another operation on $1 is still running; try again in a moment" busy

@@ -28,12 +28,20 @@ vms_in_state() {
   done
 }
 
+# A backup or restore holds the VM's lock while it copies the disk; starting or stopping the VM then would spoil the copy.
+lock_or_skip() {
+  lock_vm_name "$1" 5 2>/dev/null && return 0
+  ui_step warn "$1" "skipped: another dcvm command is working on it; try again when it is done"
+  return 1
+}
+
 run_on_vms() {
   local title="$1" action="$2" label="$3" vms="$4" vm ok=0 n
   n=$(grep -c . <<<"$vms" || true)
   ui_title "$title" "$(plural "$n" VM)"
   while read -r vm; do
     [ -n "$vm" ] || continue
+    lock_or_skip "$vm" || continue
     if [ "$action" = start ] && ! prepare_vm_disk "$vm" "$vm"; then
       ui_step fail "$vm" "not started (base image, see above)"
       continue
@@ -91,7 +99,7 @@ start_vms() {
   local target="$1"
 
   if [ "$target" = --all ]; then
-    local vms
+    local vms rc=0
     vms=$(vms_in_state "shut off")
     if [ -z "$vms" ]; then
       echo ""
@@ -99,9 +107,10 @@ start_vms() {
       echo ""
       return 0
     fi
-    run_on_vms "Starting VMs" start "started" "$vms"
+    run_on_vms "Starting VMs" start "started" "$vms" || rc=1
     echo -e "  ${DIM}They boot in under a minute; then $(ports_hint) makes them reachable from other machines.${NC}"
     echo ""
+    return $rc
   else
     if ! check_vm_exists "$target"; then
       not_found "$target"
@@ -130,7 +139,7 @@ stop_vms() {
   local target="$1" force="${2:-false}"
 
   if [ "$target" = --all ]; then
-    local vms
+    local vms rc=0
     vms=$(vms_in_state running)
     if [ -z "$vms" ]; then
       echo ""
@@ -138,9 +147,10 @@ stop_vms() {
       echo ""
       return 0
     fi
-    run_on_vms "Stopping VMs" shutdown "shutting down" "$vms"
+    run_on_vms "Stopping VMs" shutdown "shutting down" "$vms" || rc=1
     echo -e "  ${DIM}A clean shutdown takes a few seconds; dcvm list shows when they are off.${NC}"
     echo ""
+    return $rc
   else
     if ! check_vm_exists "$target"; then
       not_found "$target"
@@ -184,10 +194,12 @@ restart_vms() {
     local vm
     while read -r vm; do
       [ -n "$vm" ] || continue
+      lock_or_skip "$vm" || { rc=1 && continue; }
       if restart_vm "$vm"; then ui_step ok "$vm" "restarting"; else ui_step fail "$vm" "restart failed" && rc=1; fi
     done <<<"$running"
     while read -r vm; do
       [ -n "$vm" ] || continue
+      lock_or_skip "$vm" || { rc=1 && continue; }
       if prepare_vm_disk "$vm" "$vm" && virsh start "$vm" >/dev/null 2>&1; then ui_step ok "$vm" "was off, started"; else ui_step fail "$vm" "not started" && rc=1; fi
     done <<<"$stopped"
     echo -e "  ${DIM}They boot in under a minute; then $(ports_hint) makes them reachable from other machines.${NC}"
@@ -322,6 +334,9 @@ main() {
       { [ "$force" = true ] && [ "$every" = true ]; }; then
       print_error "Usage: dcvm $cmd <vm> | --all$([ "$cmd" = stop ] && echo ", or dcvm stop <vm> --force")"
       exit 1
+    fi
+    if [ "$every" = false ] && safe_vm_name "${args[0]}"; then
+      lock_vm_name "${args[0]}" || exit
     fi
     "${cmd}_vms" "${args[0]:---all}" "$force"
     ;;

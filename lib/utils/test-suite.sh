@@ -7711,6 +7711,51 @@ PY
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs are called by vm-manager.sh
+test_bulk_start_stop_locks() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "start/stop/restart --all skip a VM another command holds (flock not installed)"
+    return
+  fi
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/run/locks"
+  out=$(
+    source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t"
+    unset DCVM_VM_LOCKS
+    load_dcvm_config() { :; }
+    flock() { command flock -n "${@: -1}"; }
+    virsh() { echo "virsh $*" >>"$t/calls"; }
+    prepare_vm_disk() { :; }
+    restart_vm() { echo "restart $1" >>"$t/calls"; }
+    vms_in_state() { printf 'web\n%s\n' "$([ "$1" = running ] && echo db || echo off1)"; }
+    exec {held}>>"$t/run/locks/vm-web"
+    command flock -n "$held"
+    (main start --all 2>&1)
+    echo "start-rc=$?"
+    (main stop --all 2>&1)
+    echo "stop-rc=$?"
+    (main restart --all 2>&1)
+    echo "restart-rc=$?"
+    stop_vms() { echo "stop_vms $*"; }
+    (main stop web 2>&1)
+    echo "single-rc=$?"
+    (DCVM_VM_LOCKS=web main stop web 2>&1)
+    echo "server-rc=$?"
+  )
+  [ "$(sort "$t/calls" | tr '\n' ' ')" = "restart db virsh shutdown db virsh start off1 virsh start off1 " ] && r+="others-run "
+  [ "$(grep -c 'web.*skipped' <<<"$out")" = 4 ] && grep -qx start-rc=1 <<<"$out" && grep -qx stop-rc=1 <<<"$out" && grep -qx restart-rc=1 <<<"$out" && r+="skipped "
+  grep -qx single-rc=75 <<<"$out" && r+="single-busy "
+  [ "$(grep -cx 'stop_vms web false' <<<"$out")" = 1 ] && grep -qx server-rc=0 <<<"$out" && r+="server-held "
+  if [ "$r" = "others-run skipped single-busy server-held " ]; then
+    log_test "PASS" "start/stop/restart --all skip (and report) a VM another command holds and fail; one VM waits for its lock unless the server holds it (#225)"
+  else
+    log_test "FAIL" "start/stop/restart --all skip (and report) a VM another command holds and fail; one VM waits for its lock unless the server holds it (#225)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400) | $(tr '\n' ' ' <"$t/calls")"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -7892,6 +7937,7 @@ test_common_functions() {
   test_client_json_compact
   test_idempotent_create_delete
   test_vm_name_not_virsh_id
+  test_bulk_start_stop_locks
   test_idempotent_socket
   test_fix_lock_definition
   test_create_os_choice_and_batch
