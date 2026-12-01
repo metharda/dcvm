@@ -32,6 +32,7 @@ history, so the commit or PR is listed for each release.
 - A VM with an address set by hand inside the guest (an ISO install without `--ip`) has no network once it is filtered: give it DHCP, or record the address (see docs/networking.md) (#208)
 - `dcvm delete` exits 77 for a protected VM (also as root), 69 when libvirt doesn't answer and 2 for a bad name or usage, instead of 1 (#207)
 - A user at their VM quota who retries a create of their own VM no longer gets `quota-exceeded` (#207)
+- An invalid VM name in `create` and `create-iso` exits 2 (`invalid-argument`) instead of 1 (#218)
 
 ### Fixed
 
@@ -46,6 +47,7 @@ history, so the commit or PR is listed for each release.
 
 - A VM whose SSH never answers no longer keeps the first cloud-init seed (password hashes, keys) attached: dcvm swaps in the copy without `user-data` after 30 minutes anyway (#211)
 - VMs of different owners can no longer reach each other on the dcvm network, at the IP or the Ethernet level; a user's own VMs, and root's, still reach each other. Every VM gets a libvirt network filter that also stops it from using another address (IP, MAC or ARP) than its own. `self-update`, the installer and `dcvm doctor --fix` put existing VMs under it; a running VM on DHCP has its link cut for 5 seconds then (#208)
+- A VM name that is all digits or shaped like a UUID is refused: virsh reads such a name as another VM's ID or UUID, so `stop`, `console` or `delete` of a VM named `005` could act on another user's VM (#218)
 
 ## [0.9.13] - 2026-11-25
 

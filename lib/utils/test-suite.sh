@@ -7656,6 +7656,61 @@ test_create_undo_and_name_lock() {
   rm -rf "$t"
 }
 
+# Loads dcvm-server.py with its state in $2 and runs the Python on stdin against it as s.
+wave4_server() {
+  python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" "$1" 2>&1 <<PY
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("srv", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+os.makedirs(t + "/h/vms", exist_ok=True)
+with open(t + "/conf", "w") as f:
+    f.write('DATACENTER_BASE="%s/base"\n' % t)
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def code(f, *a):
+    try:
+        f(*a)
+        return "allowed"
+    except s.Denied as e:
+        return e.code
+$(cat)
+PY
+}
+
+# shellcheck disable=SC2317 # helpers run in subshells
+test_vm_name_not_virsh_id() {
+  local t r="" uuid=550e8400-e29b-41d4-a716-446655440000
+  t=$(mktemp -d)
+  ! (validate_vm_name 005) 2>/dev/null && ! (validate_vm_name "$uuid") 2>/dev/null && ! (validate_vm_name "${uuid//-/}") 2>/dev/null &&
+    (validate_vm_name 1web && validate_vm_name web-005 && validate_vm_name deadbeef) >/dev/null 2>&1 && r+="bash "
+  (DCVM_ERROR_FILE="$t/err" && validate_vm_name 123) 2>/dev/null
+  [ "$(head -1 "$t/err")" = invalid-argument ] && grep -q "ID or UUID" "$t/err" && r+="why "
+  ! safe_vm_name 005 && ! registry_file "${uuid^^}" >/dev/null && safe_vm_name web && r+="registry "
+  if command -v python3 >/dev/null 2>&1; then
+    [ "$(
+      wave4_server "$t" <<PY
+names = ["005", "$uuid", "${uuid//-/}", "${uuid^^}"]
+print(all(code(s.new_vm_name, n) == code(s.own_vm, user(), n) == "invalid-argument" for n in names)
+      and code(s.new_vm_name, "1web") == code(s.new_vm_name, "web-005") == "allowed")
+try:
+    s.new_vm_name("005")
+except s.Denied as e:
+    print("UUID" in str(e))
+PY
+    )" = $'True\nTrue' ] && r+="server "
+  else
+    r+="server "
+  fi
+  if [ "$r" = "bash why registry server " ]; then
+    log_test "PASS" "VM names that are all digits or shaped like a UUID are refused (virsh would read them as another VM's ID or UUID) (#218)"
+  else
+    log_test "FAIL" "VM names that are all digits or shaped like a UUID are refused (virsh would read them as another VM's ID or UUID) (#218)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -7836,6 +7891,7 @@ test_common_functions() {
   test_json_contract
   test_client_json_compact
   test_idempotent_create_delete
+  test_vm_name_not_virsh_id
   test_idempotent_socket
   test_fix_lock_definition
   test_create_os_choice_and_batch

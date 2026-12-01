@@ -1766,7 +1766,7 @@ main() {
   fi
 
   if ! validate_vm_name_list "$VM_NAME"; then
-    exit 1
+    exit "$(error_status invalid-argument)"
   fi
 
   if [ -n "$ADDITIONAL_PACKAGES" ] && ! validate_package_list "$ADDITIONAL_PACKAGES"; then
@@ -1809,7 +1809,7 @@ main() {
     VM_NAME=$(trim_whitespace "${VM_NAMES[$i]}")
     [ -z "$VM_NAME" ] && continue
     if ! validate_vm_name "$VM_NAME"; then
-      exit 1
+      exit "$(error_status invalid-argument)"
     fi
     lock_vm_name "$VM_NAME" || exit
     if check_vm_exists "$VM_NAME"; then

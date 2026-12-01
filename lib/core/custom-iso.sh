@@ -599,7 +599,7 @@ main() {
     show_usage
     exit 1
   fi
-  validate_vm_name "$VM_NAME" || exit 1
+  validate_vm_name "$VM_NAME" || exit "$(error_status invalid-argument)"
 
   check_iso_dependencies
   # Before later steps change them (check_iso_accessibility can turn on --copy-iso).

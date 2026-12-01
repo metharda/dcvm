@@ -42,7 +42,8 @@ ROLE_MAP = {}
 
 DEFAULT_LIMITS = {"vms": 5, "vcpus": 8, "memory_mb": 16384, "disk_gb": 200, "max_ttl": None}
 
-NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{2,63}\Z")
+# virsh reads a domain argument as an ID, then a UUID (32 hex digits, dashes anywhere), before a name, even after --.
+NAME = re.compile(r"^(?![0-9]+\Z)(?!(-*[0-9A-Fa-f]){32}-*\Z)[A-Za-z0-9_][A-Za-z0-9_-]{2,63}\Z")
 RESERVED = {"all", "latest", "help"}
 BACKUP_ID = re.compile(r"^([0-9]{8}_[0-9]{6}|[0-9]{2}\.[0-9]{2}\.[0-9]{4}(-[0-9]+)?|latest)\Z")
 SIZE = re.compile(r"^[1-9][0-9]{0,4}[GgMmTt]\Z")
@@ -347,7 +348,8 @@ def new_vm_name(vm):
     if "," in vm:
         raise Denied("create one VM per command", "invalid-argument")
     if not NAME.match(vm) or vm in RESERVED:
-        raise Denied("invalid VM name: %s (3-64 letters, digits, - or _, not starting with -)" % vm, "invalid-argument")
+        raise Denied("invalid VM name: %s (3-64 letters, digits, - or _, not starting with -; not all digits or shaped like a UUID, "
+                     "which virsh would read as another VM's ID or UUID)" % vm, "invalid-argument")
     return vm
 
 
