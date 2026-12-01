@@ -298,9 +298,9 @@ create_spec() {
     "$ip" "$FLAG_USERNAME" "${ADDITIONAL_PACKAGES//[[:space:]]/}" "$root" "$ssh_key" "$FLAG_GRAPHICS" "$FLAG_UEFI" "$FLAG_TTL" "$FLAG_SHARED"
 }
 
-# Length-prefixed, so no two different sets of secrets join to the same text.
+# Length-prefixed, so no two different sets of secrets join to the same text; a digest, as openssl passwd reads only 256 bytes.
 create_secrets() {
-  printf '%s:%s%s:%s%s' "${#FLAG_PASSWORD}" "$FLAG_PASSWORD" "${#FLAG_ROOT_PASSWORD}" "$FLAG_ROOT_PASSWORD" "$FLAG_TAILSCALE_AUTHKEY"
+  printf '%s:%s%s:%s%s' "${#FLAG_PASSWORD}" "$FLAG_PASSWORD" "${#FLAG_ROOT_PASSWORD}" "$FLAG_ROOT_PASSWORD" "$FLAG_TAILSCALE_AUTHKEY" | sha256sum | cut -d' ' -f1
 }
 
 # An older host's osinfo-db lacks newer releases (Ubuntu 20.04 has no debian13): use the newest one it knows.
@@ -1776,7 +1776,7 @@ main() {
   fi
 
   if ! validate_vm_name_list "$VM_NAME"; then
-    exit 1
+    exit "$(error_status invalid-argument)"
   fi
 
   if [ -n "$ADDITIONAL_PACKAGES" ] && ! validate_package_list "$ADDITIONAL_PACKAGES"; then
@@ -1819,7 +1819,7 @@ main() {
     VM_NAME=$(trim_whitespace "${VM_NAMES[$i]}")
     [ -z "$VM_NAME" ] && continue
     if ! validate_vm_name "$VM_NAME"; then
-      exit 1
+      exit "$(error_status invalid-argument)"
     fi
     lock_vm_name "$VM_NAME" || exit
     if check_vm_exists "$VM_NAME"; then

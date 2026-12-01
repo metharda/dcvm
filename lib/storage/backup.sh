@@ -1232,7 +1232,7 @@ restore_vm() {
   local start_error=""
 
   # Checked before the name reaches the lock file: an import's name comes from the archive.
-  validate_vm_name "$vm_name" && lock_vm_name "$vm_name" || return 1
+  validate_vm_name "$vm_name" && lock_vm_name "$vm_name" || return
 
   if [ "$vm_name" != "$source_name" ]; then
     print_info "Starting restore of '$source_name' backup as new VM: $vm_name"
@@ -1294,8 +1294,8 @@ restore_vm() {
   if check_vm_exists "$vm_name"; then
     vm_exists=true
     if [ "$(registry_get "$vm_name" protected)" = 1 ]; then
-      print_error "$vm_name is protected: dcvm unprotect $vm_name first"
-      return 1
+      print_error "$vm_name is protected: dcvm unprotect $vm_name first" denied
+      return "$(error_status denied)"
     fi
     vm_state=$(get_vm_state "$vm_name")
     print_warning "VM '$vm_name' already exists (state: $vm_state)"

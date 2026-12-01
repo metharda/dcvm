@@ -42,7 +42,8 @@ ROLE_MAP = {}
 
 DEFAULT_LIMITS = {"vms": 5, "vcpus": 8, "memory_mb": 16384, "disk_gb": 200, "max_ttl": None}
 
-NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{2,63}\Z")
+# virsh reads a domain argument as an ID, then a UUID (32 hex digits, dashes anywhere), before a name, even after --.
+NAME = re.compile(r"^(?![0-9]+\Z)(?!(-*[0-9A-Fa-f]){32}-*\Z)[A-Za-z0-9_][A-Za-z0-9_-]{2,63}\Z")
 RESERVED = {"all", "latest", "help"}
 BACKUP_ID = re.compile(r"^([0-9]{8}_[0-9]{6}|[0-9]{2}\.[0-9]{2}\.[0-9]{4}(-[0-9]+)?|latest)\Z")
 SIZE = re.compile(r"^[1-9][0-9]{0,4}[GgMmTt]\Z")
@@ -205,6 +206,13 @@ def vm_exists(vm):
     return domain_known(vm) is not False
 
 
+def domain_defined(vm):
+    known = domain_known(vm)
+    if known is None:
+        raise Denied("libvirt is not answering; try again later, or ask an admin to check: dcvm doctor", "libvirt-unavailable")
+    return known
+
+
 def lock(name):
     os.makedirs(os.path.join(RUN, "locks"), mode=0o700, exist_ok=True)
     fd = os.open(os.path.join(RUN, "locks", name), os.O_RDWR | os.O_CREAT, 0o600)
@@ -229,7 +237,7 @@ def limits_for(user):
                 k, _, v = line.partition("=")
                 k, v = k.strip(), v.strip()
                 prefix, _, name = k.rpartition(".")
-                if name != "max_ttl" and v.isdigit():
+                if name != "max_ttl" and re.fullmatch(r"[0-9]+", v):
                     v = int(v)
                 elif name != "max_ttl" or not ttl_seconds(v):
                     continue
@@ -347,7 +355,8 @@ def new_vm_name(vm):
     if "," in vm:
         raise Denied("create one VM per command", "invalid-argument")
     if not NAME.match(vm) or vm in RESERVED:
-        raise Denied("invalid VM name: %s (3-64 letters, digits, - or _, not starting with -)" % vm, "invalid-argument")
+        raise Denied("invalid VM name: %s (3-64 letters, digits, - or _, not starting with -; not all digits or shaped like a UUID, "
+                     "which virsh would read as another VM's ID or UUID)" % vm, "invalid-argument")
     return vm
 
 
@@ -370,13 +379,13 @@ def parse_create(ctx, args, iso_mode):
             raise Denied("%s does nothing with an ISO: the installer sets up the OS" % opt, "invalid-argument")
         elif opt in ("-m", "--memory"):
             v, i = take_value(args, i, opt)
-            if not v.isdigit() or not 512 <= int(v) <= 1048576:
+            if not re.fullmatch(r"[0-9]+", v) or not 512 <= int(v) <= 1048576:
                 raise Denied("--memory must be MB between 512 and 1048576", "invalid-argument")
             memory = int(v)
             out += ["-m", v]
         elif opt in ("-c", "--cpus"):
             v, i = take_value(args, i, opt)
-            if not v.isdigit() or not 1 <= int(v) <= 256:
+            if not re.fullmatch(r"[0-9]+", v) or not 1 <= int(v) <= 256:
                 raise Denied("--cpus must be a number between 1 and 256", "invalid-argument")
             cpus = int(v)
             out += ["-c", v]
@@ -794,7 +803,7 @@ def stage_iso(ctx, fd, vm):
     base = read_config()["DATACENTER_BASE"]
     vm_dir = os.path.join(base, "vms", vm)
     # Users' names were checked when reserved; anyone else must not stage into (or later remove) a folder in use.
-    if not ctx.get("reserved") and (vm_exists(vm) or os.path.lexists(vm_dir)):
+    if not ctx.get("reserved") and (domain_defined(vm) or os.path.lexists(vm_dir)):
         raise Denied("VM %s already exists (or %s is left over)" % (vm, vm_dir), "exists")
     fs = os.statvfs(base)
     if fs.f_bavail * fs.f_frsize < st.st_size + 2 * 1024 ** 3:
@@ -1195,7 +1204,7 @@ def admin_vms(argv):
 
 def name_taken(vm):
     vm_dir = os.path.join(read_config()["DATACENTER_BASE"], "vms", vm)
-    if vm_exists(vm) or registry_read(vm) is not None or os.path.lexists(vm_dir):
+    if domain_defined(vm) or registry_read(vm) is not None or os.path.lexists(vm_dir):
         raise Denied("the name %s is taken" % vm, "exists")
     return vm_dir
 
@@ -1214,7 +1223,8 @@ def execute(ctx, conn, argv, req, fds):
     vm = ctx.get("vm")
     held = []
     reserve = ctx.get("new_vm") and vm and ctx["role"] == "user"
-    retry = ctx.get("new_vm") and vm and own_retry(ctx, vm, False)
+    # Only a create compares specs; any other new name (a restore's target) must be free.
+    retry = ctx.get("new_vm") and vm and argv[0] in ("create", "create-iso") and own_retry(ctx, vm, False)
     try:
         if reserve and not retry:
             # Before the VM's lock too, so asking for a taken name never holds up its owner.
@@ -1281,7 +1291,7 @@ def execute(ctx, conn, argv, req, fds):
         known = domain_known(vm) if ctx.get("staged_dir") or ctx.get("reserved") else True
         if known is None:
             say(fds.get("stderr"), "libvirt did not answer, so dcvm kept the record and folder of %s; check it with: dcvm info %s" % (vm, vm))
-            return rc or 70
+            return rc or 69
         if ctx.get("staged_dir") and not ctx.get("reserved") and not known and not DRY_RUN:
             subprocess.run(["rm", "-rf", "--", ctx["staged_dir"]])
         if ctx.get("reserved"):

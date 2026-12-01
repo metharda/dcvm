@@ -13,10 +13,16 @@ show_whoami() {
   echo ""
 }
 
+# dominfo fails while libvirt is down too; a caller must not read that as the VM being gone.
+no_such_vm() {
+  virsh list --all --name >/dev/null 2>&1 || die libvirt-unavailable "libvirt is not answering; an admin can check: dcvm doctor"
+  die not-found "No VM named $1"
+}
+
 show_info() {
   local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created shared
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    die not-found "No VM named $vm"
+    no_such_vm "$vm"
   fi
   state=$(get_vm_state "$vm")
   # dcvm ssh/exec/cp connect to this address; a guest agent could name another VM's.
@@ -48,8 +54,7 @@ show_info() {
 set_protected() {
   local vm="$1" value="$2"
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    no_such_vm "$vm"
   fi
   [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
   registry_set "$vm" "protected=$value"
@@ -63,10 +68,9 @@ set_protected() {
 set_shared() {
   local vm="$1" value="$2"
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    no_such_vm "$vm"
   fi
-  lock_vm_name "$vm" || return 1
+  lock_vm_name "$vm" || return
   [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
   registry_set "$vm" "shared=$value" || return 1
   if ! refresh_vm_filters; then
@@ -83,7 +87,7 @@ set_shared() {
 vm_ttl() {
   local vm="$1" value="$2" json="$3" secs expires
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    die not-found "No VM named $vm"
+    no_such_vm "$vm"
   fi
   if [ -n "$value" ]; then
     if [ "$value" = off ]; then
@@ -93,7 +97,7 @@ vm_ttl() {
     else
       die invalid-argument "The TTL must look like 90m, 2h or 3d (at most 3650d), or off"
     fi
-    lock_vm_name "$vm" || return 1
+    lock_vm_name "$vm" || return
     [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
     registry_set "$vm" "expires=$expires" || return 1
   else
@@ -128,9 +132,9 @@ reap_expired() {
     ttl_ended "$vm" || continue
     # The server holds this lock while a user works on the VM; a busy VM waits for the next run.
     # Checked again under the lock: a dcvm ttl that renewed it meanwhile wins.
-    # delete-vm.sh also clears what a VM already gone from libvirt left: folder, static IP, port forwards.
+    # delete-vm.sh (told this lock is held) also clears what a VM already gone from libvirt left: folder, static IP, port forwards.
     exec {lockfd}>>"$locks/vm-$vm"
-    if flock -n "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) && "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
+    if flock -n "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) && DCVM_VM_LOCKS="$vm" "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
       count=$((count + 1))
       log_to_file "/var/log/dcvm-reaper.log" "deleted $vm (ttl ended $(date -d "@$expires" -Is))" 2>/dev/null
     fi
@@ -224,8 +228,7 @@ set_owner() {
   require_admin
   local vm="$1" name="$2" uid
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    no_such_vm "$vm"
   fi
   uid=$(id -u "$name" 2>/dev/null) || {
     print_error "No such user: $name"

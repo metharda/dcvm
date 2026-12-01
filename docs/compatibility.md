@@ -229,7 +229,7 @@ when it is made with `-f`, and compared as text:
   the host SSH key (`--without-ssh-key`), `--graphics`, `--uefi`, `--ttl` and
   `--shared`, as the command gives them. The password, root password and
   Tailscale key are compared too, but only through a salted SHA-512 crypt hash
-  (`spec_secret=`); they are never stored or compared in clear.
+  of their SHA-256 digest (`spec_secret=`); they are never stored or compared in clear.
 - ISOs: the ISO's size in bytes (not its path or contents), `-c` (2), `-m`
   (2048), `-d` (20G), `--ip`, `-u`, `--graphics` (vnc), `--boot` (hd,cdrom),
   `--os-variant`, `--copy-iso`, `--uefi`, `--ttl` and `--shared`.

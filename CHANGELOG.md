@@ -32,6 +32,8 @@ history, so the commit or PR is listed for each release.
 - A VM with an address set by hand inside the guest (an ISO install without `--ip`) has no network once it is filtered: give it DHCP, or record the address (see docs/networking.md) (#208)
 - `dcvm delete` exits 77 for a protected VM (also as root), 69 when libvirt doesn't answer and 2 for a bad name or usage, instead of 1 (#207)
 - A user at their VM quota who retries a create of their own VM no longer gets `quota-exceeded` (#207)
+- An invalid VM name in `create` and `create-iso` exits 2 (`invalid-argument`) instead of 1 (#218)
+- A busy VM in `dcvm ttl`, `share`, `unshare` and `backup restore` exits 75 (`busy`) instead of 1, restoring over a protected VM exits 77 (`denied`) as root too, and `dcvm <unknown command>` exits 2 (#230)
 
 ### Fixed
 
@@ -44,6 +46,12 @@ history, so the commit or PR is listed for each release.
 - The installer refuses an unknown argument (it prints the usage and exits 2) instead of starting an install, and stops at once when not run as root, before it downloads or writes anything (#217)
 - A `--json` error a group user gets through the socket is byte for byte what root gets locally: compact, without spaces after `:` and `,` (#204)
 - `backup import` unpacks the package in the backup directory instead of /tmp (often RAM), checks the free space first, says when the disk is full or shows tar's own error instead of "corrupt archive", and leaves no files behind when interrupted (#223)
+- `dcvm start|stop|restart --all` takes each VM's lock and skips (and names) a VM another command is using, such as a backup copying its disk, then exits 1; `start|stop|restart <vm>` run as root waits for the VM's lock too (#225)
+- While libvirt doesn't answer, a user's `create`, and `info`, `ttl`, `protect`, `share` and `owner`, fail with `libvirt-unavailable` (69) instead of `exists` or `not-found` (#226)
+- A create retry whose passwords or Tailscale key differ from the first only after 256 bytes gets `exists-different` instead of the existing VM (#228)
+- `dcvm delete` run as root waits for the VM's lock (exit 75 when it stays busy), so it can't race a user's command or the reaper, and leaves alone a VM a user is still creating (#229)
+- The service answers a non-ASCII digit in `-m` or `-c` (such as `²`) with `invalid-argument` instead of `internal` (#231)
+- `backup restore <vm> <id> <new-name>` refuses a new name taken by your own VM made with `create -f`, as for any taken name, instead of replacing that VM (#232)
 
 ### Security
 
@@ -52,6 +60,7 @@ history, so the commit or PR is listed for each release.
 - A backup a user restores as a new VM (or under the name of their VM the reaper deleted) expires after their `max_ttl` instead of never; an in-place restore keeps the VM's expiry (#224)
 - A restored or imported VM keeps its NVRAM file only when it is the VM's own `<name>_VARS.fd`, so a crafted package can no longer point it at another VM's UEFI variables (#235)
 - `backup export` and restoring a backup as a new VM take the cloud-init files and static IP of the VM now named so only when it still belongs to the backup's owner (#236)
+- A VM name that is all digits or shaped like a UUID is refused: virsh reads such a name as another VM's ID or UUID, so `stop`, `console` or `delete` of a VM named `005` could act on another user's VM (#218)
 
 ## [0.9.13] - 2026-11-25
 

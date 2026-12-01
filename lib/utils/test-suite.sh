@@ -4142,7 +4142,7 @@ s.run_module, s.domain_known = fake_run, lambda vm: up[0]
 ctx = user()
 r, w = os.pipe()
 rc = s.execute(ctx, None, ["create"] + s.parse_create(ctx, ["limbo", "-f"], False), {}, {"stderr": w})
-if rc == 70 and s.registry_read("limbo") and os.path.isdir(t + "/base/vms/limbo") and b"libvirt did not answer" in os.read(r, 4096):
+if rc == 69 and s.registry_read("limbo") and os.path.isdir(t + "/base/vms/limbo") and b"libvirt did not answer" in os.read(r, 4096):
     print("libvirt-down")
 s.audit(user(), ["create", "x" * 5000] + ["y"] * 100, "deny", reason="z" * 5000)
 with open(s.AUDIT) as f:
@@ -6461,7 +6461,7 @@ test_ttl_command() {
   out=$(
     DCVM_STATE_DIR="$t"
     unset DCVM_CALLER_ROLE
-    eval "$(sed -n '/^json_str()/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    eval "$(sed -n '/^json_str()/p; /^no_such_vm()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
     check_vm_exists() { [ "$1" != ghost ]; }
     is_vm_in_network() { :; }
     vm_ttl web 2h --json
@@ -6635,9 +6635,9 @@ test_info_and_connect_exit() {
   printf '#!/bin/bash\nprintf "%%s\\n" "$@" >"%s/argv"\n' "$t" >"$t/bin/ssh"
   chmod +x "$t/dcvm" "$t/bin/ssh"
   (
-    eval "$(sed -n '/^show_info()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    eval "$(sed -n '/^no_such_vm()/,/^}/p; /^show_info()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
     load_dcvm_config() { :; }
-    virsh() { return 1; }
+    virsh() { [ "$1" = list ]; }
     (main info nosuch >/dev/null 2>&1) || echo missing-fails
     (main info >/dev/null 2>&1) || echo usage-fails
   ) >"$t/out"
@@ -7802,6 +7802,307 @@ test_create_undo_and_name_lock() {
   rm -rf "$t"
 }
 
+# Loads dcvm-server.py with its state in $2 and runs the Python on stdin against it as s.
+wave4_server() {
+  python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" "$1" 2>&1 <<PY
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("srv", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+os.makedirs(t + "/h/vms", exist_ok=True)
+with open(t + "/conf", "w") as f:
+    f.write('DATACENTER_BASE="%s/base"\n' % t)
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def code(f, *a):
+    try:
+        f(*a)
+        return "allowed"
+    except s.Denied as e:
+        return e.code
+$(cat)
+PY
+}
+
+# shellcheck disable=SC2317 # helpers run in subshells
+test_vm_name_not_virsh_id() {
+  local t r="" uuid=550e8400-e29b-41d4-a716-446655440000
+  t=$(mktemp -d)
+  ! (validate_vm_name 005) 2>/dev/null && ! (validate_vm_name "$uuid") 2>/dev/null && ! (validate_vm_name "${uuid//-/}") 2>/dev/null &&
+    (validate_vm_name 1web && validate_vm_name web-005 && validate_vm_name deadbeef) >/dev/null 2>&1 && r+="bash "
+  (DCVM_ERROR_FILE="$t/err" && validate_vm_name 123) 2>/dev/null
+  [ "$(head -1 "$t/err")" = invalid-argument ] && grep -q "ID or UUID" "$t/err" && r+="why "
+  ! safe_vm_name 005 && ! registry_file "${uuid^^}" >/dev/null && safe_vm_name web && r+="registry "
+  if command -v python3 >/dev/null 2>&1; then
+    [ "$(
+      wave4_server "$t" <<PY
+names = ["005", "$uuid", "${uuid//-/}", "${uuid^^}"]
+print(all(code(s.new_vm_name, n) == code(s.own_vm, user(), n) == "invalid-argument" for n in names)
+      and code(s.new_vm_name, "1web") == code(s.new_vm_name, "web-005") == "allowed")
+try:
+    s.new_vm_name("005")
+except s.Denied as e:
+    print("UUID" in str(e))
+PY
+    )" = $'True\nTrue' ] && r+="server "
+  else
+    r+="server "
+  fi
+  if [ "$r" = "bash why registry server " ]; then
+    log_test "PASS" "VM names that are all digits or shaped like a UUID are refused (virsh would read them as another VM's ID or UUID) (#218)"
+  else
+    log_test "FAIL" "VM names that are all digits or shaped like a UUID are refused (virsh would read them as another VM's ID or UUID) (#218)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs are called by vm-manager.sh
+test_bulk_start_stop_locks() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "start/stop/restart --all skip a VM another command holds (flock not installed)"
+    return
+  fi
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/run/locks"
+  out=$(
+    source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t"
+    unset DCVM_VM_LOCKS
+    load_dcvm_config() { :; }
+    flock() { command flock -n "${@: -1}"; }
+    virsh() { echo "virsh $*" >>"$t/calls"; }
+    prepare_vm_disk() { :; }
+    restart_vm() { echo "restart $1" >>"$t/calls"; }
+    vms_in_state() { printf 'web\n%s\n' "$([ "$1" = running ] && echo db || echo off1)"; }
+    exec {held}>>"$t/run/locks/vm-web"
+    command flock -n "$held"
+    (main start --all 2>&1)
+    echo "start-rc=$?"
+    (main stop --all 2>&1)
+    echo "stop-rc=$?"
+    (main restart --all 2>&1)
+    echo "restart-rc=$?"
+    stop_vms() { echo "stop_vms $*"; }
+    (main stop web 2>&1)
+    echo "single-rc=$?"
+    (DCVM_VM_LOCKS=web main stop web 2>&1)
+    echo "server-rc=$?"
+  )
+  [ "$(sort "$t/calls" | tr '\n' ' ')" = "restart db virsh shutdown db virsh start off1 virsh start off1 " ] && r+="others-run "
+  [ "$(grep -c 'web.*skipped' <<<"$out")" = 4 ] && grep -qx start-rc=1 <<<"$out" && grep -qx stop-rc=1 <<<"$out" && grep -qx restart-rc=1 <<<"$out" && r+="skipped "
+  grep -qx single-rc=75 <<<"$out" && r+="single-busy "
+  [ "$(grep -cx 'stop_vms web false' <<<"$out")" = 1 ] && grep -qx server-rc=0 <<<"$out" && r+="server-held "
+  if [ "$r" = "others-run skipped single-busy server-held " ]; then
+    log_test "PASS" "start/stop/restart --all skip (and report) a VM another command holds and fail; one VM waits for its lock unless the server holds it (#225)"
+  else
+    log_test "FAIL" "start/stop/restart --all skip (and report) a VM another command holds and fail; one VM waits for its lock unless the server holds it (#225)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400) | $(tr '\n' ' ' <"$t/calls")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs are called by access.sh functions
+test_libvirt_down_is_not_missing() {
+  local t r="" out
+  t=$(mktemp -d)
+  out=$(
+    eval "$(sed -n '/^no_such_vm()/,/^}/p; /^show_info()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    check_vm_exists() { return 1; }
+    virsh() { return 1; }
+    json_run show_info web --json 2>/dev/null
+    echo "rc=$?"
+    json_run vm_ttl web "" --json 2>/dev/null
+    echo "rc=$?"
+    virsh() { :; }
+    json_run show_info web --json 2>/dev/null
+    echo "rc=$?"
+  )
+  [ "$(grep -c '"code":"libvirt-unavailable"' <<<"$out")" = 2 ] && [ "$(grep -c '^rc=69$' <<<"$out")" = 2 ] &&
+    grep -q '"code":"not-found"' <<<"$out" && [ "$(tail -1 <<<"$out")" = rc=1 ] && r+="bash "
+  if ! command -v python3 >/dev/null 2>&1; then
+    r+="server "
+  elif [ "$(
+    wave4_server "$t" <<'PY'
+s.domain_known = lambda vm: None
+print(code(s.name_taken, "newvm"), s.EXIT["libvirt-unavailable"])
+s.domain_known = lambda vm: False
+print(code(s.name_taken, "newvm"))
+PY
+  )" = $'libvirt-unavailable 69\nallowed' ]; then
+    r+="server "
+  fi
+  if [ "$r" = "bash server " ]; then
+    log_test "PASS" "with libvirt down, info and ttl say libvirt-unavailable (69), not not-found, and the service no longer calls every new name taken (#226)"
+  else
+    log_test "FAIL" "with libvirt down, info and ttl say libvirt-unavailable (69), not not-found, and the service no longer calls every new name taken (#226)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC1091 # globals are read by the sourced create-vm.sh
+test_spec_secret_long_keys() {
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    command -v openssl >/dev/null || generate_password_hash() { printf '$6$%s$%s\n' "${2:-salt}" "$(printf '%s%s' "${2:-salt}" "${1:0:256}" | sha256sum | cut -c1-40)"; }
+    export DCVM_STATE_DIR="$t" DCVM_CALLER_UID=4242
+    FORCE_MODE=true FLAG_PASSWORD=pw VM_NAMES=(n1) BASE_STATIC_IP=""
+    create_secrets | grep -qE '^[0-9a-f]{64}$' && echo digest
+    FLAG_TAILSCALE_AUTHKEY="$(printf '%0300d' 0)a"
+    registry_set n1 owner_uid=4242 "spec=$(create_spec 0)" "spec_secret=$(generate_password_hash "$(create_secrets)")"
+    FLAG_TAILSCALE_AUTHKEY="$(printf '%0300d' 0)b"
+    (DCVM_ERROR_FILE="$t/err" && same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)" >/dev/null 2>&1) || head -1 "$t/err"
+  )
+  if [ "$(tr '\n' ' ' <<<"$out")" = "digest exists-different " ]; then
+    log_test "PASS" "a create retry with secrets that differ only after 256 bytes (a long Tailscale key) gets exists-different (#228)"
+  else
+    log_test "FAIL" "a create retry with secrets that differ only after 256 bytes (a long Tailscale key) gets exists-different (#228)" "$(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs are called by delete-vm.sh and access.sh
+test_delete_locks_and_spares_creating() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "delete takes the VM's lock and leaves a create in progress alone (flock not installed)"
+    return
+  fi
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/run/locks" "$t/base/vms/mk" "$t/base/vms/web" "$t/fake"
+  out=$(
+    source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t" DATACENTER_BASE="$t/base"
+    unset DCVM_VM_LOCKS
+    flock() { command flock -n "${@: -1}"; }
+    virsh() { :; }
+    check_vm_exists() { return 1; }
+    get_port_mappings_file() { echo "$t/pm"; }
+    drop_port_mapping() { :; }
+    registry_set mk owner_uid=4242 state=creating
+    registry_set web owner_uid=0 state=ready
+    exec {held}>>"$t/run/locks/vm-web"
+    command flock -n "$held"
+    (delete_single_vm web >/dev/null 2>&1)
+    echo "busy-rc=$?"
+    [ -f "$t/vms/web" ] && [ -d "$t/base/vms/web" ] && echo web-kept
+    (DCVM_VM_LOCKS=web delete_single_vm web >/dev/null 2>&1)
+    echo "held-rc=$?"
+    [ ! -e "$t/vms/web" ] && [ ! -e "$t/base/vms/web" ] && echo web-gone
+    (delete_single_vm mk >/dev/null 2>&1)
+    echo "creating-rc=$?"
+    [ -f "$t/vms/mk" ] && [ -d "$t/base/vms/mk" ] && echo mk-kept
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "busy-rc=75 web-kept held-rc=0 web-gone creating-rc=75 mk-kept " ] && r+="delete "
+  printf '#!/bin/bash\necho "$DCVM_VM_LOCKS" >"%s/seen"\n' "$t" >"$t/fake/delete-vm.sh"
+  chmod +x "$t/fake/delete-vm.sh"
+  (
+    DCVM_STATE_DIR="$t"
+    eval "$(sed -n '/^reap_expired()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    SCRIPT_DIR="$t/fake"
+    virsh() { :; }
+    log_to_file() { :; }
+    registry_set old "expires=1"
+    reap_expired
+  ) >/dev/null 2>&1
+  [ "$(cat "$t/seen" 2>/dev/null)" = old ] && r+="reaper "
+  if [ "$r" = "delete reaper " ]; then
+    log_test "PASS" "delete takes the VM's lock (busy, 75) unless the server or reaper holds it, and leaves a record still being created alone (#229)"
+  else
+    log_test "FAIL" "delete takes the VM's lock (busy, 75) unless the server or reaper holds it, and leaves a record still being created alone (#229)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs are called by access.sh and backup.sh functions
+test_busy_and_protected_statuses() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "busy, protected and unknown-command exit statuses (flock not installed)"
+    return
+  fi
+  local t r="" out ts=20260101_120000
+  t=$(mktemp -d)
+  mkdir -p "$t/state/run/locks" "$t/backups/vm1-$ts"
+  echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  echo '<domain><name>vm1</name></domain>' >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  printf ' 1    vm1    running\n' >"$t/list"
+  out=$(
+    DCVM_STATE_DIR="$t/state"
+    unset DCVM_VM_LOCKS
+    eval "$(sed -n '/^set_shared()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    flock() { command flock -n "${@: -1}"; }
+    check_vm_exists() { :; }
+    is_vm_in_network() { :; }
+    exec {held}>>"$t/state/run/locks/vm-web"
+    command flock -n "$held"
+    (vm_ttl web 2h >/dev/null 2>&1)
+    echo "ttl=$?"
+    (set_shared web 1 >/dev/null 2>&1)
+    echo "share=$?"
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "ttl=75 share=75 " ] && r+="access "
+  out=$(
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    DCVM_STATE_DIR="$t/state"
+    unset DCVM_VM_LOCKS DCVM_CALLER_ROLE
+    flock() { command flock -n "${@: -1}"; }
+    registry_set vm1 protected=1
+    (restore_vm vm1 "$ts" true </dev/null >/dev/null 2>&1)
+    echo "protected=$?"
+    exec {held}>>"$t/state/run/locks/vm-vm1"
+    command flock -n "$held"
+    (restore_vm vm1 "$ts" true </dev/null >/dev/null 2>&1)
+    echo "busy=$?"
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "protected=77 busy=75 " ] && [ "$(cat "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2")" = disk ] && r+="restore "
+  # Root's own dispatch: a group user's dcvm hands every command to the service.
+  (eval "$(sed -n '/^show_usage()/,/^}/p; /^route_command()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && DCVM_ERROR_FILE="$t/err" && route_command no-such-command) >/dev/null 2>&1
+  [ $? = 2 ] && [ "$(head -1 "$t/err")" = invalid-argument ] && r+="unknown "
+  if [ "$r" = "access restore unknown " ]; then
+    log_test "PASS" "ttl, share and restore keep busy (75) from the VM's lock, restoring over a protected VM is denied (77) for root too, and an unknown command is bad usage (2) (#230)"
+  else
+    log_test "FAIL" "ttl, share and restore keep busy (75) from the VM's lock, restoring over a protected VM is denied (77) for root too, and an unknown command is bad usage (2) (#230)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # Python, not shell
+test_server_numbers_and_restore_target() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "server numeric options and restore target (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    wave4_server "$t" <<'PY'
+pc = lambda *a: code(s.parse_create, user(), list(a), False)
+print("digits", pc("vm1", "-m", "\u00b2"), pc("vm1", "-c", "\u0661"), pc("vm1", "-m", "2048", "-c", "2"))
+with open(s.LIMITS, "w") as f:
+    f.write("vms=\u00b2\n")
+print("limits", s.limits_for("u")["vms"])
+os.unlink(s.LIMITS)
+ran = []
+s.run_module = lambda ctx, conn, argv, *_a: ran.append(argv[0]) or 0
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+s.registry_write("b", {"owner_uid": 4242, "owner": "u", "state": "ready", "spec": "os=4", "cpus": 2, "memory_mb": 2048, "disk_gb": 30})
+ctx = dict(user(), vm="b", new_vm=True, quota=(0, 0, 0), mutating=True)
+print("restore", code(s.execute, ctx, None, ["backup", "restore", "a", "latest", "b", "--yes"], {}, {}), ran)
+ctx = dict(user(), vm="b", new_vm=True, quota=(2, 2048, 30), mutating=True)
+print("create", code(s.execute, ctx, None, ["create", "b", "-f"], {}, {}), ran)
+PY
+  )
+  if [ "$out" = $'digits invalid-argument invalid-argument allowed\nlimits 5\nrestore exists []\ncreate allowed [\'create\']' ]; then
+    log_test "PASS" "the server takes only ASCII digits for -m/-c and limits, and a restore's new name never replaces the caller's own -f VM (#231 #232)"
+  else
+    log_test "FAIL" "the server takes only ASCII digits for -m/-c and limits, and a restore's new name never replaces the caller's own -f VM (#231 #232)" "$(tr '\n' '|' <<<"$out" | cut -c1-500)"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -7983,6 +8284,13 @@ test_common_functions() {
   test_json_contract
   test_client_json_compact
   test_idempotent_create_delete
+  test_vm_name_not_virsh_id
+  test_bulk_start_stop_locks
+  test_libvirt_down_is_not_missing
+  test_spec_secret_long_keys
+  test_delete_locks_and_spares_creating
+  test_busy_and_protected_statuses
+  test_server_numbers_and_restore_target
   test_idempotent_socket
   test_fix_lock_definition
   test_create_os_choice_and_batch

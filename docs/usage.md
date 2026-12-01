@@ -18,7 +18,9 @@ are listed in [Compatibility](compatibility.md).
 
 ### Creating a VM
 
-VM names must be 3-64 characters: letters, numbers, `_` and `-`.
+VM names must be 3-64 characters: letters, numbers, `_` and `-`, not
+all digits and not shaped like a UUID (virsh would read those as another
+VM's ID or UUID).
 
 #### Interactive Mode (Default)
 ```bash
@@ -222,7 +224,9 @@ dcvm stop myvm --force    # power it off when the guest ignores the shutdown req
 
 `start`, `stop` and `restart` need a VM name, or `--all` for every dcvm VM
 (for a user, every VM of theirs), without asking. A VM named `all` is just a
-name: `dcvm stop all` stops that VM.
+name: `dcvm stop all` stops that VM. With `--all`, a VM another command is
+using (a backup copying its disk, say) is skipped and named, and the command
+exits 1; run it again once that command is done.
 
 ### Restarting a VM
 

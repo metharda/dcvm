@@ -1173,6 +1173,10 @@ validate_vm_name() {
     print_error "VM name can only contain letters, numbers, underscores, and hyphens, and cannot start with a hyphen"
     return 1
   fi
+  if ! safe_vm_name "$vm_name"; then
+    print_error "VM name cannot be all digits or shaped like a UUID: virsh would read it as another VM's ID or UUID" invalid-argument
+    return 1
+  fi
   # Commands read these words as "every VM" or "the newest backup".
   if [[ "$vm_name" =~ ^(all|latest|help)$ ]]; then
     print_error "'$vm_name' is reserved, choose another VM name"
@@ -1501,7 +1505,8 @@ libvirt_nft_rejects_forwards() {
 }
 
 # Name characters only: a name becomes a path, and "../" would leave the folder.
-safe_vm_name() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; }
+# virsh reads a domain argument as an ID, then a UUID (32 hex digits, dashes anywhere), before a name, even after --.
+safe_vm_name() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ && ! "$1" =~ ^[0-9]+$ && ! "${1//-/}" =~ ^[0-9A-Fa-f]{32}$ ]]; }
 registry_file() { safe_vm_name "$1" && echo "${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$1"; }
 registry_get() { sed -n "s/^$2=//p" "$(registry_file "$1")" 2>/dev/null | head -1; }
 registry_remove() {
@@ -1595,7 +1600,7 @@ lock_vm_name() {
   local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   [ -z "${VM_LOCK_FD:-}" ] || exec {VM_LOCK_FD}>&-
-  if mkdir -p -m 700 "$locks" && exec {VM_LOCK_FD}>>"$locks/vm-$1" && flock -w 30 "$VM_LOCK_FD"; then
+  if mkdir -p -m 700 "$locks" && exec {VM_LOCK_FD}>>"$locks/vm-$1" && flock -w "${2:-30}" "$VM_LOCK_FD"; then
     return 0
   fi
   print_error "Another operation on $1 is still running; try again in a moment" busy
