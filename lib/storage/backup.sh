@@ -770,20 +770,34 @@ import_backup() {
     return 1
   fi
 
-  local workdir
-  workdir=$(mktemp -d) && [ -d "$workdir" ] || {
-    print_error "Cannot create a temporary folder"
+  mkdir -p -m 700 "$BACKUP_DIR" || {
+    print_error "Cannot create $BACKUP_DIR"
     return 1
   }
+  # A compressed package is about as large unpacked: its disk is compressed already.
+  local need err workdir
+  need=$(du -sbD "$pkg_path" 2>/dev/null | cut -f1)
+  if [ "$(free_bytes "$BACKUP_DIR")" -lt "${need:-0}" ]; then
+    print_error "Not enough space in $BACKUP_DIR: $(format_bytes "$(free_bytes "$BACKUP_DIR")") free, the package needs $(format_bytes "$need")"
+    return 1
+  fi
+  # On the backup file system, not in /tmp (often RAM); removed however the import ends.
+  workdir=$(mktemp -d "$BACKUP_DIR/.import-XXXXXX") && [ -d "$workdir" ] || {
+    print_error "Cannot create a temporary folder in $BACKUP_DIR"
+    return 1
+  }
+  trap "rm -rf $(printf %q "$workdir")" EXIT
 
-  if [ -f "$pkg_path" ]; then
-    if ! tar --no-same-owner --no-same-permissions -xzf "$pkg_path" -C "$workdir" 2>/dev/null; then
-      rm -rf "$workdir"
-      print_error "Unsupported or corrupt archive: $pkg_path"
-      return 1
+  local unpack=(cp -r "$pkg_path/." "$workdir/")
+  [ -f "$pkg_path" ] && unpack=(tar --no-same-owner --no-same-permissions -xzf "$pkg_path" -C "$workdir")
+  if ! err=$("${unpack[@]}" 2>&1); then
+    rm -rf "$workdir"
+    if grep -q 'No space left' <<<"$err"; then
+      print_error "No space left in $BACKUP_DIR to unpack $pkg_path"
+    else
+      print_error "Unsupported or corrupt archive: $pkg_path ($(grep -m1 . <<<"$err"))"
     fi
-  else
-    cp -r "$pkg_path"/* "$workdir"/ 2>/dev/null || true
+    return 1
   fi
   if [ -n "$(find "$workdir" -mindepth 1 ! -type f ! -type d -print -quit)" ]; then
     rm -rf "$workdir"
@@ -817,11 +831,6 @@ import_backup() {
   local vm_target="$vm_from"
   [ -n "$rename_to" ] && vm_target="$rename_to"
 
-  mkdir -p -m 700 "$BACKUP_DIR" || {
-    rm -rf "$workdir"
-    print_error "Cannot create $BACKUP_DIR"
-    return 1
-  }
   local backup_folder="$(get_backup_folder_path "$vm_target" "$date_part")"
   if [ -e "$backup_folder" ]; then
     rm -rf "$workdir"
@@ -842,12 +851,12 @@ import_backup() {
 
   ui_quiet
   ui_title "Importing $vm_target" "$(basename "$pkg_path")"
-  cp "$disk_file" "$tgt_disk" || {
+  mv -f "$disk_file" "$tgt_disk" || {
     rm -rf "$workdir" "$backup_folder"
     print_error "Failed to import disk file"
     return 1
   }
-  cp "$config_file" "$tgt_cfg" || {
+  mv -f "$config_file" "$tgt_cfg" || {
     rm -rf "$workdir" "$backup_folder"
     print_error "Failed to import config file"
     return 1
@@ -870,6 +879,7 @@ import_backup() {
   fi
 
   rm -rf "$workdir"
+  trap - EXIT
   ui_step ok "Imported" "backup $(pretty_ts "$date_part") into $backup_folder"
 
   if ! IMPORT_STATIC_IP=$static_ip restore_vm "$vm_target" "$date_part" "$ASSUME_YES" "from_import"; then

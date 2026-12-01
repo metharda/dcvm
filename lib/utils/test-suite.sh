@@ -7192,6 +7192,42 @@ test_import_tmp_and_yes() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2016,SC2317 # stubs run through eval
+test_import_unpacks_under_backups() {
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/pkg" "$t/backups/.import-zzzzzz"
+  echo x >"$t/pkg/web-disk-20260101_000000.qcow2.gz"
+  echo x >"$t/pkg/web-config-20260101_000000.xml"
+  tar -czf "$t/pkg.tar.gz" -C "$t/pkg" .
+  echo garbage >"$t/bad.tar.gz"
+  cp "$t/pkg/"* "$t/backups/.import-zzzzzz/" && echo 0 >"$t/backups/.import-zzzzzz/owner"
+  echo build=/x/leftover.qcow2 >"$t/backups/.import-zzzzzz/base"
+  imp() { (load_backup_sh_for_test "$t" && BACKUP_DIR="$t/backups" && caller_uid() { echo 0; } && restore_vm() { :; } && virsh() { return 1; } && eval "$1") >"$t/out" 2>&1; }
+  imp 'list_all_backups; backup_builds'
+  grep -q 'No backups found' "$t/out" && ! grep -q leftover "$t/out" && r+="leftover-ignored "
+  rm -rf "$t/backups/.import-zzzzzz"
+  imp 'tar() { stat -c %a "${@: -1}" >"$t/mode"; printf %s "${@: -1}" >"$t/dir"; command tar "$@"; }; import_backup "$t/pkg.tar.gz"'
+  [[ "$(cat "$t/dir")" == "$t/backups/.import-"* ]] && [ "$(cat "$t/mode")" = 700 ] && [ ! -e "$(cat "$t/dir")" ] &&
+    [ -f "$t/backups/web-20260101_000000/web-disk-20260101_000000.qcow2.gz" ] && r+="under-backups "
+  rm -rf "$t/backups/web-20260101_000000"
+  imp 'me=$BASHPID; tar() { printf %s "${@: -1}" >"$t/dir"; command tar "$@"; kill -TERM "$me"; }; import_backup "$t/pkg.tar.gz"'
+  [ -s "$t/dir" ] && [ ! -e "$(cat "$t/dir")" ] && [ ! -e "$t/backups/web-20260101_000000" ] && r+="interrupted-removed "
+  imp 'tar() { echo "tar: ./x: Cannot write: No space left on device" >&2; return 2; }; import_backup "$t/pkg.tar.gz"'
+  grep -q "No space left in $t/backups" "$t/out" && r+="enospc "
+  imp 'import_backup "$t/bad.tar.gz"'
+  grep -qE 'corrupt archive: .*\((gzip|tar): ' "$t/out" && r+="tar-error-shown "
+  imp 'free_bytes() { echo 0; }; tar() { echo called >"$t/tar-called"; }; import_backup "$t/pkg.tar.gz"'
+  grep -q 'Not enough space' "$t/out" && [ ! -e "$t/tar-called" ] && r+="space-checked "
+  [ -z "$(find "$t/backups" -name '.import-*')" ] && r+="no-leftovers "
+  if [ "$r" = "leftover-ignored under-backups interrupted-removed enospc tar-error-shown space-checked no-leftovers " ]; then
+    log_test "PASS" "backup import unpacks in a 700 folder under the backup directory, removes it however it ends, checks space and shows tar's error (#223)"
+  else
+    log_test "FAIL" "backup import unpacks in a 700 folder under the backup directory, removes it however it ends, checks space and shows tar's error (#223)" "$r; $(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 test_restore_max_ttl() {
   if ! command -v python3 >/dev/null 2>&1; then
     log_test "SKIP" "restored VMs get max_ttl (python3 not installed)"
@@ -7938,6 +7974,7 @@ test_common_functions() {
   test_dhcp_renew_interrupted
   test_cli_args_and_completion
   test_import_tmp_and_yes
+  test_import_unpacks_under_backups
   test_restore_max_ttl
   test_sanitize_nvram_own_vars
   test_backup_owner_cloud_init
