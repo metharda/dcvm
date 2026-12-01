@@ -197,7 +197,9 @@ and progress look the same as for root; Ctrl-C asks the server to stop, and
 a command that changes a VM finishes safely first. Without a terminal, a
 `create --wait` or `create-iso --wait` whose client goes away (Ctrl-C, killed)
 finishes making the VM, then stops waiting for SSH and frees the VM; the
-client exits 130. A question that holds a VM's lock (an in-place restore,
+client exits 130 after Ctrl-C, or 128+N when killed by signal N (143 for
+SIGTERM, 129 for SIGHUP, 137 for SIGKILL; see
+[compatibility.md](compatibility.md#exit-statuses)). A question that holds a VM's lock (an in-place restore,
 `network vnc enable` of a running VM) waits at most 5 minutes for an answer;
 then the command stops there and exits 130 (`interrupted`).
 

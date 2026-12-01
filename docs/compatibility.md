@@ -86,8 +86,8 @@ or a dcvm admin.
 | `fix-lock <vm>` | `--verbose`; `--all [--yes]` instead of a name (admins) | user (one VM) |
 
 Environment variables read by `create`: `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD`,
-`DCVM_TAILSCALE_AUTHKEY` (cloud images only; root's own `create` reads only
-`DCVM_PASSWORD`), `DCVM_ORIGIN` (`terminal`/`agent`). `create -o` names the OS by number: 1 Debian 13,
+`DCVM_TAILSCALE_AUTHKEY` (cloud images only), `DCVM_ORIGIN`
+(`terminal`/`agent`). `create -o` names the OS by number: 1 Debian 13,
 2 Debian 12, 3 Debian 11, 4 Ubuntu 24.04 (default), 5 Ubuntu 22.04,
 6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44. A number keeps its OS
 in 1.x; new OSes get new numbers.
@@ -185,7 +185,7 @@ for people and may change; branch on the code.
 | 2 | Invalid argument or usage (`invalid-argument`) |
 | 69 | libvirt is not answering (`libvirt-unavailable`) |
 | 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
-| 75 | Busy: another command holds the VM, or you have too many commands running; try again (`busy`) |
+| 75 | Busy: another command holds the VM, a host-wide lock (such as the port mappings) was held for over 30 seconds, or you have too many commands running; try again (`busy`) |
 | 77 | Refused: not allowed, not in the `dcvm` group, or over a quota (`denied`, `quota-exceeded`) |
 | 130 | Interrupted (Ctrl-C), or a question answered no or left unanswered for 5 minutes (`interrupted`) |
 | 128+N | Killed by signal N (143 for SIGTERM, 129 for SIGHUP) |
@@ -203,7 +203,7 @@ above.
 | `not-found` | 1 | No such VM or backup of yours (another user's VM gets the same answer) |
 | `denied` | 77 | Your role may not do this, the VM is protected, or you are not in the `dcvm` group |
 | `quota-exceeded` | 77 | Over a limit in `/etc/dcvm/limits.conf` (VMs, vCPUs, memory, disk, `max_ttl`), or no room left for an ISO |
-| `busy` | 75 | The VM is locked by another command, or too many of your commands are running; retrying later is safe |
+| `busy` | 75 | The VM is locked by another command, a host-wide lock (such as the port mappings) was held for over 30 seconds, or too many of your commands are running; retrying later is safe |
 | `exists` | 1 | The VM name is taken |
 | `exists-different` | 1 | Something with that name exists and differs from what was asked |
 | `libvirt-unavailable` | 69 | libvirt did not answer |
@@ -251,7 +251,7 @@ when it is made with `-f`, and compared as text:
   given: `-u ubuntu` and no `-u` differ even where `ubuntu` is the default.
   A user's `-m` and `-c` are compared as numbers: `-m 0512` is `-m 512`.
 
-The name is checked before the quota: a taken name gets `exists`, and your own
+The name is checked before the VM, vCPU, memory and disk quota: a taken name gets `exists`, and your own
 VM made with another spec `exists-different`, also when you are at your quota.
 
 A multi-name create returns the names that exist with `"created": false` and
