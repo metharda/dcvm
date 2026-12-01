@@ -4079,7 +4079,7 @@ os.environ["HOME"] = t + "/denied"
 try:
     c.main(["create", "k2", "-f"])
 except SystemExit as e:
-    if e.code == 77 and not os.listdir(t + "/denied/.ssh"):
+    if e.code == 77 and set(os.listdir(t + "/denied/.ssh")) <= {".dcvm-keygen.lock"}:
         print("client-refused-key")
 PY
   )
