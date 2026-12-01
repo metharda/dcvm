@@ -1703,6 +1703,9 @@ define_vm_filters() {
   <rule action='accept' direction='in' priority='250'>
     <all srcmacaddr='$DCVM_GW_MAC' state='RELATED'/>
   </rule>
+  <rule action='accept' direction='in' priority='260'>
+    <all srcmacaddr='$DCVM_GW_MAC'/>
+  </rule>
   <rule action='accept' direction='in' priority='300'>
     <all srcmacaddr='$DCVM_PEERS'/>
   </rule>

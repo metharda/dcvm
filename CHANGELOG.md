@@ -37,6 +37,7 @@ history, so the commit or PR is listed for each release.
 
 ### Fixed
 
+- On hosts whose libvirt filters with nftables (Arch Linux, newer Fedora), the host and port forwards can reach private VMs again: those filters also see the host's own traffic (#214)
 - The installer works on Arch Linux again: bridge-utils and ebtables are gone from its repositories (iptables provides ebtables) and guestfish ships in libguestfs (#214)
 - VMs from an ISO can be created on Ubuntu 20.04, whose virt-install doesn't detect the OS (#214)
 - `dcvm create` works on hosts whose OS database predates the chosen OS (Debian 13 on Ubuntu 20.04): it uses the newest release of that OS the host knows (#214)

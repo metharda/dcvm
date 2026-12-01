@@ -6072,7 +6072,8 @@ if refs("dcvm-base") == ["clean-traffic", "dcvm-hairpin"] and refs("dcvm-shared"
         refs("dcvm-private") == ["dcvm-base", "dcvm-private-arp"] and not f["dcvm-shared"].findall("rule"):
     ok.append("tree")
 p = rules("dcvm-private")
-if ("accept", "in", None, '<all srcmacaddr="$DCVM_PEERS" />') in p and p[-1][:3] == ("drop", "in", "false") and \
+# nftables nwfilter (libvirt on Arch, Fedora) filters the host's own frames too: the host must open connections.
+if ("accept", "in", None, '<all srcmacaddr="$DCVM_PEERS" />') in p and ("accept", "in", None, '<all srcmacaddr="$DCVM_GW_MAC" />') in p and p[-1][:3] == ("drop", "in", "false") and \
         ("accept", "out", None, "<all />") in p and not [x for x in p if x[0] == "accept" and x[1] in ("in", "inout") and "srcmacaddr" not in x[3] and "state=" not in x[3]]:
     ok.append("private")
 # ICMP errors are RELATED whatever sent them: only the host (the internet's errors too) and the owner's VMs.
