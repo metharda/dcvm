@@ -160,6 +160,11 @@ dcvm delete t1 --yes
   command prints `{"api":1,"error":{"code":...,"message":...}}` instead, and
   the exit status and code are stable ([Compatibility](compatibility.md)).
   `dcvm version --json` lists the optional features (`extensions`).
+  With `--json` stdout has only the JSON; without it, progress text goes to
+  stdout too. `backup list` has no `--json` yet (1.1).
+- To wait for `-k` packages after `--wait`, accept exit 0 and 2 of
+  `cloud-init status --wait` (2 means it finished with warnings, as on
+  Debian 13): `dcvm exec t1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'`.
 - An agent in a sandbox that blocks `sudo` (the "no new privileges" flag)
   still works: dcvm talks to a socket, not to sudo.
 - An agent on another machine can log in to the host over SSH with an

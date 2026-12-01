@@ -15,9 +15,15 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   it in `ps`. Without a terminal dcvm never asks questions: a missing value is
   an error that names the option, and defaults are used for the rest.
 - `--wait` returns once SSH accepts connections, with `"ready":true`; you can
-  log in then, but packages from `-k` may still be installing
-  (`dcvm exec t1 -- cloud-init status --wait` waits for them). If SSH doesn't
-  answer within 10 minutes it exits 1 with `"ready":false`; the VM still exists.
+  log in then, but packages from `-k` may still be installing. This waits for
+  them and fails only if cloud-init itself failed:
+
+      dcvm exec t1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'
+
+  `cloud-init status --wait` exits 2 when it finished with warnings
+  ("degraded", as on every Debian 13 VM), so don't treat 2 as a failure. If
+  SSH doesn't answer within 10 minutes `--wait` exits 1 with `"ready":false`;
+  the VM still exists.
 - `--ttl` deletes the VM by itself (`90m`, `2h`, `3d`), so a crashed run leaves
   nothing behind. The reaper runs every 5 minutes and deletes protected VMs
   too. `dcvm ttl t1 2h` renews it from now, `dcvm ttl t1 off` removes it (unless
@@ -26,8 +32,9 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   creates one if you have none. `exec` joins its arguments into one remote
   command line, so quote it as one string. `cp` of a folder into a folder
   that already exists puts it inside; copy to a new path when you retry.
-- stdout carries only results (JSON with `--json`); messages and errors go to
-  stderr.
+- With `--json`, stdout carries only the JSON result; progress, messages and
+  errors go to stderr. Without `--json`, progress text goes to stdout too, so
+  parse output only with `--json`.
 
 ## Operating systems (`-o`)
 
@@ -67,7 +74,8 @@ that ignores shutdown), console, backup create|list|restore|delete|export,
 protect / unprotect (refuses delete and restore), share / unshare (other users'
 VMs may connect to it; by default only your own VMs reach each other), network ports add|remove|show
 (forward SSH and HTTP from the host), network vnc enable|disable|status (VNC with a
-password), fix-lock.
+password), fix-lock. `backup list` prints backup IDs for people only; a
+`--json` form comes in 1.1.
 
 ## Exit codes
 
