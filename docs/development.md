@@ -1,8 +1,8 @@
 # Development
 
 How the repository is laid out, how to work on it, and how to re-record the
-README demos. [CONTRIBUTING.md](../CONTRIBUTING.md) has the coding standards,
-CI rules and pull request checklist; this page doesn't repeat them.
+README demos. [CONTRIBUTING.md](../CONTRIBUTING.md) has the rules for code,
+comments, tests, commits and pull requests; this page doesn't repeat them.
 
 - [Repository layout](#repository-layout)
 - [Workflow](#workflow)
@@ -18,7 +18,10 @@ See also: [Architecture](architecture.md) · [Operations](operations.md)
 dcvm/
 ├── dcvm                        # CLI entry point: routes commands, holds the version
 ├── lib/
+│   ├── agents.md               # dcvm help agents
 │   ├── core/
+│   │   ├── access.sh           # info, whoami, protect, share, ttl, reap, user, owner
+│   │   ├── connect.sh          # dcvm ssh, exec, cp
 │   │   ├── create-vm.sh        # dcvm create (cloud image + cloud-init)
 │   │   ├── custom-iso.sh       # dcvm create-iso / create -o file.iso
 │   │   ├── delete-vm.sh        # dcvm delete
@@ -33,7 +36,11 @@ dcvm/
 │   ├── installation/
 │   │   ├── install-dcvm.sh     # installer (also the curl | bash entry point)
 │   │   ├── self-update.sh      # dcvm self-update
+│   │   ├── post-update.sh      # setup after an update; pre-revert.sh before --revert
 │   │   └── uninstall-dcvm.sh   # dcvm uninstall
+│   ├── server/
+│   │   ├── dcvm-server.py      # root side of the socket: identity, policy, quotas, locks
+│   │   └── dcvm-client.py      # what dcvm runs for a user without root
 │   └── utils/
 │       ├── common.sh           # shared helpers, sourced by every script
 │       ├── mirror-manager.sh   # cloud image mirrors (dcvm template)
@@ -55,12 +62,14 @@ dcvm/
 2. **Change** the script under `lib/`. New commands also need a route in
    `dcvm`, a line in `show_usage`, completion in `dcvm-completion.sh`, and
    docs in [usage.md](usage.md).
-3. **Run the checks** (bash 4+; on macOS use Homebrew's bash):
+3. **Run the checks** (the code must work on bash 5.1; on macOS use
+   Homebrew's bash):
 
    ```bash
    bash lib/utils/test-suite.sh --syntax   # bash -n + shellcheck
    bash lib/utils/test-suite.sh --quick    # what CI runs; no root, no VMs
    shfmt -d -i 2 dcvm lib                  # formatting, as in CI
+   shellcheck -S error dcvm lib/*/*.sh     # locally too: CI's shellcheck is newer
    sudo bash lib/utils/test-suite.sh --full  # on a KVM host: creates and deletes a VM
    ```
 
@@ -68,10 +77,9 @@ dcvm/
    add a [CHANGELOG.md](../CHANGELOG.md) entry. CI rejects a pull request that
    doesn't raise the version.
 5. **Test on a real host.** On a machine where dcvm is installed, `./dcvm`
-   from a clone runs the *installed* libraries (it reads `DCVM_LIB_DIR` from
-   `/etc/dcvm-install.conf`). Run the changed script directly instead, for
-   example `sudo bash lib/core/create-vm.sh web -f -p "$VM_PASSWORD"`; see
-   CONTRIBUTING.md for details.
+   from a clone runs the *installed* libraries unless you point it at yours:
+   `sudo DCVM_LIB_DIR="$PWD/lib" ./dcvm <command>` (see
+   [CONTRIBUTING.md](../CONTRIBUTING.md#testing-on-a-host-with-dcvm-installed)).
 
 CI (`.github/workflows/`) runs on pull requests that touch shell files:
 `bash -n` and `shellcheck -S error` on every script, `shfmt -i 2`, the quick
@@ -82,7 +90,7 @@ the version-bump check.
 
 - Scripts start with `#!/usr/bin/env bash`, find their directory with
   `SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"`, source
-  `../utils/common.sh` and call `load_dcvm_config`.
+  `../utils/common.sh`, answer `--help`, then call `load_dcvm_config`.
 - Output goes through the helpers in `common.sh`, so every command looks the
   same: a `ui_title`, one `ui_step` per step (wrap slow commands in `ui_run`),
   then `ui_done` or a `ui_box`, and `ui_next`. Listings are a `ui_title` and
@@ -109,6 +117,7 @@ and `dcvm template`.
 | Area | Functions |
 | :--- | :-------- |
 | Output and logs | `print_info`, `print_success`, `print_warning`, `print_error`, `print_status`, `log`, `log_to_file` |
+| Errors and JSON | `die <code> <message>`, `print_error <message> <code>`, `error_status` (code to exit status), `json_run` (the `--json` error envelope), `json_str`, `DCVM_API` |
 | Screens | `ui_title`, `ui_section` (heading inside a screen), `ui_step` (one line per step), `ui_run` (spinner around a slow command), `ui_kv` (label and value lines), `ui_table` (tab-separated rows), `ui_box` (key result), `ui_done` (result line), `ui_next` (next steps), `ui_help` (colours a help text), `ui_quiet` (hide info/success lines; `DCVM_VERBOSE=1` shows them), `confirm_action` (y/N question) |
 | Live output | `ui_live` (can we draw?), `ui_watch` (redraw while a background job runs), `ui_spin` / `ui_spin_clear` (spinner line), `ui_bar` (progress bar) |
 | Formatting | `plural` (`3 VMs`), `format_bytes` (`6.9 GB`), `file_bytes` |
