@@ -95,7 +95,8 @@ Backups record the owner of the VM they were taken from, in an `owner` file
 next to the backup. A later VM with the same name never sees, restores or
 rotates away the previous owner's backups. `dcvm owner` doesn't move them
 either: the previous owner keeps the VM's existing backups (they can still
-list, export and delete them, and restore them under a new name), and they
+list, export and delete them, and restore them under a new name, or under the
+old one once that VM is gone), and they
 stay on that owner's disk quota until deleted.
 
 ## Quotas
