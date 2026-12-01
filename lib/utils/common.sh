@@ -1858,9 +1858,10 @@ for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
 }
 
 # Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
+# Given a VM, only that VM's filter decides the status; other VMs that fail get a warning.
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
-  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0
+  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}"
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
@@ -1869,12 +1870,30 @@ refresh_vm_filters() {
     gwmac=$(virsh net-dumpxml "$net" 2>/dev/null | sed -n "s/.*<mac address=['\"]\([0-9a-fA-F:]\{17\}\)['\"].*/\1/p" | head -1)
   [ -n "$gwmac" ] || return 1
   # Computed under the lock, so the last of two concurrent refreshes sees both changes.
-  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 60 "$lockfd" || return 1
+  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" || return 1
+  # Read after the caller's change was written, so a run numbered higher read the state after it.
+  seen=$(cat "$locks/nic-filters.run" 2>/dev/null)
+  # One run can take minutes on a busy host; the runs queued behind it merge into one.
+  flock -w 900 "$lockfd" || return 1
+  run=$(cat "$locks/nic-filters.done" 2>/dev/null)
+  if [[ "$seen" =~ ^[0-9]+$ && "$run" =~ ^[0-9]+$ ]] && [ "$run" -gt "$seen" ]; then
+    exec {lockfd}>&-
+    return 0
+  fi
+  run=$(cat "$locks/nic-filters.run" 2>/dev/null)
+  [[ "$run" =~ ^[0-9]+$ ]] || run=0
+  run=$((run + 1))
+  # Renamed into place: waiters read it without the lock.
+  echo "$run" >"$locks/nic-filters.run.new" && mv -f "$locks/nic-filters.run.new" "$locks/nic-filters.run" || rc=1
   # By UUID: virsh may read a 0.9 name as another domain's ID or UUID, and such a VM still needs its filter.
   vms=$(virsh list --all --uuid 2>/dev/null) || rc=1
   # A few virsh calls per VM on every change; batch them if a host carries hundreds of VMs.
   while read -r vm; do
-    [ -n "$vm" ] && name=$(virsh domname -- "$vm" 2>/dev/null) || continue
+    [ -n "$vm" ] || continue
+    if ! name=$(virsh domname -- "$vm" 2>/dev/null); then
+      check_vm_exists "$vm" && failed+="$vm "
+      continue
+    fi
     names+="$vm $name"$'\n'
     for mac in $(vm_network_macs "$vm" "$net"); do
       table+="$vm $(vm_owner_uid "$name") $([ "$(registry_get "$name" shared)" = 1 ] && echo 1 || echo 0) ${mac,,}"$'\n'
@@ -1888,18 +1907,18 @@ refresh_vm_filters() {
     for flag in --config --live; do
       [ "$flag" = --config ] || [ "$(get_vm_state "$vm")" = running ] || continue
       if ! xml=$(virsh dumpxml $([ "$flag" = --config ] && echo --inactive) -- "$vm" 2>/dev/null); then
-        check_vm_exists "$vm" && rc=1
+        check_vm_exists "$vm" && failed+="$name "
         continue
       fi
-      out=$(nic_filter_updates "$vm" "$net" "$subnet.1" "${gwmac,,}" "$subnet" "$ip" "$table" <<<"$xml") || rc=1
+      out=$(nic_filter_updates "$vm" "$net" "$subnet.1" "${gwmac,,}" "$subnet" "$ip" "$table" <<<"$xml") || failed+="$name "
       while read -r relink mac nic; do
         [ -n "$nic" ] || continue
         printf '%s\n' "$nic" >"$tmp"
         if virsh update-device "$flag" -- "$vm" "$tmp" >/dev/null 2>&1; then
-          [ "$flag$relink" = --live1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac"$'\n'
+          [ "$flag$relink" = --live1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac $name"$'\n'
         elif check_vm_exists "$vm"; then
           # A VM deleted meanwhile needs no filter.
-          rc=1
+          failed+="$name "
         fi
       done <<<"$out"
     done
@@ -1908,12 +1927,24 @@ refresh_vm_filters() {
   # NetworkManager ignores a link cut shorter than 4 s.
   if [ -n "$relinked" ]; then
     sleep 5
-    while read -r vm mac; do
-      [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || rc=1
+    while read -r vm mac name; do
+      [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || failed+="$name "
     done <<<"$relinked"
   fi
+  [ -n "$failed" ] || [ "$rc" -ne 0 ] || echo "$run" >"$locks/nic-filters.done"
   exec {lockfd}>&-
-  return $rc
+  if [ -z "$only" ]; then
+    [ -z "$failed" ] || rc=1
+    return $rc
+  fi
+  out=$(tr ' ' '\n' <<<"$failed" | grep -vxF -e "$only" -e '' | sort -u | paste -sd ' ' -)
+  if [ -n "$out" ] && [ "$(caller_role)" = user ]; then
+    # Other users' VM names are not theirs to see.
+    print_warning "The network filters of some other VMs could not be updated; an admin can run: dcvm doctor --fix"
+  elif [ -n "$out" ]; then
+    print_warning "Could not update the network filters of: $out (dcvm doctor --fix)"
+  fi
+  [ "$rc" -eq 0 ] && [[ " $failed " != *" $only "* && $'\n'"$names" == *" $only"$'\n'* ]]
 }
 
 # Packages the filters need that are missing: a VM whose filter refers to a missing one can't start.

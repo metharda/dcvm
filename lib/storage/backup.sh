@@ -1569,7 +1569,7 @@ restore_vm() {
   trap - INT TERM HUP
 
   rm -f "$temp_config"
-  refresh_vm_filters || print_warning "Could not give $vm_name its network filter: it has no network until an admin runs dcvm doctor --fix"
+  refresh_vm_filters "$vm_name" || print_warning "Could not give $vm_name its network filter: it has no network until an admin runs dcvm doctor --fix"
 
   if [ -n "$static_ip_copy" ]; then
     print_warning "Autostart not enabled: '$vm_name' keeps static IP $static_ip_copy from '$backup_vm_name'"

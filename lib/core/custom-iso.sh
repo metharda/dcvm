@@ -514,7 +514,7 @@ run_virt_install() {
   virsh autostart "$VM_NAME" >/dev/null 2>&1 || true
   register_vm "$VM_NAME" "source=iso" "user=$LOGIN_USER" "cpus=$CPUS" "memory_mb=$MEMORY" "disk_gb=$(size_gb "$DISK_SIZE")" \
     "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" "shared=$([ "$SHARED" = true ] && echo 1 || echo 0)" "spec=${ISO_SPEC:-}"
-  refresh_vm_filters || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
+  refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
   ui_step ok "VM" "defined and booting the ISO"
   [ -n "${VNC_PW:-}" ] && ui_step ok "${GRAPHICS^^}" "password $VNC_PW (dcvm network vnc status $VM_NAME shows it again)"
 }

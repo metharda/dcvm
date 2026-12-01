@@ -73,8 +73,9 @@ set_shared() {
   lock_vm_name "$vm" || return
   [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
   registry_set "$vm" "shared=$value" || return 1
-  if ! refresh_vm_filters; then
-    print_error "Could not update the VMs' network filters; an admin can run: dcvm doctor --fix"
+  # The flag stays on failure: every refresh applies the registry, so a later one finishes the change.
+  if ! refresh_vm_filters "$vm"; then
+    print_error "$vm is $([ "$value" = 1 ] || echo "no longer ")marked shared, but its network filter is not updated yet: that happens at the next filter refresh (run this again, or an admin runs dcvm doctor --fix)"
     return 1
   fi
   if [ "$value" = 1 ]; then
