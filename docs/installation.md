@@ -420,7 +420,8 @@ udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
 Every 0.9 release accepted names such as `123` or
 `0f8fad5b-d9cb-469f-a165-70867728950e`; 1.0 refuses them, because virsh reads
 them as another VM's ID or UUID. Such a VM has no owner (it counts as root's)
-and gets no network filter. `self-update` and `dcvm doctor` name each one.
+and gets root's network filter, applied by its UUID. `self-update` and
+`dcvm doctor` name each one.
 Nothing renames it for you. virsh may read the old name as another VM's ID,
 so the steps below address the VM by its UUID until it has its new name. To
 rename `123` to `web123`, with dcvm's default paths:
@@ -443,7 +444,14 @@ sudo dcvm start web123
 
 0.9.10 downloads the new files from the branch without pinning a commit, so
 for a few minutes after a release it can install a mix of old and new files.
-Run `sudo dcvm self-update --force` once more after the update.
+Run `sudo dcvm self-update --force` once more after the update, then run
+the 0.9 migrations once by hand: the forced run passes 1.0's own version, so
+it skips them (protected VMs would keep their expiry):
+
+```bash
+sudo /usr/local/lib/dcvm/installation/post-update.sh 0.9.10
+dcvm info <vm> --json   # a protected VM shows "expires":null
+```
 
 ### Reverting to 0.9.10 or 0.9.11
 
