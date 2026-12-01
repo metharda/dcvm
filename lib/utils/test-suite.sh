@@ -3642,6 +3642,7 @@ test_backup_restore_lock_and_iso() {
     restore_vm vm1 "$ts" true </dev/null >"$t/out-iso" 2>&1
   )
   [ "$(DCVM_STATE_DIR="$t/st" registry_get vm1 disk_gb)" = 12 ] && r+="iso-kept "
+  grep -q "^virsh attach-disk vm1 $t/vms/vm1/installer.iso sda --type cdrom" "$t/calls" && r+="iso-attached "
   cp "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2" "$t/pkg/vm9-disk-$ts.qcow2"
   sed 's/vm1/vm9/' "$t/backups/vm1-$ts/vm1-config-$ts.xml" >"$t/pkg/vm9-config-$ts.xml"
   tar -czf "$t/pkg.tar.gz" -C "$t/pkg" .
@@ -3666,13 +3667,15 @@ test_backup_restore_lock_and_iso() {
     import 'DCVM_VM_LOCKS=vm9'
     [ -e "$t/defined.xml" ] && r+="server-held "
     wait
+    import 'DCVM_VM_LOCKS=vm9'
+    [ ! -e "$t/defined.xml" ] && grep -q 'No answer' "$t/out" && [ ! -e "$t/backups/vm9-$ts" ] && r+="refused-removed "
   else
-    r+="import-waits server-held "
+    r+="import-waits server-held refused-removed "
   fi
-  if [ "$r" = "iso-kept import-waits server-held " ]; then
-    log_test "PASS" "backup restore keeps a staged ISO charged; an import without a new name takes its VM's lock (#209 #210)"
+  if [ "$r" = "iso-kept iso-attached import-waits server-held refused-removed " ]; then
+    log_test "PASS" "backup restore keeps a staged ISO charged and attached; an import without a new name takes its VM's lock; one refused without a terminal leaves no backup (#209 #210 #242)"
   else
-    log_test "FAIL" "backup restore keeps a staged ISO charged; an import without a new name takes its VM's lock (#209 #210)" "$r; $(tail -2 "$t/out-iso" | tr '\n' ' '); $(tail -2 "$t/out" | tr '\n' ' ')"
+    log_test "FAIL" "backup restore keeps a staged ISO charged and attached; an import without a new name takes its VM's lock; one refused without a terminal leaves no backup (#209 #210 #242)" "$r; $(tail -2 "$t/out-iso" | tr '\n' ' '); $(tail -2 "$t/out" | tr '\n' ' ')"
   fi
   rm -rf "$t"
 }
@@ -7973,6 +7976,73 @@ test_import_unpacks_under_backups() {
   rm -rf "$t"
 }
 
+test_restore_deleted_vm() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "a deleted VM is restored under its own name (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  echo 4242 >"$t/base/backups/web-20260101_120000/owner"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+defined = set()
+s.domain_known = lambda vm: vm in defined
+s.run_module = lambda ctx, *_a: defined.add(ctx["vm"]) or 0
+def decide(uid, *args):
+    ctx = {"uid": uid, "user": "u", "role": "user", "origin": "agent", "files": {}}
+    argv = ["backup", "restore"] + list(args)
+    try:
+        return ctx, s.decide_user(ctx, argv)
+    except s.Denied as e:
+        return ctx, e.code
+with open(s.LIMITS, "w") as f:
+    f.write("user.u.max_ttl=2d\nvms=0\n")
+if decide(4242, "web", "--yes")[1] == "quota-exceeded":
+    print("quota")
+with open(s.LIMITS, "w") as f:
+    f.write("user.u.max_ttl=2d\n")
+if decide(4242, "web", "20260101_120000")[1] == ["backup", "restore", "web", "20260101_120000", "web"]:
+    print("with-id")
+if decide(5151, "web")[1] == "not-found":
+    print("not-theirs")
+ctx, argv = decide(4242, "web", "--yes")
+if argv == ["backup", "restore", "web", "latest", "web", "--yes"] and ctx.get("new_vm"):
+    s.execute(ctx, None, argv, {"argv": ["backup", "restore", "web", "--yes"]}, {})
+    e = s.registry_read("web")
+    if e.get("state") == "ready" and int(e["expires"]) - int(e["created"]) == 172800:
+        print("own-name")
+if decide(4242, "web", "--yes")[1] == ["backup", "restore", "web", "--yes"]:
+    print("in-place")
+PY
+  )
+  if [ "$(tr '\n' ' ' <<<"$out")" = "quota with-id not-theirs own-name in-place " ]; then
+    log_test "PASS" "a user's backup of a deleted VM is restored under its own name as a new VM: VM quota, max_ttl and backup ownership apply (#242)"
+  else
+    log_test "FAIL" "a user's backup of a deleted VM is restored under its own name as a new VM: VM quota, max_ttl and backup ownership apply (#242)" "$(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+test_lsof_installed() {
+  local r=""
+  [ "$(grep -cE '^ *local (debian|arch|fedora)_packages=\(.* lsof[ )]' "$SCRIPT_DIR/../installation/install-dcvm.sh")" = 3 ] && r+="installer "
+  grep -qE '^ *for cmd in .* lsof[ ;]' "$SCRIPT_DIR/doctor.sh" && r+="doctor "
+  if [ "$r" = "installer doctor " ]; then
+    log_test "PASS" "the installer installs lsof (fix-lock needs it) and doctor reports it missing (#242)"
+  else
+    log_test "FAIL" "the installer installs lsof (fix-lock needs it) and doctor reports it missing (#242)" "$r"
+  fi
+}
+
 test_restore_max_ttl() {
   if ! command -v python3 >/dev/null 2>&1; then
     log_test "SKIP" "restored VMs get max_ttl (python3 not installed)"
@@ -9050,6 +9120,8 @@ test_common_functions() {
   test_import_tmp_and_yes
   test_import_unpacks_under_backups
   test_restore_max_ttl
+  test_restore_deleted_vm
+  test_lsof_installed
   test_sanitize_nvram_own_vars
   test_sanitize_nvram_template
   test_backup_owner_cloud_init

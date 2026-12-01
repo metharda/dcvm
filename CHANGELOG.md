@@ -67,6 +67,10 @@ history, so the commit or PR is listed for each release.
 - `self-update --revert` to a version before 1.0 takes dcvm's network filters off every VM and removes them first, so VMs keep their network under the older version (#222)
 - `self-update --revert` and `uninstall` turn iptables back off on dcvm's bridge instead of leaving it on until the next reboot (#220)
 - `backup import` without a terminal (an agent, a script) no longer waits for an answer to the SSH key question; it prints the `dcvm backup ssh-setup` hint instead (#214)
+- A user can restore a backup of their deleted VM under its own name (`dcvm backup restore <vm> [<id>]`), as a new VM with their VM quota and `max_ttl`; before, it was refused as `not-found` (#242)
+- A `backup import` refused because the VM exists and nobody can answer (no terminal) no longer leaves the imported backup behind as that VM's newest one (#242)
+- Restoring a VM made from an ISO in place attaches its staged installer ISO again, as a CD-ROM, instead of dropping it while it stays charged to the disk quota (#242)
+- The installer installs `lsof`, which `dcvm fix-lock` (and restore's lock recovery) needs, and `dcvm doctor` reports it missing (#242)
 
 ### Security
 
