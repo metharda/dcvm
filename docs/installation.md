@@ -411,6 +411,12 @@ udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
   protected VM; under 1.0 it deletes it when its TTL ends. So the update
   removes the expiry of every protected VM and prints `kept <vm>` for each.
   `dcvm ttl <vm> 1d` sets one again.
+- **Permissions.** It closes the VM disks, cloud-init seeds, backups and
+  network records that older installers left readable to other host users,
+  as `dcvm doctor --fix` does.
+- **Port forward rules.** 0.9.10 and older forwarded every connection to the
+  forwarded ports, routed ones too. When the host still has such rules, the
+  update replaces them with the current ones (`dcvm network ports apply`).
 - **dhcp-ignore-clid.** The dcvm network gets it from its next start (a
   reboot), and only with dnsmasq 2.81 or later; with an older dnsmasq the
   update warns and leaves the network as it was.

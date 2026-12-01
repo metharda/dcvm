@@ -200,10 +200,10 @@ delete_all_vms() {
   echo ""
   local confirm code
   read -r -p "  Type 'yes' to continue: " confirm || no_input
-  [ "$confirm" != "yes" ] && echo "  Cancelled." && return 0
+  [ "$confirm" != "yes" ] && echo "  Cancelled." && return 130
   code=$(shuf -i 1000-9999 -n 1)
   read -r -p "  Type $code to confirm: " confirm || no_input
-  [ "$confirm" != "$code" ] && echo "  Cancelled." && return 0
+  [ "$confirm" != "$code" ] && echo "  Cancelled." && return 130
 
   while read -r vm <&3; do
     if ! (delete_single_vm "$vm"); then

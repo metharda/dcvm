@@ -738,7 +738,7 @@ test_hosts_rename_sed_expr() {
 }
 
 test_backup_restore_in_place() {
-  local t ts=20260101_120000 mode
+  local t ts=20260101_120000 mode rc
   t=$(mktemp -d)
   mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1"
   echo backup-disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
@@ -801,6 +801,20 @@ EOF
     log_test "PASS" "backup restore in place --yes replaces the VM without a terminal"
   else
     log_test "FAIL" "backup restore in place --yes replaces the VM without a terminal" "$(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+
+  echo original >"$t/vms/vm1/vm1-disk.qcow2"
+  rm -f "$t/defined.xml"
+  (
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    restore_vm vm1 "$ts" <<<no >/dev/null 2>&1
+  )
+  rc=$?
+  if [ "$rc" = 130 ] && [ ! -f "$t/defined.xml" ] && [ "$(cat "$t/vms/vm1/vm1-disk.qcow2")" = original ]; then
+    log_test "PASS" "backup restore in place answered no ends as interrupted (130) and leaves the VM (#243)"
+  else
+    log_test "FAIL" "backup restore in place answered no ends as interrupted (130) and leaves the VM (#243)" "rc=$rc"
   fi
 
   rm -f "$t/defined.xml"
@@ -3395,7 +3409,7 @@ test_backup_console_password() {
 
 # shellcheck disable=SC2317 # stubs
 test_backup_delete_ids_and_user_export() {
-  local t r="" a=20260101_100000 b=20260101_120000 ts
+  local t r="" a=20260101_100000 b=20260101_120000 ts rc
   t=$(mktemp -d)
   mkdir -p "$t/bin" "$t/pkg"
   for ts in $a $b; do
@@ -3413,6 +3427,11 @@ test_backup_delete_ids_and_user_export() {
   [ -f "$t/u/vm1-$b.tar.gz" ] && [ ! -e "$t/guestfish" ] && grep -q 'your keys' "$t/log" && r+="user-export-no-guestfish "
   run export_backup vm1 latest "$t/r"
   [ -f "$t/r/vm1-$b.tar.gz" ] && [ -e "$t/guestfish" ] && r+="root-export-scrubs "
+  ask() { (load_backup_sh_for_test "$t" && stub_backup_tools "$t" && wget() { :; } && prune_builds() { :; } && main delete "$1") <<<"$2" >"$t/log" 2>&1; }
+  ask --all n
+  rc=$?
+  ask vm1 ""
+  [ "$rc $?" = "130 130" ] && [ -d "$t/backups/vm1-$a" ] && [ -d "$t/backups/vm1-$b" ] && r+="declined-130 "
   run main delete vm1 latest && [ ! -d "$t/backups/vm1-$b" ] && [ -d "$t/backups/vm1-$a" ] && r+="latest "
   ! run main delete vm1 02.01.2026 && [ -d "$t/backups/vm1-$a" ] && r+="no-match-fails "
   run main delete vm1 vm1-01.01.2026-1 --yes && [ ! -d "$t/backups/vm1-$a" ] && r+="two-args "
@@ -3420,10 +3439,10 @@ test_backup_delete_ids_and_user_export() {
   run eval 'restore_vm() { :; }; import_backup "$t/pkg.tar.gz"'
   [ "$(stat -c %a "$t/backups/vm1-$a" 2>/dev/null)" = 700 ] && [ -n "$(ls "$t/backups/vm1-$a")" ] &&
     [ -z "$(find "$t/backups/vm1-$a" -type f ! -perm 600)" ] && r+="import-700-600 "
-  if [ "$r" = "user-export-no-guestfish root-export-scrubs latest no-match-fails two-args nothing-left-fails import-700-600 " ]; then
-    log_test "PASS" "backup delete <vm> <id|latest> without asking, fails when nothing matches; user exports never open the disk; imports are 700/600"
+  if [ "$r" = "user-export-no-guestfish root-export-scrubs declined-130 latest no-match-fails two-args nothing-left-fails import-700-600 " ]; then
+    log_test "PASS" "backup delete <vm> <id|latest> without asking, fails when nothing matches, exits 130 when answered no (#243); user exports never open the disk; imports are 700/600"
   else
-    log_test "FAIL" "backup delete <vm> <id|latest> without asking, fails when nothing matches; user exports never open the disk; imports are 700/600" "$r | $(tail -2 "$t/log" | tr '\n' ' ')"
+    log_test "FAIL" "backup delete <vm> <id|latest> without asking, fails when nothing matches, exits 130 when answered no (#243); user exports never open the disk; imports are 700/600" "$r | $(tail -2 "$t/log" | tr '\n' ' ')"
   fi
   rm -rf "$t"
 }
@@ -3983,7 +4002,7 @@ s.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHT
 n = struct.unpack(">I", s.recv(4))[0]
 print(json.loads(s.recv(n))["exit"])' "$t/sock" "$@" 2>/dev/null | tail -1
   }
-  [ "$(raw_export "$t/x.iso" path)" = 77 ] && [ "$(raw_export "$t/x.iso" read)" = 77 ] &&
+  [ "$(raw_export "$t/x.iso" path)" = 2 ] && [ "$(raw_export "$t/x.iso" read)" = 2 ] &&
     grep -q '"DCVM_EXPORT_FD"' <<<"$(ask backup export web 20260101_120000 "$t")" && r+="export-fd "
   grep -q 'only goes with create' <<<"$(ask start web -p hunter2)" && ! grep -q hunter2 "$t/state/audit.log" &&
     grep -q '"secrets": \["password"\]' <<<"$(ask create web5 -p=hunter2 --os 4)" && grep -q 'write -p VALUE' <<<"$(ask create web6 -phunter2)" &&
@@ -4920,21 +4939,23 @@ test_delete_all_shared_state() {
       }
       eval "$1"
       delete_all_vms
-    ) <<<$'yes\n1234' >/dev/null 2>&1
+    ) <<<"${2:-$'yes\n1234'}" >/dev/null 2>&1
   }
   printf '[{"ip-address": "10.10.10.5", "mac-address": "52:54:00:00:00:05"}]\n' >"$t/br.status"
   printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\nvm1 10.10.10.5 2230 8090\n' >"$t/port-mappings.txt"
   cp "$t/br.status" "$t/status.orig"
   cp "$t/port-mappings.txt" "$t/map.orig"
+  run_delete_all 'delete_single_vm() { : >"$t/declined"; }' no
+  [ $? = 130 ] && [ ! -e "$t/declined" ] && r+="declined "
   run_delete_all 'delete_single_vm() { return 1; }'
   cmp -s "$t/br.status" "$t/status.orig" && cmp -s "$t/port-mappings.txt" "$t/map.orig" && [ ! -e "$t/calls" ] && r+="survivor-kept "
   run_delete_all 'delete_single_vm() { : >"$t/deleted"; }'
   [ "$(grep -c . "$t/port-mappings.txt")" = 1 ] && ! grep -q -- '-D FORWARD 1' "$t/calls" && [ "$(grep PREROUTING "$t/calls")" = \
     '-w -t nat -D PREROUTING -p tcp -m tcp --dport 2230 -j DNAT --to-destination 10.10.10.5:22' ] && r+="by-destination "
-  if [ "$r" = "survivor-kept by-destination " ]; then
-    log_test "PASS" "delete --all keeps a refused VM's lease, mapping and rules; removes rules by the mapping's destinations (#77)"
+  if [ "$r" = "declined survivor-kept by-destination " ]; then
+    log_test "PASS" "delete --all answered no exits 130 (#243), keeps a refused VM's lease, mapping and rules; removes rules by the mapping's destinations (#77)"
   else
-    log_test "FAIL" "delete --all keeps a refused VM's lease, mapping and rules; removes rules by the mapping's destinations (#77)" "$r; $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
+    log_test "FAIL" "delete --all answered no exits 130 (#243), keeps a refused VM's lease, mapping and rules; removes rules by the mapping's destinations (#77)" "$r; $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
   fi
   rm -rf "$t"
 }
@@ -5816,11 +5837,13 @@ test_prompt_timeout_and_wait_cancel() {
     run_detached bash -c 'echo "${DCVM_CANCEL_FILE:-unset}" >"$1"' _ "$t/env"
     wait
     echo "detached=$(cat "$t/env")"
+    echo "create=$( (source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1 && FLAG_WAIT=true FLAG_JSON=false VM_NAME=web && report_vm false) 2>&1 | grep -o 'cancelled\|minutes')"
+    echo "iso=$( (source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1 && WAIT=true JSON=false VM_NAME=web VM_CREATED=false && print_result) 2>&1 | grep -o 'cancelled\|minutes')"
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "confirm=130 timed-msg noinput=130 eof=1 confirm-eof=1 wait=1  waits=3 detached=unset " ]; then
-    log_test "PASS" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it, but not a job left running after the command (#240)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "confirm=130 timed-msg noinput=130 eof=1 confirm-eof=1 wait=1  waits=3 detached=unset create=cancelled iso=cancelled " ]; then
+    log_test "PASS" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it and says so, but not a job left running after the command (#240)"
   else
-    log_test "FAIL" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it, but not a job left running after the command (#240)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it and says so, but not a job left running after the command (#240)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -6777,6 +6800,43 @@ test_post_update_keeps_protected_vms() {
     log_test "PASS" "post-update from 0.9 removes the expiry of protected VMs, so 1.0's reaper keeps them as 0.9 did (#206, #213)"
   else
     log_test "FAIL" "post-update from 0.9 removes the expiry of protected VMs, so 1.0's reaper keeps them as 0.9 did (#206, #213)" "$(tr '\n' '|' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016,SC2034,SC2317 # stubs; globals read by the code under test
+test_post_update_from_0_9_10() {
+  local t r="" post="$SCRIPT_DIR/../installation/post-update.sh"
+  local old='-A PREROUTING -p tcp -m tcp --dport 2221 -j DNAT --to-destination 10.10.10.5:22'
+  local new='-A PREROUTING ! -i virbr-dc -p tcp -m addrtype --dst-type LOCAL -m tcp --dport 2221 -j DNAT --to-destination 10.10.10.5:22'
+  t=$(mktemp -d)
+  mkdir -p "$t/installation" "$t/network" "$t/base/vms/web/cloud-init"
+  printf '#!/bin/sh\necho "ports $*" >>"%s/calls"\n' "$t" >"$t/network/port-forward.sh"
+  chmod +x "$t/network/port-forward.sh"
+  printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\nweb 10.10.10.5 2221 8081\n' >"$t/map"
+  ports() {
+    : >"$t/calls"
+    (
+      eval "$(sed -n '/^replace_old_port_rules()/,/^}/p' "$post")"
+      SCRIPT_DIR="$t/installation" NETWORK_SUBNET=10.10.10 MAP=$1
+      get_port_mappings_file() { echo "$MAP"; }
+      iptables() { printf '%s\n' '-P PREROUTING ACCEPT' "$RULE"; }
+      RULE=$2 replace_old_port_rules
+    ) >/dev/null 2>&1
+    cat "$t/calls"
+  }
+  [ "$(ports "$t/map" "$old")" = "ports apply" ] && [ -z "$(ports "$t/map" "$new")" ] && [ -z "$(ports "$t/none" "$old")" ] && r+="ports "
+  chmod 755 "$t/base/vms" "$t/base/vms/web/cloud-init"
+  : >"$t/base/vms/web/web-disk.qcow2"
+  chmod 644 "$t/base/vms/web/web-disk.qcow2"
+  (DATACENTER_BASE="$t/base" && close_vm_permissions) 2>/dev/null
+  [ "$(stat -c %a "$t/base/vms" "$t/base/vms/web/cloud-init" "$t/base/vms/web/web-disk.qcow2" | tr '\n' ' ')" = "711 700 600 " ] &&
+    grep -qx '  close_vm_permissions' "$post" && grep -qx '    close_vm_permissions' "$SCRIPT_DIR/doctor.sh" && r+="permissions "
+  grep -A1 '^  replace_old_port_rules$' "$post" | grep -qx '  reserve_forwarded_ips' && r+="order "
+  if [ "$r" = "ports permissions order " ]; then
+    log_test "PASS" "self-update replaces port forward rules from 0.9.10 and older (no LOCAL match) with ports apply, and closes the VM files older installers left open, as doctor --fix does (#213)"
+  else
+    log_test "FAIL" "self-update replaces port forward rules from 0.9.10 and older (no LOCAL match) with ports apply, and closes the VM files older installers left open, as doctor --fix does (#213)" "$r"
   fi
   rm -rf "$t"
 }
@@ -8140,8 +8200,12 @@ def decide(uid, *args):
         return ctx, e.code
 with open(s.LIMITS, "w") as f:
     f.write("user.u.max_ttl=2d\nvms=0\n")
-if decide(4242, "web", "--yes")[1] == "quota-exceeded":
-    print("quota")
+ctx, argv = decide(4242, "web", "--yes")
+try:
+    s.execute(ctx, None, argv, {}, {})
+except s.Denied as e:
+    if e.code == "quota-exceeded" and s.registry_read("web") is None:
+        print("quota")
 with open(s.LIMITS, "w") as f:
     f.write("user.u.max_ttl=2d\n")
 if decide(4242, "web", "20260101_120000")[1] == ["backup", "restore", "web", "20260101_120000", "web"]:
@@ -9219,6 +9283,14 @@ def create(*a):
     ctx = user()
     return code(lambda: s.execute(ctx, None, ["create"] + s.parse_create(ctx, list(a), False), {}, {}))
 print("order", create("mine", "-f", "-c", "4"), create("theirs", "-f"), ran)
+def restore(*a):
+    ctx = user()
+    return code(lambda: s.execute(ctx, None, s.decide_user(ctx, ["backup", "restore"] + list(a)), {}, {}))
+print("restore-order", restore("mine", "latest", "theirs"), restore("mine", "latest", "fresh"))
+rdonly = os.open(t + "/conf", os.O_RDONLY)
+wronly = os.open(t + "/out", os.O_WRONLY | os.O_CREAT, 0o600)
+print("fds", code(s.decide_user, dict(user(), files={0: rdonly}), ["backup", "export", "mine", "fd:0"]),
+      code(s.admin_argv, dict(user(), role="admin", files={0: wronly}), ["import", "fd:0"]))
 os.unlink(s.LIMITS)
 argv = s.parse_create(user(), ["vm1", "-m", "0512", "-c", "01"], False)
 print("numbers", argv[argv.index("-m") + 1], argv[argv.index("-c") + 1])
@@ -9253,15 +9325,17 @@ print("malformed", raw({"argv": ["template", "list", "a\x00b"]}), raw({"argv": [
 PY
     )
     [ "$(sed -n 's/^order //p' <<<"$out")" = "allowed exists ['mine']" ] && r+="quota-order "
+    [ "$(sed -n 's/^restore-order //p' <<<"$out")" = "exists quota-exceeded" ] && r+="restore-order "
+    [ "$(sed -n 's/^fds //p' <<<"$out")" = "invalid-argument invalid-argument" ] && r+="fds "
     [ "$(sed -n 's/^numbers //p' <<<"$out")" = "512 1" ] && r+="numbers "
     [ "$(sed -n 's/^malformed //p' <<<"$out")" = "invalid-argument invalid-argument invalid-argument invalid-argument invalid-argument invalid-argument" ] && r+="malformed "
   else
-    r+="quota-order numbers malformed "
+    r+="quota-order restore-order fds numbers malformed "
   fi
-  if [ "$r" = "connect status whoami version create-args iso-ip create-wired quota-77 quota-callers quota-order numbers malformed " ]; then
-    log_test "PASS" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota, -m 0512 is -m 512, malformed requests are invalid-argument (#243)"
+  if [ "$r" = "connect status whoami version create-args iso-ip create-wired quota-77 quota-callers quota-order restore-order fds numbers malformed " ]; then
+    log_test "PASS" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota (restores too), a wrong descriptor is invalid-argument, -m 0512 is -m 512, malformed requests are invalid-argument (#243)"
   else
-    log_test "FAIL" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota, -m 0512 is -m 512, malformed requests are invalid-argument (#243)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
+    log_test "FAIL" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota (restores too), a wrong descriptor is invalid-argument, -m 0512 is -m 512, malformed requests are invalid-argument (#243)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
   fi
   rm -rf "$t"
 }
@@ -9527,6 +9601,7 @@ test_common_functions() {
   test_isolation_prerequisites
   test_pre_revert_filters
   test_post_update_keeps_protected_vms
+  test_post_update_from_0_9_10
   test_isolation_packages_and_refusal
   test_legacy_vm_names
   test_post_update_steps

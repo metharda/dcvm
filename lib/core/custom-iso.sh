@@ -558,7 +558,11 @@ print_result() {
       ui_step ok "Ready" "SSH answers on $ip"
     else
       ready=false
-      ui_step warn "Ready" "SSH did not answer within 30 minutes; the VM exists (dcvm info $VM_NAME)"
+      if [ -e "${DCVM_CANCEL_FILE:-}" ]; then
+        ui_step warn "Ready" "Stopped waiting: the command was cancelled; the VM exists (dcvm info $VM_NAME)"
+      else
+        ui_step warn "Ready" "SSH did not answer within 30 minutes; the VM exists (dcvm info $VM_NAME)"
+      fi
     fi
   fi
   [ "$JSON" = true ] || {

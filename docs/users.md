@@ -55,7 +55,7 @@ On their own VMs:
 | `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key |
 | `delete` | Without a terminal it needs `--yes` |
 | `protect`, `unprotect` | A protected VM refuses `delete` and `restore`; its TTL still deletes it |
-| `share`, `unshare` | A shared VM accepts connections from every user's VMs; by default only the owner's VMs reach it. `create --shared` too |
+| `share`, `unshare` | A shared VM accepts connections from every user's VMs; by default only the owner's VMs reach it. `create --shared` too. Known limit: `share`, `unshare` and every create work out the network filter of every VM again, so on a busy host with many VMs they can take minutes; commands that arrive meanwhile are merged into one refresh and never time out. Batching is planned for 1.1 |
 | `ttl` | `ttl <vm>` shows the expiry, `ttl <vm> 2h` renews it from now, `ttl <vm> off` removes it (refused under `max_ttl`); `--json` |
 | `backup create`, `list`, `delete`, `restore`, `export` | Only their own backups. `delete <vm>` picks from a list (needs a terminal); `delete <vm> <id>` takes a backup ID or `latest` and doesn't ask; restoring over a VM without a terminal needs `--yes`. `export` writes to a file in the user's own folder and keeps the VM's `authorized_keys` (root never opens a user's disk) |
 | `network ports add`, `remove`, `show` | Forwards SSH and HTTP for one VM from dcvm's port ranges; `add` and `remove` take `--dry-run` |
@@ -72,6 +72,9 @@ A user who tries anything else is refused with a message that says why: exit
 status 77 when the role may not do it or a quota is in the way, 2 for a bad
 argument (all statuses and error codes: [Compatibility](compatibility.md#errors)).
 A VM that isn't theirs gets the same answer as one that doesn't exist.
+Other host users can still see VM names and options in the process list
+(`ps`) and in some of libvirt's and systemd's files; see
+[Security › Users without root](security.md#users-without-root).
 `dcvm <command> --help` works for everyone and never runs the command.
 
 ## Ownership

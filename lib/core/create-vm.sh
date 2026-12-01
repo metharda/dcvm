@@ -1699,7 +1699,11 @@ report_vm() {
       ui_step ok "Ready" "SSH answers on $vm_ip"
     else
       ready=false WAIT_FAILED=true
-      ui_step warn "Ready" "SSH did not answer within 10 minutes; the VM exists (dcvm info $VM_NAME)"
+      if [ -e "${DCVM_CANCEL_FILE:-}" ]; then
+        ui_step warn "Ready" "Stopped waiting: the command was cancelled; the VM exists (dcvm info $VM_NAME)"
+      else
+        ui_step warn "Ready" "SSH did not answer within 10 minutes; the VM exists (dcvm info $VM_NAME)"
+      fi
     fi
   fi
   if [ "$FLAG_JSON" = true ]; then

@@ -359,7 +359,7 @@ delete_backups() {
     [ "$count_folders" -gt 0 ] && ui_kv "Backups" "$count_folders"
     [ "$count_legacy" -gt 0 ] && ui_kv "Old format" "$count_legacy (single files from before 0.9)"
     echo ""
-    [ "$ASSUME_YES" = true ] || confirm_action "Delete them permanently?" || return 0
+    [ "$ASSUME_YES" = true ] || confirm_action "Delete them permanently?" || return 130
 
     local removed=0
     for d in "${__folders[@]}"; do
@@ -402,7 +402,7 @@ delete_backups() {
     selection=$(echo "$selection" | tr -d ' ')
     if [ -z "$selection" ]; then
       echo "  Cancelled."
-      return 0
+      return 130
     fi
 
     IFS=',' read -r -a indices <<<"$selection"
@@ -427,7 +427,7 @@ delete_backups() {
       ui_step skip "$(pretty_ts "$d")" "$(get_file_size "$(get_backup_disk_path "$vm_name" "$d")")"
     done
     echo ""
-    confirm_action "Delete $(plural "${#to_delete_dates[@]}" backup) of $vm_name?" || return 0
+    confirm_action "Delete $(plural "${#to_delete_dates[@]}" backup) of $vm_name?" || return 130
 
     local del_ok=0
     for date_part in "${to_delete_dates[@]}"; do
@@ -1311,7 +1311,7 @@ restore_vm() {
 
       if [ "$confirm" != "yes" ]; then
         print_info "Restore cancelled by user"
-        return 0
+        return 130
       fi
     fi
   fi

@@ -45,6 +45,7 @@ Exceptions to know about:
 | What | Where it ends up | Exposure |
 | :--- | :--------------- | :------- |
 | `-p`, `-r` or `--tailscale-authkey` on the command line | Your shell history, and the host's process list while `dcvm create` runs: every host user can read it with `ps`, also when the value comes from a variable (`-p "$VM_PASSWORD"`) | Set `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD` and `DCVM_TAILSCALE_AUTHKEY` instead, or use interactive mode, which reads it without echo |
+| `DCVM_PASSWORD=...` written inside a command string, as in `bash -c 'DCVM_PASSWORD=x dcvm create ...'` or `ssh host 'DCVM_PASSWORD=x dcvm create ...'` | The command line of that `bash -c` or of the remote login shell, which every host user can read with `ps` while it runs | Export the variable from a file only you can read (`set -a; . ~/.dcvm-secrets; set +a`) or read it at a prompt (`read -rs DCVM_PASSWORD; export DCVM_PASSWORD`), then run `dcvm`; over SSH, do that in the remote session rather than in the command string |
 | `-k mysql-server` / `default-mysql-server` | The SQL that sets the database passwords is base64-encoded (not encrypted) in `user-data`; the guest writes it to `/root/dcvm-mysql-init.sql` (mode 0600) and deletes it after running it | Anyone who can read the VM's seed (`cloud-init/user-data` or `cloud-init.iso`) can decode the password |
 | `--tailscale-authkey` | Plain text in `user-data` (`tailscale up --authkey=...`) | Use a one-off, short-lived or ephemeral auth key |
 
@@ -240,6 +241,13 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
   `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD` and `DCVM_TAILSCALE_AUTHKEY` they
   appear in no command line. The user's own SSH key is used for their VMs,
   never root's.
+- **The process list.** Every host user can read every process's command
+  line with `ps`. While a command runs, that shows each user's `dcvm`
+  client and the root module the server runs for it, with the user's
+  arguments: VM names, sizes, options, backup IDs. Running VMs show too:
+  libvirt starts QEMU with the VM's name (`-name guest=<vm>`), its MAC
+  addresses, its disk and seed paths (which contain the VM's name) and its
+  VNC or SPICE port. dcvm keeps only passwords and keys out of command lines.
 - **Isolation between users.** Users see and change only their own VMs and
   backups; backups carry their owner, so a reused VM name gets nothing of the
   previous owner's. `fix-lock` doesn't restart libvirt for users. Every
@@ -350,8 +358,17 @@ off every VM, removes them and dcvm's udev rule first: after a revert to
   status and MAC files of the network (`/var/lib/libvirt/dnsmasq/`), and the
   folders of VM definitions and runtime state (`/etc/libvirt/qemu`,
   `/run/libvirt/qemu`) readable by everyone, so any host account can list the
-  VMs' names, MACs and addresses; on some distributions the qemu logs
-  (`/var/log/libvirt/qemu/`) too. dcvm leaves libvirt's defaults as they are.
+  VMs' names, MACs and addresses. The QEMU logs in `/var/log/libvirt/qemu/`
+  are root's (virtlogd writes them `0600`), but each is named `<vm>.log`, so
+  the names show wherever that folder can be listed. systemd-machined
+  registers each running VM as `qemu-<id>-<vm>` (without any `_`): its state file in
+  `/run/systemd/machines/` is mode `0644`, and its scope
+  (`machine-qemu\x2d<id>\x2d<vm>.scope`) shows in `systemctl` and under
+  `/sys/fs/cgroup/machine.slice/`. With AppArmor (Debian's default) a VM's
+  profile is named after its UUID (`libvirt-<uuid>`), but the list of files it
+  may open, `/etc/apparmor.d/libvirt/libvirt-<uuid>.files` (written `0644`),
+  holds its disk and seed paths, and so its name. dcvm leaves libvirt's and
+  systemd's defaults as they are.
 - Two VMs of different owners with the same MAC (possible with an imported
   backup) reach neither owner's other VMs.
 - Within one owner nothing is filtered between VMs except spoofing.
@@ -375,6 +392,8 @@ For a host on a shared or public network:
 4. Pass passwords in `DCVM_PASSWORD` (and `DCVM_ROOT_PASSWORD`,
    `DCVM_TAILSCALE_AUTHKEY`) or at the interactive prompts, never with `-p`,
    `-r` or `--tailscale-authkey`: every host user sees a command line in `ps`.
+   Don't set them inside a command string either (`bash -c '...'`,
+   `ssh host '...'`): export them from a file or a prompt.
 5. Use short-lived Tailscale auth keys.
 6. Keep `$DATACENTER_BASE/backups` and exported packages on storage only you
    can read.
