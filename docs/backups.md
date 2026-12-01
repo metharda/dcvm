@@ -73,7 +73,8 @@ refuses to overwrite an existing file, and writes the package under a new name
 that it renames into place once complete.
 
 A package holds the disk, the VM definition, the base record and the seed's
-`meta-data` and `network-config`, without the seed's `user-data` (password
+`meta-data` and `network-config` (only while the VM of that name still belongs
+to the backup's owner), without the seed's `user-data` (password
 hash, Tailscale key, MySQL password).
 
 When root or a `dcvm-admin` exports, the guest's `authorized_keys` files are
@@ -89,8 +90,10 @@ dcvm backup import /path/to/archive.tar.gz [new_vm_name]
 ```
 
 Import refuses archives with links or special files, and file names that
-don't give a valid VM name and backup date. If the restore fails, the
-imported backup is removed again. Archives are untrusted: see
+don't give a valid VM name and backup date. Like export, it unpacks in a hidden
+folder under `$DATACENTER_BASE/backups` (not `/tmp`), checks first that the
+package fits there, and removes the folder however the import ends. If the
+restore fails, the imported backup is removed again. Archives are untrusted: see
 [Security](security.md#backups-and-exports) for what restore checks and drops.
 
 ## Owners
@@ -176,7 +179,7 @@ checking the disk's file systems against each build with libguestfs. That
 opens the disk, so it happens only for root's own backups and never when a
 user restores: there, a dcvm admin restores it with `--base <file>`.
 
-If the source VM has a static IP recorded on this host (`$DATACENTER_BASE/config/network/<source_vm>.conf`, written by `dcvm create --ip`), that address is set inside the guest, so the copy keeps it: restore warns, and does not start the copy or set it to autostart (`dcvm doctor --fix` leaves autostart off too). Change the IP inside the guest before starting it. The same applies to `dcvm backup import <package> <new_vm_name>` when that record exists on the importing host (for example, export and import on the same host); it also skips the SSH key setup prompt then. On another host, import reads the static address from the package's `network-config` and records and reserves it for the imported VM, as `dcvm create --ip` would. If that address is outside this host's subnet or another VM holds it, import warns and does not start the VM or set it to autostart.
+If the source VM has a static IP recorded on this host (`$DATACENTER_BASE/config/network/<source_vm>.conf`, written by `dcvm create --ip`) and still belongs to the backup's owner, that address is set inside the guest, so the copy keeps it: restore warns, and does not start the copy or set it to autostart (`dcvm doctor --fix` leaves autostart off too). Change the IP inside the guest before starting it. The same applies to `dcvm backup import <package> <new_vm_name>` when that record exists on the importing host (for example, export and import on the same host); it also skips the SSH key setup prompt then. On another host, import reads the static address from the package's `network-config` and records and reserves it for the imported VM, as `dcvm create --ip` would. If that address is outside this host's subnet or another VM holds it, import warns and does not start the VM or set it to autostart.
 
 ## Where backups are stored
 - Default path: `$DATACENTER_BASE/backups`

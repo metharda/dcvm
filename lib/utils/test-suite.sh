@@ -7209,6 +7209,135 @@ test_import_tmp_and_yes() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2016,SC2317 # stubs run through eval
+test_import_unpacks_under_backups() {
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/pkg" "$t/backups/.import-zzzzzz"
+  echo x >"$t/pkg/web-disk-20260101_000000.qcow2.gz"
+  echo x >"$t/pkg/web-config-20260101_000000.xml"
+  tar -czf "$t/pkg.tar.gz" -C "$t/pkg" .
+  echo garbage >"$t/bad.tar.gz"
+  cp "$t/pkg/"* "$t/backups/.import-zzzzzz/" && echo 0 >"$t/backups/.import-zzzzzz/owner"
+  echo build=/x/leftover.qcow2 >"$t/backups/.import-zzzzzz/base"
+  imp() { (load_backup_sh_for_test "$t" && BACKUP_DIR="$t/backups" && caller_uid() { echo 0; } && restore_vm() { :; } && virsh() { return 1; } && eval "$1") >"$t/out" 2>&1; }
+  imp 'list_all_backups; backup_builds'
+  grep -q 'No backups found' "$t/out" && ! grep -q leftover "$t/out" && r+="leftover-ignored "
+  rm -rf "$t/backups/.import-zzzzzz"
+  imp 'tar() { stat -c %a "${@: -1}" >"$t/mode"; printf %s "${@: -1}" >"$t/dir"; command tar "$@"; }; import_backup "$t/pkg.tar.gz"'
+  [[ "$(cat "$t/dir")" == "$t/backups/.import-"* ]] && [ "$(cat "$t/mode")" = 700 ] && [ ! -e "$(cat "$t/dir")" ] &&
+    [ -f "$t/backups/web-20260101_000000/web-disk-20260101_000000.qcow2.gz" ] && r+="under-backups "
+  rm -rf "$t/backups/web-20260101_000000"
+  imp 'me=$BASHPID; tar() { printf %s "${@: -1}" >"$t/dir"; command tar "$@"; kill -TERM "$me"; }; import_backup "$t/pkg.tar.gz"'
+  [ -s "$t/dir" ] && [ ! -e "$(cat "$t/dir")" ] && [ ! -e "$t/backups/web-20260101_000000" ] && r+="interrupted-removed "
+  imp 'tar() { echo "tar: ./x: Cannot write: No space left on device" >&2; return 2; }; import_backup "$t/pkg.tar.gz"'
+  grep -q "No space left in $t/backups" "$t/out" && r+="enospc "
+  imp 'import_backup "$t/bad.tar.gz"'
+  grep -qE 'corrupt archive: .*\((gzip|tar): ' "$t/out" && r+="tar-error-shown "
+  imp 'free_bytes() { echo 0; }; tar() { echo called >"$t/tar-called"; }; import_backup "$t/pkg.tar.gz"'
+  grep -q 'Not enough space' "$t/out" && [ ! -e "$t/tar-called" ] && r+="space-checked "
+  [ -z "$(find "$t/backups" -name '.import-*')" ] && r+="no-leftovers "
+  if [ "$r" = "leftover-ignored under-backups interrupted-removed enospc tar-error-shown space-checked no-leftovers " ]; then
+    log_test "PASS" "backup import unpacks in a 700 folder under the backup directory, removes it however it ends, checks space and shows tar's error (#223)"
+  else
+    log_test "FAIL" "backup import unpacks in a 700 folder under the backup directory, removes it however it ends, checks space and shows tar's error (#223)" "$r; $(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
+test_restore_max_ttl() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "restored VMs get max_ttl (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  echo 4242 >"$t/base/backups/web-20260101_120000/owner"
+  printf 'owner_uid=4242\nowner=u\nexpires=123\n' >"$t/h/vms/web"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+defined = {"web"}
+s.domain_known = lambda vm: vm in defined
+s.run_module = lambda ctx, *_a: defined.add(ctx["vm"]) or 0
+def restore(*args):
+    ctx = {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+    argv = ["backup", "restore"] + list(args)
+    s.execute(ctx, None, s.decide_user(ctx, argv), {"argv": argv}, {})
+    return s.registry_read(ctx["vm"])
+with open(s.LIMITS, "w") as f:
+    f.write("max_ttl=1d\nuser.u.max_ttl=2d\n")
+e = restore("web", "latest", "copy")
+if e.get("state") == "ready" and int(e["expires"]) - int(e["created"]) == 172800:
+    print("capped")
+if restore("web", "latest", "--yes").get("expires") == "123":
+    print("in-place-kept")
+os.unlink(s.LIMITS)
+if "expires" not in restore("web", "latest", "free"):
+    print("uncapped")
+PY
+  )
+  if [ "$(echo $out)" = "capped in-place-kept uncapped" ]; then
+    log_test "PASS" "a backup restored as a new VM expires after the caller's max_ttl; an in-place restore keeps the VM's expiry (#224)"
+  else
+    log_test "FAIL" "a backup restored as a new VM expires after the caller's max_ttl; an in-place restore keeps the VM's expiry (#224)" "$(echo $out)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_sanitize_nvram_own_vars() {
+  local t r="" f
+  t=$(mktemp -d)
+  for f in web_VARS.fd other_VARS.fd ../nvram/web_VARS.fd; do
+    printf "<domain><name>old</name><os><nvram template='/usr/share/OVMF/OVMF_VARS.fd'>/var/lib/libvirt/qemu/nvram/%s</nvram></os><devices><disk type='file' device='disk'><target dev='vda'/></disk></devices></domain>\n" "$f" >"$t/vm.xml"
+    sanitize_domain_xml "$t/vm.xml" web /x/web-disk.qcow2 false && grep -q '<nvram' "$t/vm.xml" && r+="kept:$f "
+  done
+  if [ "$r" = "kept:web_VARS.fd " ]; then
+    log_test "PASS" "domain XML sanitizer keeps an NVRAM file only when it is the VM's own <name>_VARS.fd (#235)"
+  else
+    log_test "FAIL" "domain XML sanitizer keeps an NVRAM file only when it is the VM's own <name>_VARS.fd (#235)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2030,SC2031,SC2317 # stubs in subshells
+test_backup_owner_cloud_init() {
+  local t r="" ts=20260101_120000 owner
+  t=$(mktemp -d)
+  mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1/cloud-init" "$t/config/network" "$t/state/vms"
+  echo backup-disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices><disk type='file' device='disk'><source file='%s'/></disk></devices></domain>\n" "$t/vms/vm1/vm1-disk.qcow2" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  echo 1000 >"$t/backups/vm1-$ts/owner"
+  echo 'dhcp4: false' >"$t/vms/vm1/cloud-init/network-config"
+  printf 'VM_NAME="vm1"\nIP="10.10.10.50"\n' >"$t/config/network/vm1.conf"
+  for owner in 2000 1000; do
+    printf 'owner_uid=%s\n' "$owner" >"$t/state/vms/vm1"
+    (
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      export DCVM_STATE_DIR="$t/state"
+      DCVM_CALLER_ROLE=user DCVM_CALLER_UID=1000 export_backup vm1 latest "$t/exp-$owner" </dev/null >/dev/null 2>&1
+      restore_vm vm1 "$ts" "" "" "copy$owner" </dev/null >"$t/out-$owner" 2>&1
+    )
+    tar -tzf "$t/exp-$owner/vm1-$ts.tar.gz" 2>/dev/null | grep -q network-config && r+="export-$owner "
+    grep -q 'keeps static IP 10.10.10.50' "$t/out-$owner" && r+="restore-$owner "
+  done
+  if [ "$r" = "export-1000 restore-1000 " ]; then
+    log_test "PASS" "backup export and restore as a new VM use the live VM's cloud-init and static IP only while it has the backup's owner (#236)"
+  else
+    log_test "FAIL" "backup export and restore as a new VM use the live VM's cloud-init and static IP only while it has the backup's owner (#236)" "$r; $(tail -2 "$t/out-2000" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317,SC1091 # stubs
 test_uninstall_leftovers() {
   local r="" main_text
@@ -7863,6 +7992,10 @@ test_common_functions() {
   test_dhcp_renew_interrupted
   test_cli_args_and_completion
   test_import_tmp_and_yes
+  test_import_unpacks_under_backups
+  test_restore_max_ttl
+  test_sanitize_nvram_own_vars
+  test_backup_owner_cloud_init
   test_uninstall_leftovers
   test_ui_escapes_guest_text
   test_doctor_seed_permissions
