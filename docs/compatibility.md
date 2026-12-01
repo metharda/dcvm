@@ -60,8 +60,8 @@ or a dcvm admin.
 
 | Command | Flags | Who |
 | :------ | :---- | :-- |
-| `create <name>[,<name>...]` | `-f`/`--force`, `-p`/`--password <pw>`, `-u`/`--username <name>`, `-o`/`--os <1-9\|file.iso>`, `-m`/`--memory <MB>`, `-c`/`--cpus <N>`, `-d`/`--disk <size>`, `-k`/`--packages <list>`, `--ip <address>`, `--enable-root`, `-r`/`--root-password <pw>`, `--disable-root`, `--with-ssh-key`, `--without-ssh-key`, `--tailscale-authkey <key>`, `--graphics <none\|vnc\|spice>`, `--uefi`, `--ttl <90m\|2h\|3d>`, `--wait`, `--json` | user (one name) |
-| `create-iso <name>` | `--iso <file>` (or `-o`), `-m`/`--memory`, `-c`/`--cpus`, `-d`/`--disk`, `--os-variant <name>`, `--graphics <vnc\|spice\|none>`, `--boot <hd,cdrom\|cdrom,hd\|cdrom\|hd>`, `--uefi`, `--ip`, `-u`/`--username`, `--copy-iso`, `--ttl`, `--wait`, `--json`, `-f`/`--force` | user (no `--copy-iso`) |
+| `create <name>[,<name>...]` | `-f`/`--force`, `-p`/`--password <pw>`, `-u`/`--username <name>`, `-o`/`--os <1-9\|file.iso>`, `-m`/`--memory <MB>`, `-c`/`--cpus <N>`, `-d`/`--disk <size>`, `-k`/`--packages <list>`, `--ip <address>`, `--enable-root`, `-r`/`--root-password <pw>`, `--disable-root`, `--with-ssh-key`, `--without-ssh-key`, `--tailscale-authkey <key>`, `--graphics <none\|vnc\|spice>`, `--uefi`, `--ttl <90m\|2h\|3d>`, `--shared`, `--wait`, `--json` | user (one name) |
+| `create-iso <name>` | `--iso <file>` (or `-o`), `-m`/`--memory`, `-c`/`--cpus`, `-d`/`--disk`, `--os-variant <name>`, `--graphics <vnc\|spice\|none>`, `--boot <hd,cdrom\|cdrom,hd\|cdrom\|hd>`, `--uefi`, `--ip`, `-u`/`--username`, `--copy-iso`, `--ttl`, `--shared`, `--wait`, `--json`, `-f`/`--force` | user (no `--copy-iso`) |
 | `list` | `--json` | user |
 | `status` | | user |
 | `info <vm>` | `--json` | user |
@@ -71,6 +71,7 @@ or a dcvm admin.
 | `delete <vm>` | `-y`/`--yes`, `--json`; `--all` instead of a name (admins) | user (one VM) |
 | `ttl <vm> [<90m\|2h\|3d>\|off]` | `--json` | user |
 | `protect <vm>`, `unprotect <vm>` | | user |
+| `share <vm>`, `unshare <vm>` | | user |
 | `ssh <vm> [-- <command>]`, `exec <vm> -- <command>`, `cp <src> <dst>` | `<vm>:<path>` names the VM side of `cp` | user |
 | `fix-lock <vm>` | `--verbose`; `--all [--yes]` instead of a name (admins) | user (one VM) |
 
@@ -134,7 +135,7 @@ to stderr. Times are Unix seconds; a value dcvm doesn't know is `null`.
 | `create --json` | one object per VM | `api`, `name`, `state`, `ip` (string or null), `user`, `expires` (int or null), `ready` (true/false after `--wait`, otherwise null), `display_password` (string or null), `created` (false when an existing VM was returned, see [Retries](#retries)) |
 | `create-iso --json`, `create -o file.iso --json` | object | `api`, `name`, `state`, `ip`, `user` (null without `-u`), `expires`, `ready`, `display` (e.g. `"vnc://127.0.0.1:1"`, or null), `display_password`, `created` |
 | `list --json` | array of objects | `api`, `name`, `owner`, `state`, `ip`, `vcpus` (int), `memory_mb` (int) |
-| `info <vm> --json` | object | `api`, `name`, `state`, `ip`, `user` (login user or null), `owner`, `vcpus`, `memory_mb`, `protected` (bool), `expires`, `created` (int or null) |
+| `info <vm> --json` | object | `api`, `name`, `state`, `ip`, `user` (login user or null), `owner`, `vcpus`, `memory_mb`, `protected` (bool), `expires`, `created` (int or null), `shared` (bool) |
 | `delete <vm> --json` | object | `api`, `name`, `deleted` (false when there was no such VM of yours) |
 | `ttl <vm> [...] --json` | object | `api`, `name`, `expires` (int, or null when the VM never expires) |
 | `whoami --json` | object | `api`, `user`, `uid` (int), `role` (`root`, `admin` or `user`) |

@@ -301,4 +301,4 @@ rules stay.
 
 ## Tips
 - **Security:** Ensure your host firewall (ufw/iptables) permits traffic on the forwarded ports if you want external access.
-- **Persistence:** Run `dcvm network ports apply` after a host reboot or a libvirt restart if forwards stop answering (see [Firewalls](#firewalls)).
+- **Persistence:** `dcvm-boot.service` restores the forwards after a host reboot; run `dcvm network ports apply` after a libvirt restart if forwards stop answering (see [Firewalls](#firewalls)).

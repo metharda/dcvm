@@ -18,7 +18,8 @@ See also: [Architecture](architecture.md) · [Security](security.md) ·
 
 ## Everyday commands
 
-All commands need root.
+Shown as root. Members of the `dcvm` group run most of them on their own VMs
+without sudo ([Users and agents](users.md#what-a-user-can-do)).
 
 | Task | Command | Notes |
 | :--- | :------ | :---- |
@@ -122,7 +123,9 @@ and keeps the version it replaced in `/var/lib/dcvm/backups` (the last 3). It do
 packages: when a release needs a new dependency, its
 [CHANGELOG](../CHANGELOG.md) entry says so (0.9.6 added `jq` and
 `dnsmasq-utils`; see [Installation](installation.md#updating-dcvm)). VMs,
-backups and settings are not touched.
+backups and settings are not touched, except that an update to 1.0 puts every
+VM under its network filter (a running VM on DHCP loses its link for 5
+seconds; see [Isolation between owners](networking.md#isolation-between-owners)).
 
 ## Logs and monitoring
 
@@ -204,6 +207,9 @@ and `HTTP_PORT_START=8081`, which can be set in the environment of
 | Port forward not reachable from another machine | Rules missing after reboot, host firewall, or VM not running at setup time | `dcvm network ports test`, then `ports apply` or `ports setup`; open the ports in your firewall |
 | Port forward not reachable from the host itself | DNAT rules apply to traffic arriving from outside, not to the host's own connections | From the host, use the VM's IP directly |
 | VM has no IP in `dcvm status` | Still booting, or a stale lease | `dcvm network dhcp show`; `dcvm network dhcp cleanup` |
+| A VM can't reach another VM | They belong to different owners (isolated since 1.0) | `dcvm share <vm>` on the VM others must reach |
+| A VM has no network at all since 1.0 | Its guest set its address by hand, or its filter wasn't applied | Use DHCP in the guest or record the address ([Networking](networking.md#isolation-between-owners)); `sudo dcvm doctor --fix` |
+| Exit status 75 (`busy`) | Another command holds the VM | Run it again later |
 | `dcvm network dhcp clear` names a missing package | Host installed before 0.9.6 | Install `jq` and `dnsmasq-utils` (Arch: `jq`) |
 | `Failed to get "write" lock` / VM won't start because its disk is locked | Stale QEMU process or libvirt lock, or two VMs using one disk | `dcvm fix-lock <vm>` (shuts the VM down, forced after 60 s, clears its locks and reports other VMs or processes on the same disk); `--all` for every VM (asks first; `--yes` without a terminal) |
 | Restore says the base build is not on this host or in the archive | The backup's build is gone (a daily build, Kali, or deleted by hand) | Restore on the host it came from, or pass the original build with `--base <file>` |

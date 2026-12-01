@@ -13,7 +13,7 @@ before.
 - [Agents](#agents)
 - [How it works](#how-it-works)
 - [Audit log](#audit-log)
-- [Upgrading from 0.9.9](#upgrading-from-099)
+- [Upgrading](#upgrading)
 
 See also: [Security](security.md#users-without-root) ·
 [Usage](usage.md) · [Architecture](architecture.md)
@@ -170,7 +170,8 @@ dcvm delete t1 --yes
 process (`dcvm@.service`, `lib/server/dcvm-server.py`) that:
 
 1. learns who is calling from the kernel (`SO_PEERCRED`), not from anything
-   the client says;
+   the client says, and refuses a client that speaks another protocol
+   version ([Socket protocol](compatibility.md#socket-protocol));
 2. checks every argument against what that role may do, the VM's owner,
    protection and quotas;
 3. takes a lock on the VM;
@@ -202,10 +203,15 @@ sudo tail -f /var/log/dcvm/audit.log
 journalctl -u 'dcvm@*' --since today
 ```
 
-## Upgrading from 0.9.9
+## Upgrading
 
-`sudo dcvm self-update` installs 0.9.10 and runs its setup: the `dcvm` and
-`dcvm-admin` groups, the socket and the `--ttl` timer. Existing VMs belong to
-root. Then add users with `sudo dcvm user add`. `dcvm self-update --revert`
-removes the socket before going back, so an older version never runs behind
-it.
+From 0.9.9, `sudo dcvm self-update` sets up the `dcvm` and `dcvm-admin`
+groups, the socket and the `--ttl` timer. Existing VMs belong to root. Then
+add users with `sudo dcvm user add`. `dcvm self-update --revert` removes the
+socket before going back to 0.9.9, so an older version never runs behind it.
+
+From 0.9.10-0.9.13 to 1.0, VMs of different owners stop reaching each other
+as soon as the update has run: share the ones other users' VMs need
+(`dcvm share <vm>`). Scripts should branch on the exit statuses and JSON error
+codes now fixed in [Compatibility](compatibility.md#errors); a missing VM
+exits 1 for group users, where it used to exit 77.
