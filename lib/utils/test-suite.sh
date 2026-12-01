@@ -3209,6 +3209,41 @@ test_installer_args() {
   fi
 }
 
+# shellcheck disable=SC2016 # Python, not shell
+test_client_key_once() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/home"
+  # A slow ssh-keygen that writes a different key on every run.
+  printf '#!/bin/sh\nf=$7; [ -e "$f" ] && exit 1; sleep 1; echo "private $$" >"$f"; echo "ssh-ed25519 KEY$$" >"$f.pub"\n' >"$t/bin/ssh-keygen"
+  chmod +x "$t/bin/ssh-keygen"
+  out=$(
+    HOME="$t/home" PATH="$t/bin:$PATH" timeout 60 python3 -I -S - "$SCRIPT_DIR/../server/dcvm-client.py" 2>/dev/null <<'PY'
+import importlib.util, os, sys, time
+spec = importlib.util.spec_from_file_location("dcvm_client", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+r, w = os.pipe()
+if os.fork() == 0:
+    time.sleep(0.5)
+    os.write(w, (str(c.public_key()[0]) + "\n").encode())
+    os._exit(0)
+mine = c.public_key()[0]
+os.wait()
+other = os.read(r, 4096).decode().strip()
+with open(os.path.expanduser("~/.ssh/id_ed25519.pub")) as f:
+    disk = f.read().strip()
+print("same" if mine == other == disk and mine.startswith("ssh-ed25519 KEY") else "%s | %s | %s" % (mine, other, disk))
+PY
+  )
+  if [ "$out" = same ]; then
+    log_test "PASS" "two creates at once make one SSH key for a new user, and both VMs get it"
+  else
+    log_test "FAIL" "two creates at once make one SSH key for a new user, and both VMs get it" "$out"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2016 # the script runs in its own bash
 test_client_json_compact() {
   local t user root
@@ -8923,6 +8958,7 @@ test_common_functions() {
   test_ttl_policy
   test_info_and_connect_exit
   test_json_contract
+  test_client_key_once
   test_client_json_compact
   test_idempotent_create_delete
   test_vm_name_not_virsh_id

@@ -42,6 +42,7 @@ history, so the commit or PR is listed for each release.
 
 ### Fixed
 
+- A new user's first creates started at the same time make one SSH key between them; before, one of the VMs could end up with no key of theirs or an outdated one (#215)
 - libvirt starts at boot on hosts that enable none of its units, such as Arch Linux; before, libvirt and every VM stayed down after a reboot until someone started libvirtd (#214)
 - On hosts whose libvirt filters with nftables (Arch Linux, newer Fedora), the host and port forwards can reach private VMs again: those filters also see the host's own traffic (#214)
 - The installer works on Arch Linux again: bridge-utils and ebtables are gone from its repositories (iptables provides ebtables) and guestfish ships in libguestfs (#214)

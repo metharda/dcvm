@@ -1,5 +1,6 @@
 """dcvm client: runs as the user and hands the command to the dcvm socket."""
 
+import fcntl
 import json
 import os
 import re
@@ -168,13 +169,19 @@ def public_key():
         except OSError:
             continue
     key = os.path.join(home, ".ssh", "id_ed25519")
-    if os.path.exists(key):
-        print("dcvm: %s has no readable .pub file; the VM gets no SSH key of yours" % key, file=sys.stderr)
-        return None, None
     try:
         os.makedirs(os.path.dirname(key), mode=0o700, exist_ok=True)
-        made = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        # Creates started together must not each make a key: the later one would get none or replace the first's.
+        with open(os.path.join(home, ".ssh", ".dcvm-keygen.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if os.path.exists(key + ".pub"):
+                with open(key + ".pub") as f:
+                    return f.read(16384).strip(), None
+            if os.path.exists(key):
+                print("dcvm: %s has no readable .pub file; the VM gets no SSH key of yours" % key, file=sys.stderr)
+                return None, None
+            made = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     except OSError:
         made = False
     if made:
