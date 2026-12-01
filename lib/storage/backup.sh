@@ -706,7 +706,8 @@ GFSCMDS
   fi
 
   local vm_cloud_dir="${DATACENTER_BASE}/vms/${vm_name}/cloud-init"
-  if [ -d "$vm_cloud_dir" ]; then
+  # Taken from the live VM, so only while that VM still belongs to the backup's owner.
+  if [ -d "$vm_cloud_dir" ] && [ "$(vm_owner_uid "$vm_name")" = "$(backup_owner "$(dirname "$config_backup")")" ]; then
     mkdir -p "$tmpdir/cloud-init"
     [ -f "$vm_cloud_dir/meta-data" ] && cp "$vm_cloud_dir/meta-data" "$tmpdir/cloud-init/" || true
     [ -f "$vm_cloud_dir/network-config" ] && cp "$vm_cloud_dir/network-config" "$tmpdir/cloud-init/" || true
@@ -1314,7 +1315,8 @@ restore_vm() {
   elif [ "$backup_vm_name" != "$vm_name" ]; then
     renamed=true
     local source_net_conf="${DATACENTER_BASE:-/srv/datacenter}/config/network/${backup_vm_name}.conf"
-    if [ -f "$source_net_conf" ]; then
+    # The VM now named so may be another owner's: its address says nothing about this backup.
+    if [ -f "$source_net_conf" ] && [ "$(vm_owner_uid "$backup_vm_name")" = "$(backup_owner "$(dirname "$config_backup")")" ]; then
       static_ip_copy=$(grep '^IP=' "$source_net_conf" | head -1 | cut -d'=' -f2- | sed 's/^"//;s/"$//')
       [ -n "$static_ip_copy" ] || static_ip_copy="unknown"
       print_warning "The copy keeps static IP $static_ip_copy from $backup_vm_name (set inside the guest); change it before starting $vm_name"

@@ -48,6 +48,7 @@ history, so the commit or PR is listed for each release.
 - VMs of different owners can no longer reach each other on the dcvm network, at the IP or the Ethernet level; a user's own VMs, and root's, still reach each other. Every VM gets a libvirt network filter that also stops it from using another address (IP, MAC or ARP) than its own. `self-update`, the installer and `dcvm doctor --fix` put existing VMs under it; a running VM on DHCP has its link cut for 5 seconds then (#208)
 - A backup a user restores as a new VM (or under the name of their VM the reaper deleted) expires after their `max_ttl` instead of never; an in-place restore keeps the VM's expiry (#224)
 - A restored or imported VM keeps its NVRAM file only when it is the VM's own `<name>_VARS.fd`, so a crafted package can no longer point it at another VM's UEFI variables (#235)
+- `backup export` and restoring a backup as a new VM take the cloud-init files and static IP of the VM now named so only when it still belongs to the backup's owner (#236)
 
 ## [0.9.13] - 2026-11-25
 

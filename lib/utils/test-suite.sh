@@ -7255,6 +7255,36 @@ test_sanitize_nvram_own_vars() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2030,SC2031,SC2317 # stubs in subshells
+test_backup_owner_cloud_init() {
+  local t r="" ts=20260101_120000 owner
+  t=$(mktemp -d)
+  mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1/cloud-init" "$t/config/network" "$t/state/vms"
+  echo backup-disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices><disk type='file' device='disk'><source file='%s'/></disk></devices></domain>\n" "$t/vms/vm1/vm1-disk.qcow2" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  echo 1000 >"$t/backups/vm1-$ts/owner"
+  echo 'dhcp4: false' >"$t/vms/vm1/cloud-init/network-config"
+  printf 'VM_NAME="vm1"\nIP="10.10.10.50"\n' >"$t/config/network/vm1.conf"
+  for owner in 2000 1000; do
+    printf 'owner_uid=%s\n' "$owner" >"$t/state/vms/vm1"
+    (
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      export DCVM_STATE_DIR="$t/state"
+      DCVM_CALLER_ROLE=user DCVM_CALLER_UID=1000 export_backup vm1 latest "$t/exp-$owner" </dev/null >/dev/null 2>&1
+      restore_vm vm1 "$ts" "" "" "copy$owner" </dev/null >"$t/out-$owner" 2>&1
+    )
+    tar -tzf "$t/exp-$owner/vm1-$ts.tar.gz" 2>/dev/null | grep -q network-config && r+="export-$owner "
+    grep -q 'keeps static IP 10.10.10.50' "$t/out-$owner" && r+="restore-$owner "
+  done
+  if [ "$r" = "export-1000 restore-1000 " ]; then
+    log_test "PASS" "backup export and restore as a new VM use the live VM's cloud-init and static IP only while it has the backup's owner (#236)"
+  else
+    log_test "FAIL" "backup export and restore as a new VM use the live VM's cloud-init and static IP only while it has the backup's owner (#236)" "$r; $(tail -2 "$t/out-2000" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317,SC1091 # stubs
 test_uninstall_leftovers() {
   local r="" main_text
@@ -7910,6 +7940,7 @@ test_common_functions() {
   test_import_tmp_and_yes
   test_restore_max_ttl
   test_sanitize_nvram_own_vars
+  test_backup_owner_cloud_init
   test_uninstall_leftovers
   test_ui_escapes_guest_text
   test_doctor_seed_permissions
