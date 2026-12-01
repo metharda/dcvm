@@ -3,6 +3,61 @@ set -euo pipefail
 
 DCVM_REPO_SLUG="${DCVM_REPO_SLUG:-metharda/dcvm}"
 DCVM_REPO_BRANCH="${DCVM_REPO_BRANCH:-main}"
+NETWORK_ONLY=0
+NETWORK_NAME_ARG=""
+
+show_usage() {
+  cat <<EOF
+dcvm installer - set up this host for dcvm (run it as root)
+
+Usage: install-dcvm.sh [option]
+
+Options:
+  --network-only        Only create the dcvm network and turn on IP forwarding
+  --network-name NAME   With --network-only: create the network NAME instead
+                        (also --network-name=NAME)
+  -h, --help            Show this help
+
+Environment:
+  DCVM_REPO_SLUG     owner/repo to install from (default: metharda/dcvm)
+  DCVM_REPO_BRANCH   branch to install from (default: main)
+EOF
+}
+
+# Runs before anything is read, fetched or written, so --help, a typo or a run without root changes nothing.
+preflight() {
+  while [ $# -gt 0 ]; do
+    case $1 in
+    -h | --help)
+      show_usage
+      exit 0
+      ;;
+    --network-only) NETWORK_ONLY=1 ;;
+    --network-name=*) NETWORK_NAME_ARG="${1#*=}" ;;
+    --network-name)
+      [[ -n "${2:-}" && "$2" != -* ]] || {
+        echo "error: --network-name requires a value" >&2
+        exit 2
+      }
+      NETWORK_NAME_ARG="$2"
+      shift
+      ;;
+    *)
+      echo "error: unknown argument: $1" >&2
+      show_usage >&2
+      exit 2
+      ;;
+    esac
+    shift
+  done
+  if [ "$(id -u)" != 0 ]; then
+    echo "error: the dcvm installer must run as root: sudo bash install-dcvm.sh, or run it from a root shell (sudo -i)" >&2
+    exit 77
+  fi
+}
+if [[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]] || [[ -z "${BASH_SOURCE[0]:-}" ]]; then
+  preflight "$@"
+fi
 
 # Root runs and installs the checkout this script sits in, so it is used only
 # when no other user can write to it; anything else (the one-liner, a
@@ -59,8 +114,6 @@ CONFIG_FILE="/etc/dcvm-install.conf"
 LOG_FILE="/var/log/datacenter-startup.log"
 NETWORK_NAME="datacenter-net"
 BRIDGE_NAME="virbr-dc"
-NETWORK_ONLY=0
-NETWORK_NAME_ARG=""
 SOURCE_DIR=""
 TMP_WORKDIR=""
 STARTED_VMS=()
@@ -361,15 +414,6 @@ install_required_packages() {
   arch) pacman -Sy --noconfirm "${arch_packages[@]}" ;;
   fedora) dnf install -y "${fedora_packages[@]}" ;;
   esac
-}
-
-check_root() {
-  if [[ $EUID -ne 0 ]]; then
-    print_status "ERROR" "This script must be run as root"
-    exit 1
-  else
-    print_status "INFO" "Running as root user."
-  fi
 }
 
 check_kvm_support() {
@@ -916,8 +960,6 @@ main() {
 
   print_status_log "INFO" "Starting dcvm installation..."
 
-  check_root
-
   if [[ "$NETWORK_ONLY" == "1" ]]; then
     install_required_packages
     start_libvirtd
@@ -1064,27 +1106,11 @@ dcvm_init() {
   fi
 
   NFS_EXPORT_PATH="$DATACENTER_BASE/nfs-share"
-
-  while [ $# -gt 0 ]; do
-    case $1 in
-    --network-only) NETWORK_ONLY=1 ;;
-    --network-name=*) NETWORK_NAME_ARG="${1#*=}" ;;
-    --network-name)
-      [[ -n "${2:-}" && "$2" != -* ]] || {
-        echo "Error: --network-name requires a value" >&2
-        exit 1
-      }
-      NETWORK_NAME_ARG="$2"
-      shift
-      ;;
-    esac
-    shift
-  done
   echo ""
   print_status_log "INFO" "Executing dcvm installer..." >&2
   main
 }
 
 if [[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]] || [[ -z "${BASH_SOURCE[0]:-}" ]]; then
-  dcvm_init "$@"
+  dcvm_init
 fi
