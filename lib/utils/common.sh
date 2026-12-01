@@ -365,8 +365,13 @@ log_message() { log "INFO" "$1"; }
 log_to_file() {
   local log_file="${1:-/var/log/dcvm.log}"
   local message="$2"
-  echo "[$(date +'%Y-%m-%d %H:%M:%S')] $message" >>"$log_file"
+  # dcvm's logs name other users' VMs and backups.
+  (umask 077 && echo "[$(date +'%Y-%m-%d %H:%M:%S')] $message" >>"$log_file")
 }
+
+DCVM_PRIVATE_LOGS=(/var/log/dcvm-backup.log /var/log/dcvm-reaper.log /var/log/datacenter-storage.log /var/log/datacenter-startup.log)
+# Older versions made them 0644; find skips a symlink put in a log's place.
+close_private_logs() { find "${DCVM_PRIVATE_LOGS[@]}" -maxdepth 0 -type f -perm /077 -exec chmod go-rwx {} + 2>/dev/null || :; }
 
 load_dcvm_config() {
   local config_file="${1:-/etc/dcvm-install.conf}"

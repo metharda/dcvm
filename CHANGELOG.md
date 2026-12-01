@@ -86,6 +86,7 @@ history, so the commit or PR is listed for each release.
 - While a VM has port forwards, its address is reserved for it in DHCP, so once it stops another user's VM can't take the address and receive the forwarded traffic; `ports remove` and `delete` drop the reservation, and `self-update` reserves the addresses of existing forwards (#219)
 - dnsmasq on the dcvm network ignores DHCP client-ids, so a VM can no longer get and use several addresses by sending different client-ids; a new install has it at once, an existing network from its next start (a reboot), since restarting it would cut every VM off. It needs dnsmasq 2.81 or later: on an older one (Ubuntu 20.04 without updates) dcvm leaves the option out, since that dnsmasq would not start, and warns (#233)
 - A private VM accepts related traffic, such as ICMP errors, only from the host and its owner's VMs, no longer from any VM (#234)
+- dcvm's logs that name users' VMs, backups and restores (`/var/log/dcvm-backup.log`, `dcvm-reaper.log`, `datacenter-storage.log`, `datacenter-startup.log`) are readable by root only; `self-update` and `dcvm doctor --fix` close the ones older versions left readable to every host user (#244)
 
 ## [0.9.13] - 2026-11-25
 

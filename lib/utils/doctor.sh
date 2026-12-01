@@ -33,7 +33,7 @@ report() {
 
 # A seed's user-data holds password hashes and keys: its folder and files are root's alone.
 vm_permissions() {
-  local vms="$DATACENTER_BASE/vms" vm_files vm_dirs seeds open_seeds backups_open=0 net_open
+  local vms="$DATACENTER_BASE/vms" vm_files vm_dirs seeds open_seeds backups_open=0 net_open logs_open
   vm_files=$(find "$vms" -mindepth 2 -maxdepth 2 -type f \( -name '*.qcow2' -o -name '*.iso' \) -perm /077 -printf . 2>/dev/null | wc -c)
   vm_dirs=$(find "$vms" -maxdepth 1 -type d -perm /044 -printf . 2>/dev/null | wc -c)
   seeds=$(find "$vms" -mindepth 2 -maxdepth 2 -type d -name cloud-init -printf . 2>/dev/null | wc -c)
@@ -41,8 +41,9 @@ vm_permissions() {
     \( \( -type d -path "$vms/*/cloud-init" \) -o \( -type f -path "$vms/*/cloud-init/*" \) \) -printf . 2>/dev/null | wc -c)
   [ -d "$DATACENTER_BASE/backups" ] && [ -n "$(find "$DATACENTER_BASE/backups" -maxdepth 0 -perm /077 2>/dev/null)" ] && backups_open=1
   net_open=$(find "$DATACENTER_BASE/port-mappings.txt" "$DATACENTER_BASE/config/network" -maxdepth 1 -perm /044 -printf . 2>/dev/null | wc -c)
-  if [ $((vm_files + vm_dirs + open_seeds + backups_open + net_open)) -eq 0 ]; then
-    report ok "Permissions" "VM disks, $(plural "$seeds" "cloud-init seed"), backups and network records closed to other users"
+  logs_open=$(find "${DCVM_PRIVATE_LOGS[@]}" -maxdepth 0 -type f -perm /077 -printf . 2>/dev/null | wc -c)
+  if [ $((vm_files + vm_dirs + open_seeds + backups_open + net_open + logs_open)) -eq 0 ]; then
+    report ok "Permissions" "VM disks, $(plural "$seeds" "cloud-init seed"), backups, network records and logs closed to other users"
   elif $FIX; then
     find "$vms" -mindepth 2 -maxdepth 2 -type f \( -name '*.qcow2' -o -name '*.iso' \) -perm /077 -exec chmod go-rwx {} + 2>/dev/null
     find "$vms" -maxdepth 1 -type d -perm /044 -exec chmod 711 {} + 2>/dev/null
@@ -50,9 +51,10 @@ vm_permissions() {
     find "$vms" -mindepth 3 -maxdepth 3 -type f -path "$vms/*/cloud-init/*" -exec chmod 600 {} + 2>/dev/null
     [ "$backups_open" = 1 ] && chmod 700 "$DATACENTER_BASE/backups"
     find "$DATACENTER_BASE/port-mappings.txt" "$DATACENTER_BASE/config/network" -maxdepth 1 -perm /044 -exec chmod go-rwx {} + 2>/dev/null
-    report fixed "Permissions" "closed VM disks, cloud-init seeds, backups and network records to other users"
+    close_private_logs
+    report fixed "Permissions" "closed VM disks, cloud-init seeds, backups, network records and logs to other users"
   else
-    report warn "Permissions" "VM disks, cloud-init seeds (password hashes), backups or the port and static IP records (VM names, addresses, host ports) are open to other local users: --fix closes them"
+    report warn "Permissions" "VM disks, cloud-init seeds (password hashes), backups, the port and static IP records (VM names, addresses, host ports) or dcvm's logs (other users' VMs and backups) are open to other local users: --fix closes them"
   fi
 }
 

@@ -8133,7 +8133,7 @@ test_doctor_seed_permissions() {
   ) 2>&1
   grep -q 'open to other local users' <<<"$out" && grep -q '^problems=1' <<<"$out" && r+="found "
   # Without root the seed can't become root's, so the last check still reports it.
-  grep -q 'closed VM disks, cloud-init seeds' <<<"$out" && { [ "$(id -u)" != 0 ] || grep -q '1 cloud-init seed, backups and network records closed' <<<"$out"; } && r+="fixed "
+  grep -q 'closed VM disks, cloud-init seeds' <<<"$out" && { [ "$(id -u)" != 0 ] || grep -q '1 cloud-init seed, backups, network records and logs closed' <<<"$out"; } && r+="fixed "
   [ "$(stat -c %a "$t/vms" "$t/vms/web/cloud-init" "$t/vms/web/cloud-init/user-data" | tr '\n' ' ')" = "711 700 600 " ] && r+="modes "
   if [ "$(id -u)" = 0 ]; then
     chown nobody "$t/vms/web/cloud-init/user-data"
@@ -8148,6 +8148,34 @@ test_doctor_seed_permissions() {
     log_test "PASS" "doctor checks cloud-init seeds (700/600, root's) and the vms folder (711) and fixes them"
   else
     log_test "FAIL" "doctor checks cloud-init seeds (700/600, root's) and the vms folder (711) and fixes them" "$r; $(tr '\n' '|' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2030,SC2031,SC1091 # globals read by doctor.sh
+test_private_logs() {
+  local t r="" out
+  t=$(mktemp -d)
+  (umask 022 && log_to_file "$t/new.log" "deleted web") && [ "$(stat -c %a "$t/new.log")" = 600 ] && r+="created-600 "
+  echo old >"$t/backup.log"
+  echo other >"$t/target"
+  chmod 644 "$t/backup.log" "$t/target"
+  ln -s "$t/target" "$t/link.log"
+  out=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    TERM=dumb DATACENTER_BASE="$t/none" DCVM_PRIVATE_LOGS=("$t/backup.log" "$t/link.log" "$t/missing.log")
+    FIX=false vm_permissions
+    FIX=true vm_permissions
+    FIX=false vm_permissions
+  ) 2>&1
+  grep -q "dcvm's logs" <<<"$out" && grep -q 'closed VM disks, cloud-init seeds, backups, network records and logs' <<<"$out" &&
+    grep -q 'network records and logs closed to other users' <<<"$out" && r+="doctor "
+  [ "$(stat -c %a "$t/backup.log" "$t/target" | tr '\n' ' ')" = "600 644 " ] && r+="modes "
+  grep -qx 'close_private_logs' "$SCRIPT_DIR/../installation/post-update.sh" && r+="post-update "
+  if [ "$r" = "created-600 doctor modes post-update " ]; then
+    log_test "PASS" "dcvm's logs, which name other users' VMs, are made 0600; doctor --fix and self-update close older ones and never follow a symlink (#244)"
+  else
+    log_test "FAIL" "dcvm's logs, which name other users' VMs, are made 0600; doctor --fix and self-update close older ones and never follow a symlink (#244)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-400)"
   fi
   rm -rf "$t"
 }
@@ -9152,6 +9180,7 @@ test_common_functions() {
   test_uninstall_leftovers
   test_ui_escapes_guest_text
   test_doctor_seed_permissions
+  test_private_logs
   test_backup_list_columns
   test_delete_without_iptables_dir
   test_self_update_keeps_backup
