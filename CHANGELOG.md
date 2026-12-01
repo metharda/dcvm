@@ -45,11 +45,16 @@ history, so the commit or PR is listed for each release.
 - `create` and `create-iso` answer an `--ip` outside the dcvm subnet or on its network, gateway or broadcast address, a missing or invalid password without a terminal, and a disk below the OS's minimum with `invalid-argument` (exit 2) and the exact reason, instead of `failed` (#243)
 - Going over your vCPU, memory or disk quota in `create`, `create-iso` or `backup restore` exits 77 (`quota-exceeded`) instead of 1 (#243)
 - A user's `create` of a taken name gets `exists`, and a retry of their own VM with other options `exists-different`, also at their quota, instead of `quota-exceeded` (#243)
+- A user's `backup restore <vm> <id> <new-name>` to a taken name gets `exists` also at their VM quota, instead of `quota-exceeded` (#243)
+- `backup export` to a file not opened for writing, or `backup import` of one not opened for reading, gets `invalid-argument` (exit 2) instead of `denied` (77) (#243)
+- Answering no to an in-place `backup restore`, `delete --all` or `backup delete` ends it with exit 130 (`interrupted`) instead of 0, as docs/compatibility.md says for a question answered no (#243)
 
 ### Fixed
 
 - On a busy host, `create`, `create-iso`, `backup restore`, `share` and `unshare` no longer report a network failure for a VM that got its filter: they judge only their own VM and name other VMs whose filter failed in a warning (to admins), a filter update waits up to 15 minutes for another one instead of 60 seconds, and updates queued behind a running one are merged, also while another VM's filter keeps failing. A failed `share`/`unshare` says that the choice is kept and applies at the next filter update (#238)
 - A question left unanswered for 5 minutes in a command that holds a VM (such as an in-place `backup restore` or `network vnc enable`) ends it with exit 130 (`interrupted`), so the VM is no longer locked indefinitely and the reaper can delete it on time; and `create --wait` or `create-iso --wait` run without a terminal stops waiting as soon as its caller goes away (Ctrl-C exits 130), instead of keeping the VM locked for up to 30 minutes (#240)
+- A cancelled `create --wait` or `create-iso --wait` says it stopped waiting because it was cancelled, instead of that SSH did not answer within 10 (or 30) minutes (#240)
+- `self-update` from 0.9.10 or older replaces its port forward rules with the current ones (`dcvm network ports apply`), so `dcvm doctor` no longer reports the saved mappings as having no rule, and closes the VM disks, cloud-init seeds, backups and network records older installers left open to other users, as `dcvm doctor --fix` does (#213)
 - A new user's first creates started at the same time make one SSH key between them; before, one of the VMs could end up with no key of theirs or an outdated one (#215)
 - libvirt starts at boot on hosts that enable none of its units, such as Arch Linux; before, libvirt and every VM stayed down after a reboot until someone started libvirtd (#214)
 - On hosts whose libvirt filters with nftables (Arch Linux, newer Fedora), the host and port forwards can reach private VMs again: those filters also see the host's own traffic (#214)

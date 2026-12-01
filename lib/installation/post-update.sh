@@ -27,6 +27,13 @@ reserve_forwarded_ips() {
   done < <(read_port_mappings 2>/dev/null)
 }
 
+# 0.9.10 and older forwarded routed traffic too (no LOCAL match); doctor counts those rules as missing.
+replace_old_port_rules() {
+  [ -n "$(read_port_mappings 2>/dev/null)" ] || return 0
+  iptables -w -t nat -S PREROUTING 2>/dev/null | awk -v d=" -j DNAT --to-destination ${NETWORK_SUBNET:-10.10.10}." 'index($0, d) && !/--dst-type LOCAL/ { old = 1 } END { exit !old }' || return 0
+  "$SCRIPT_DIR/../network/port-forward.sh" apply >/dev/null 2>&1 || print_warning "Could not replace the port forward rules of an older dcvm: sudo dcvm network ports apply"
+}
+
 # 0.9 never deleted a protected VM, but 1.0's reaper deletes it when its TTL ends.
 keep_protected_vms() {
   local f vm
@@ -71,6 +78,7 @@ dcvm_services_ok || install_dcvm_services
 enable_libvirt_at_boot || print_warning "Could not enable libvirt at boot: sudo systemctl enable libvirtd"
 if [ -f /etc/dcvm-install.conf ]; then
   load_dcvm_config
+  close_vm_permissions
   # Development builds of 1.0 turned bridge netfilter on for every bridge; the live value stays until the next boot.
   rm -f /etc/modules-load.d/dcvm.conf /etc/sysctl.d/91-dcvm-bridge.conf
   # 1.0 release candidates ran the bridge hook from libvirt's hooks folder.
@@ -79,6 +87,8 @@ if [ -f /etc/dcvm-install.conf ]; then
   # VMs from before 1.0 have no network filter, and VMs keep theirs only while the filters match this version.
   setup_vm_isolation || print_warning "Could not set up the VMs' network filters; sudo dcvm doctor shows what is missing"
   legacy_name_warnings
+  # Before reserve_forwarded_ips takes the mappings' lock, which ports apply would wait on.
+  replace_old_port_rules
   reserve_forwarded_ips
   network_ignore_clid || print_warning "Could not add dhcp-ignore-clid to $NETWORK_NAME (it needs dnsmasq 2.81 or later); one VM can take several addresses"
 fi

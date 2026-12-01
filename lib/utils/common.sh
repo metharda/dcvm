@@ -373,6 +373,17 @@ DCVM_PRIVATE_LOGS=(/var/log/dcvm-backup.log /var/log/dcvm-reaper.log /var/log/da
 # Older versions made them 0644; find skips a symlink put in a log's place.
 close_private_logs() { find "${DCVM_PRIVATE_LOGS[@]}" -maxdepth 0 -type f -perm /077 -exec chmod go-rwx {} + 2>/dev/null || :; }
 
+# Older versions left these readable by every host user; doctor --fix and self-update close them.
+close_vm_permissions() {
+  local vms="$DATACENTER_BASE/vms"
+  find "$vms" -mindepth 2 -maxdepth 2 -type f \( -name '*.qcow2' -o -name '*.iso' \) -perm /077 -exec chmod go-rwx {} + 2>/dev/null
+  find "$vms" -maxdepth 1 -type d -perm /044 -exec chmod 711 {} + 2>/dev/null
+  find "$vms" -mindepth 2 -maxdepth 2 -type d -name cloud-init -exec chown -R root:root {} + -exec chmod 700 {} + 2>/dev/null
+  find "$vms" -mindepth 3 -maxdepth 3 -type f -path "$vms/*/cloud-init/*" -exec chmod 600 {} + 2>/dev/null
+  find "$DATACENTER_BASE/backups" -maxdepth 0 -type d -perm /077 -exec chmod 700 {} + 2>/dev/null
+  find "$DATACENTER_BASE/port-mappings.txt" "$DATACENTER_BASE/config/network" -maxdepth 1 -perm /044 -exec chmod go-rwx {} + 2>/dev/null || :
+}
+
 load_dcvm_config() {
   local config_file="${1:-/etc/dcvm-install.conf}"
 

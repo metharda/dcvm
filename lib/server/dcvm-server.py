@@ -698,8 +698,7 @@ def decide_backup(ctx, args):
             rest = [rest[0], rest[1] if len(rest) == 2 else "latest", rest[0]]
         if len(rest) == 3:
             target = new_vm_name(rest[2])
-            # Only the backup knows its size: the module checks and records it under the global lock.
-            check_quota(ctx["uid"], ctx["user"], 0, 0, 0)
+            # execute() checks the name, then the VM count; only the backup knows its size, so the module checks that.
             cap = limits_for(ctx["user"])["max_ttl"]
             # A restored VM has no --ttl of its own: a capped user's copy lives as long as the cap allows.
             ctx.update(vm=target, new_vm=True, quota=(0, 0, 0), expires_in=ttl_seconds(cap) if cap else None)
@@ -736,10 +735,10 @@ def export_fd(ctx, fd):
     # Root writes the package through this descriptor, so only the caller's own write access may count.
     flags = fcntl.fcntl(fd, fcntl.F_GETFL)
     if not stat.S_ISREG(os.fstat(fd).st_mode) or flags & getattr(os, "O_PATH", 0) or (flags & os.O_ACCMODE) not in (os.O_WRONLY, os.O_RDWR):
-        raise Denied("export writes to a regular file you opened for writing")
+        raise Denied("export writes to a regular file you opened for writing", "invalid-argument")
     # dcvm's own messages would be written into the archive.
     if any(os.path.samestat(os.fstat(fd), os.fstat(o)) for o in ctx.get("output_fds", ())):
-        raise Denied("export cannot write to the file your output goes to")
+        raise Denied("export cannot write to the file your output goes to", "invalid-argument")
     return fd
 
 
@@ -1198,7 +1197,7 @@ def admin_argv(ctx, argv):
                 # Root reopens it by path, so only a file the caller opened for reading may count.
                 flags = fcntl.fcntl(fd, fcntl.F_GETFL)
                 if not stat.S_ISREG(st.st_mode) or flags & getattr(os, "O_PATH", 0) or (flags & os.O_ACCMODE) == os.O_WRONLY:
-                    raise Denied("import reads a regular file you opened for reading")
+                    raise Denied("import reads a regular file you opened for reading", "invalid-argument")
                 final[i] = "/proc/self/fd/%d" % fd
                 ctx.setdefault("keep_fds", []).append(fd)
             else:

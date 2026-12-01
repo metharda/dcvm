@@ -45,12 +45,7 @@ vm_permissions() {
   if [ $((vm_files + vm_dirs + open_seeds + backups_open + net_open + logs_open)) -eq 0 ]; then
     report ok "Permissions" "VM disks, $(plural "$seeds" "cloud-init seed"), backups, network records and logs closed to other users"
   elif $FIX; then
-    find "$vms" -mindepth 2 -maxdepth 2 -type f \( -name '*.qcow2' -o -name '*.iso' \) -perm /077 -exec chmod go-rwx {} + 2>/dev/null
-    find "$vms" -maxdepth 1 -type d -perm /044 -exec chmod 711 {} + 2>/dev/null
-    find "$vms" -mindepth 2 -maxdepth 2 -type d -name cloud-init -exec chown -R root:root {} + -exec chmod 700 {} + 2>/dev/null
-    find "$vms" -mindepth 3 -maxdepth 3 -type f -path "$vms/*/cloud-init/*" -exec chmod 600 {} + 2>/dev/null
-    [ "$backups_open" = 1 ] && chmod 700 "$DATACENTER_BASE/backups"
-    find "$DATACENTER_BASE/port-mappings.txt" "$DATACENTER_BASE/config/network" -maxdepth 1 -perm /044 -exec chmod go-rwx {} + 2>/dev/null
+    close_vm_permissions
     close_private_logs
     report fixed "Permissions" "closed VM disks, cloud-init seeds, backups, network records and logs to other users"
   else
