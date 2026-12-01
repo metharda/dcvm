@@ -1894,9 +1894,9 @@ refresh_vm_filters() {
   # One run can take minutes on a busy host; the runs queued behind it merge into one.
   flock -w 900 "$lockfd" || return 1
   read -r run failed 2>/dev/null <"$locks/nic-filters.done" || :
-  # A VM that keeps failing must not stop the queued refreshes for the others from merging.
+  # A VM that keeps failing must not stop the queued refreshes for the others from merging; one listed by UUID could be the caller's.
   if [[ "$seen" =~ ^[0-9]+$ && "$run" =~ ^[0-9]+$ ]] && [ "$run" -gt "$seen" ] &&
-    { [ -z "$failed" ] || [[ -n "$only" && " $failed " != *" $only "* ]]; }; then
+    { [ -z "$failed" ] || [[ -n "$only" && " $failed " != *" $only "* && ! "$failed" =~ [0-9a-fA-F]{8}-[0-9a-fA-F]{4}- ]]; }; then
     exec {lockfd}>&-
     warn_failed_filters "$failed" "$only"
     return 0

@@ -6510,10 +6510,14 @@ test_refresh_vm_filters_own_vm_and_merge() {
     echo "99 b1" >"$l/nic-filters.done"
     FAIL_UPDATE=b1 refresh_vm_filters 2>/dev/null
     [ -e "$t/lists" ] && echo all-runs
+    rm -f "$t/lists"
+    echo 9 >"$l/nic-filters.run" && echo "99 0f8fad5b-d9cb-469f-a165-70867728950e" >"$l/nic-filters.done"
+    refresh_vm_filters a1 >/dev/null 2>&1
+    [ -e "$t/lists" ] && echo uuid-runs
   )
   grep -qF 'refresh_vm_filters "$VM_NAME" ||' "$SCRIPT_DIR/../core/create-vm.sh" && grep -qF 'refresh_vm_filters "$VM_NAME" ||' "$SCRIPT_DIR/../core/custom-iso.sh" &&
     grep -qF 'refresh_vm_filters "$vm_name" ||' "$SCRIPT_DIR/../storage/backup.sh" && r+=" callers"
-  if [ "$(tr '\n' ' ' <<<"$r")" = "own-ok own-fails all-fails user-unnamed noname-fails own-noname-fails merged merged-past-failure long-wait skip-warns own-failed-runs all-runs callers " ]; then
+  if [ "$(tr '\n' ' ' <<<"$r")" = "own-ok own-fails all-fails user-unnamed noname-fails own-noname-fails merged merged-past-failure long-wait skip-warns own-failed-runs all-runs uuid-runs callers " ]; then
     log_test "PASS" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), refreshes queued behind a running one merge even while another VM keeps failing, and the lock wait is long (#238)"
   else
     log_test "FAIL" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), refreshes queued behind a running one merge even while another VM keeps failing, and the lock wait is long (#238)" "$(tr '\n' ' ' <<<"$r")"
