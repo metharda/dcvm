@@ -1452,7 +1452,7 @@ test_root_username_userdata() {
     log_test "FAIL" "username root (SSH key and password for root)"
   fi
   if grep -q '^disable_root: false$' "$t/root.yaml" && grep -q 'PermitRootLogin yes' "$t/root.yaml" &&
-    grep -q '^  - mkdir -p /root/{Documents,Downloads,Scripts}$' "$t/root.yaml" && ! grep -q '/home/' "$t/root.yaml"; then
+    grep -q '^  - mkdir -p /root/Documents /root/Downloads /root/Scripts$' "$t/root.yaml" && ! grep -q '/home/' "$t/root.yaml"; then
     log_test "PASS" "username root (disable_root false, /root paths)"
   else
     log_test "FAIL" "username root (disable_root false, /root paths)"
@@ -2725,7 +2725,10 @@ test_static_ip_concurrent_claim() {
       DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state" NETWORK_SUBNET=10.10.10
       virsh() { :; }
       get_vm_mac() { :; }
-      claim_static_ip "$1" 10.10.10.50 2>/dev/null || exit 1
+      claim_static_ip "$1" 10.10.10.50 2>/dev/null || {
+        echo "$?" >>"$t/rc"
+        exit 1
+      }
       sleep 1
       echo 'IP="10.10.10.50"' >"$t/config/network/$1.conf"
       echo "$1" >>"$t/won"
@@ -2735,14 +2738,16 @@ test_static_ip_concurrent_claim() {
   create vm2 &
   wait
   [ "$(grep -c . "$t/won" 2>/dev/null)" = 1 ] && r+="one "
-  ! create vm3 && r+="held "
+  # Losing the race is busy (75), worth retrying; an address another VM has is not.
+  [ "$(cat "$t/rc" 2>/dev/null)" = 75 ] && r+="busy "
+  ! create vm3 && [ "$(tail -1 "$t/rc")" = 1 ] && r+="held "
   # The lock goes with the create that held it: once the address is free again, it can be claimed.
   rm -f "$t"/config/network/*.conf
   create vm3 && r+="freed"
-  if [ "$r" = "one held freed" ]; then
-    log_test "PASS" "two creates naming the same new --ip at once: only one gets it (#212)"
+  if [ "$r" = "one busy held freed" ]; then
+    log_test "PASS" "two creates naming the same new --ip at once: only one gets it, the other is busy (#212)"
   else
-    log_test "FAIL" "two creates naming the same new --ip at once: only one gets it (#212)" "$r"
+    log_test "FAIL" "two creates naming the same new --ip at once: only one gets it, the other is busy (#212)" "$r"
   fi
   rm -rf "$t"
 }
@@ -4432,7 +4437,7 @@ if "invalid package list" in pc("xvm", "-k", "nginx apache2") and "'-k', 'nginx,
         all(pc(*a) == "give -o once" for a in (("xvm", "-o", "4", "-o", "5"), ("xvm", "-o=fd:3", "--os", "4"), ("xvm", "-o", "4", "-o", "fd:3"))) and \
         "at most 3650d" in pc("xvm", "--ttl", "99999d") and pc("xvm", "--ttl", "3650d").startswith("allowed") and \
         "does nothing with an ISO" in pc("xvm", "-k", "vim", iso=True) and "does nothing with an ISO" in pc("xvm", "--enable-root", iso=True) and \
-        "like 20G" in pc("xvm", "-d", "10", iso=True) and \
+        "like 20G" in pc("xvm", "-d", "10", iso=True) and "lowercase letters" in pc("xvm", "-u", "Dev9") and \
         s.redact(["create", "--password=SECRET", "-pSECRET", "--tailscale-authkey=K"]) == ["create", "--password=***", "-p***", "--tailscale-authkey=***"]:
     print("create-args")
 s.run_module = lambda *_a: 0
@@ -5358,8 +5363,13 @@ test_stopped_vms_and_lifecycle_args() {
     prepare_vm_disk() { :; }
     show_enhanced_status
     start_vms web
+    read_port_mappings() { echo 'db 10.10.10.51 2222 8082'; }
+    get_host_ip() { echo 192.0.2.1; }
+    start_vms web
+    show_enhanced_console 2>&1
   )
-  grep -q 'Port forwards.*1 VM ' <<<"$out" && grep -q 'dcvm network ports add web makes it' <<<"$out" && r+="user-hints "
+  grep -q 'Port forwards.*1 VM ' <<<"$out" && grep -q 'its port forwards: dcvm network ports show' <<<"$out" &&
+    grep -q 'dcvm network ports add web makes it' <<<"$out" && grep -q 'No port mappings yet' <<<"$out" && ! grep -q CONSOLE <<<"$out" && r+="user-hints "
 
   out=$(
     PATH="$t/bin:$PATH"
@@ -6057,6 +6067,7 @@ test_prompt_timeout_and_wait_cancel() {
     echo "confirm-eof=$?"
     touch "$t/cancel"
     get_vm_ip() { echo ask >>"$t/ips"; }
+    get_vm_state() { echo running; }
     sleep() {
       echo s >>"$t/slept"
       [ "$(wc -l <"$t/slept")" -lt 3 ] || exit 3
@@ -7815,6 +7826,133 @@ PY
     log_test "PASS" "users set, renew and show the TTL of their own VMs through the socket; max_ttl caps it, requires one at create and refuses off; admins' renewals lock the VM (#206)"
   else
     log_test "FAIL" "users set, renew and show the TTL of their own VMs through the socket; max_ttl caps it, requires one at create and refuses off; admins' renewals lock the VM (#206)" "$out"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_reaper_waits_for_lock() {
+  local t out access="$SCRIPT_DIR/../core/access.sh"
+  t=$(mktemp -d)
+  printf '#!/bin/bash\necho "$1" >>"%s/deleted"\n' "$t" >"$t/delete-vm.sh"
+  chmod +x "$t/delete-vm.sh"
+  mkdir -p "$t/run/locks"
+  out=$(
+    DCVM_STATE_DIR="$t"
+    SCRIPT_DIR="$t"
+    eval "$(sed -n '/^reap_expired()/,/^}/p' "$access")"
+    virsh() { :; }
+    log_to_file() { :; }
+    registry_set busy "expires=1"
+    # A user's unanswered question holds the VM's lock when the reaper comes.
+    (exec 9>>"$t/run/locks/vm-busy" && flock 9 && : >"$t/held" && sleep 2) &
+    until [ -e "$t/held" ]; do sleep 0.1; done
+    reap_expired >/dev/null
+    wait
+    cat "$t/deleted" 2>/dev/null
+  )
+  if [ "$out" = busy ]; then
+    log_test "PASS" "the reaper waits for a VM's lock instead of skipping it, so a user looping a question keeps no expired VM (#206)"
+  else
+    log_test "FAIL" "the reaper waits for a VM's lock instead of skipping it, so a user looping a question keeps no expired VM (#206)" "$out"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2030,SC2031,SC2317,SC1091 # stubs are called by wait_for_vm
+test_wait_gives_up_on_stopped_vm() {
+  local r
+  r=$(
+    get_vm_state() { echo "shut off"; }
+    get_vm_ip() { echo N/A; }
+    sleep() { exit 3; }
+    (wait_for_vm web 600)
+    echo "wait=$?"
+    echo "create=$( (source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1 && get_vm_state() { echo "shut off"; } && sleep() { exit 3; } &&
+      FLAG_WAIT=true FLAG_JSON=false VM_NAME=web && report_vm false) 2>&1 | grep -c 'web is shut off, so SSH cannot answer; start it with dcvm start web')"
+    echo "iso=$( (source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1 && get_vm_state() { echo "shut off"; } && sleep() { exit 3; } &&
+      WAIT=true JSON=false VM_NAME=web VM_CREATED=false && print_result) 2>&1 | grep -c 'web is shut off, so SSH cannot answer; start it with dcvm start web')"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "wait=1 create=1 iso=1 " ]; then
+    log_test "PASS" "create --wait and create-iso --wait give up at once on a VM that is not running and say to start it (#215)"
+  else
+    log_test "FAIL" "create --wait and create-iso --wait give up at once on a VM that is not running and say to start it (#215)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317,SC1091 # stubs; globals are read by create-vm.sh
+test_multi_create_retry_summary() {
+  local out
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    eval "$(sed -n '/^main()/,/^}/p' "$SCRIPT_DIR/../core/create-vm.sh" | sed '/dcvm-install.conf ] &&/,/^  }/d')"
+    load_dcvm_config() { :; }
+    check_dependencies() { :; }
+    get_host_info() { :; }
+    check_vm_exists() { :; }
+    registry_get() { :; }
+    same_vm_or_die() { :; }
+    lock_vm_name() { :; }
+    vnc_password_of() { :; }
+    main ta-a,ta-b -f -p pw-one 2>&1
+  )
+  if grep -q '0 VMs created, 2 already existed' <<<"$out" && ! grep -q 'All 2 VMs created' <<<"$out"; then
+    log_test "PASS" "a multi-name create retry says how many VMs it made and how many already existed (#215)"
+  else
+    log_test "FAIL" "a multi-name create retry says how many VMs it made and how many already existed (#215)" "$(tail -3 <<<"$out" | tr '\n' '|')"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs; globals are read by create-vm.sh
+test_display_required_os() {
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/storage/templates"
+  : >"$t/storage/templates/ubuntu-24.04-server-cloudimg-amd64.img"
+  vnc() {
+    (
+      source "$SCRIPT_DIR/../network/network-manager.sh" >/dev/null 2>&1
+      check_vm_exists() { :; }
+      get_vm_disk_path() { echo /x/vm-disk.qcow2; }
+      disk_backing() { cat "$t/base"; }
+      virsh() {
+        case "$1" in
+        dumpxml) cat "$t/in.xml" ;;
+        define) cp "$2" "$t/out.xml" ;;
+        vncdisplay)
+          echo
+          return 1
+          ;;
+        esac
+      }
+      cmd_vnc "$1" vm 2>&1
+    )
+  }
+  printf "<domain><devices>\n<graphics type='vnc' port='-1'/>\n<video>\n<model type='virtio'/>\n</video>\n</devices></domain>\n" >"$t/in.xml"
+  echo /srv/datacenter/storage/templates/builds/debian-13-genericcloud-amd64-1a2b.qcow2 >"$t/base"
+  out=$(vnc disable)
+  [ $? = 2 ] && grep -q 'do not boot without a display' <<<"$out" && [ ! -e "$t/out.xml" ] && r+="debian13-keeps "
+  echo /srv/datacenter/storage/templates/kali-linux-cloud-genericcloud-amd64.qcow2 >"$t/base"
+  vnc disable >/dev/null
+  [ $? = 2 ] && [ ! -e "$t/out.xml" ] && r+="kali-keeps "
+  echo /srv/datacenter/storage/templates/builds/ubuntu-24.04-server-cloudimg-amd64-1a2b.img >"$t/base"
+  vnc disable >/dev/null && [ -e "$t/out.xml" ] && ! grep -q '<video>' "$t/out.xml" && r+="others-off "
+  out=$(vnc enable)
+  grep -q 'already on for vm.*display assigned on start' <<<"$out" && r+="one-line "
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    DATACENTER_BASE="$t"
+    download_image_ui() { exit 9; }
+    for c in 1 8 4; do
+      (FORCE_MODE=true FLAG_OS=$c VM_OS_CHOICE=$c FLAG_GRAPHICS=none && select_os >/dev/null 2>&1)
+      echo "$c=$?"
+    done
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "1=2 8=2 4=0 " ] && r+="create-refuses"
+  if [ "$r" = "debian13-keeps kali-keeps others-off one-line create-refuses" ]; then
+    log_test "PASS" "Kali and Debian 13 keep a display: create --graphics none and network vnc disable refuse them; vnc enable on a stopped VM stays on one line (#215)"
+  else
+    log_test "FAIL" "Kali and Debian 13 keep a display: create --graphics none and network vnc disable refuse them; vnc enable on a stopped VM stays on one line (#215)" "$r | $(tr '\n' ' ' <<<"$out")"
   fi
   rm -rf "$t"
 }
@@ -9848,6 +9986,9 @@ test_common_functions() {
   run_test "validate_username (root)" "validate_username 'root'"
   run_test_expect_fail "validate_username (reserved admin)" "validate_username 'admin'"
   run_test_expect_fail "validate_username (reserved guest)" "validate_username 'guest'"
+  run_test_expect_fail "validate_username (capital letter, as the service refuses)" "validate_username 'Dev9'"
+  run_test_expect_fail "validate_username (system account in the image)" "validate_username 'daemon'"
+  run_test_expect_fail "validate_username (systemd account in the image)" "validate_username 'systemd-network'"
   run_test "validate_password (valid 8char)" "validate_password 'password123'"
   run_test "validate_password (valid long)" "validate_password 'verylongpassword123'"
   run_test "validate_password (valid min 4char)" "validate_password 'abcd'"
@@ -9986,6 +10127,10 @@ test_common_functions() {
   test_reap_needs_libvirt
   test_ttl_command
   test_ttl_reaper_beats_protect
+  test_reaper_waits_for_lock
+  test_wait_gives_up_on_stopped_vm
+  test_multi_create_retry_summary
+  test_display_required_os
   test_ttl_policy
   test_info_and_connect_exit
   test_json_contract

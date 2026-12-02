@@ -4,19 +4,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/common.sh"
 
 show_enhanced_console() {
-  local host
+  local host rows
   host=$(get_host_ip)
-  if [ -z "$(read_port_mappings 2>/dev/null)" ]; then
+  rows=$(read_port_mappings 2>/dev/null | while read -r vm ip ssh_port http_port; do
+    [ -n "$vm" ] && vm_visible "$vm" && printf '%s\t%s\t%s\t%s\n' "$vm" "ssh -p $ssh_port $(vm_login "$vm" | grep . || echo '<user>')@$host" "http://$host:$http_port" "dcvm console $vm"
+  done)
+  if [ -z "$rows" ]; then
     print_warning "No port mappings yet. Run: $(ports_hint)"
     return 0
   fi
   ui_title "Access" "from other machines, through host $host"
-  {
-    printf 'VM\tSSH\tHTTP\tCONSOLE\n'
-    read_port_mappings | while read -r vm ip ssh_port http_port; do
-      [ -n "$vm" ] && vm_visible "$vm" && printf '%s\t%s\t%s\t%s\n' "$vm" "ssh -p $ssh_port $(vm_login "$vm" | grep . || echo '<user>')@$host" "http://$host:$http_port" "dcvm console $vm"
-    done
-  } | ui_table
+  printf 'VM\tSSH\tHTTP\tCONSOLE\n%s\n' "$rows" | ui_table
   echo -e "  ${DIM}Exit a console with Ctrl+]${NC}"
   echo ""
 }
@@ -123,7 +121,11 @@ start_vms() {
       prepare_vm_disk "$target" || return 1
       if virsh start "$target" >/dev/null; then
         print_success "$target started"
-        echo -e "  ${DIM}It boots in under a minute; then $(ports_hint "$target") makes it reachable from other machines.${NC}"
+        if read_port_mappings 2>/dev/null | awk -v vm="$target" '$1 == vm { f = 1 } END { exit !f }'; then
+          echo -e "  ${DIM}It boots in under a minute; its port forwards: dcvm network ports show${NC}"
+        else
+          echo -e "  ${DIM}It boots in under a minute; then $(ports_hint "$target") makes it reachable from other machines.${NC}"
+        fi
       else
         print_error "Failed to start VM '$target'"
         explain_failure "$target"

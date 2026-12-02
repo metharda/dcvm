@@ -84,10 +84,10 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - VMs from an ISO can be created on Ubuntu 20.04, whose virt-install doesn't detect the OS (#214)
 - `dcvm create` works on hosts whose OS database predates the chosen OS (Debian 13 on Ubuntu 20.04): it uses the newest release of that OS the host knows (#214)
 - The installer works on Ubuntu 20.04, which has guestfish only inside libguestfs-tools, and a fresh install no longer makes doctor warn about the static IP records' folder (#214)
-- Two creates naming the same new static `--ip` at the same time no longer both get it: the second is refused while the first is still running (#212)
+- Two creates naming the same new static `--ip` at the same time no longer both get it: the second is refused with `busy` (exit 75) while the first is still running (#212)
 - An admin's `backup import` without a new name, and root's own `backup restore` and `backup import`, wait for the VM's lock, so they can't race a user's command on the same VM (#209)
 - Restoring a VM made from a user's ISO keeps the staged ISO on the user's disk quota (#210)
-- The reaper checks a VM's TTL again once it holds the VM's lock, so a `dcvm ttl` renewal made meanwhile wins (#206)
+- The reaper waits for a busy VM's lock (up to 330 seconds, longer than an unanswered question may take) instead of skipping the VM until its next run, so leaving questions unanswered in a loop no longer keeps an expired VM; it checks the TTL again once it holds the lock, so a `dcvm ttl` renewal made meanwhile wins (#206)
 - The installer refuses an unknown argument (it prints the usage and exits 2) instead of starting an install, and stops at once when not run as root, before it downloads or writes anything (#217)
 - A `--json` error a group user gets through the socket is byte for byte what root gets locally: compact, without spaces after `:` and `,` (#204)
 - `backup import` unpacks the package in the backup directory instead of /tmp (often RAM), checks the free space first, says when the disk is full or shows tar's own error instead of "corrupt archive", and leaves no files behind when interrupted (#223)
@@ -119,6 +119,12 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - The client takes the passwords a VM takes (4-128 characters on one line) and says so; before, it allowed 1-4096, and a too short password at the quota was refused as over quota (#243)
 - The client: a `DCVM_SOCKET` that isn't a socket gets `service-unavailable` (70) instead of being blamed on the `dcvm` group, and an empty one means the default socket; Ctrl-C while dcvm starts exits 130 without a traceback, a refusal that arrives after Ctrl-C keeps its own exit status, and an interrupted `--json` command prints an `interrupted` error; a full or closed stdout or stderr no longer ends in a traceback or exit 120 (#243)
 - More than 64 arguments, an argument over 4096 characters or one that isn't UTF-8 get a message that names the problem instead of "malformed request" (#215)
+- `create --graphics none` of Kali or Debian 13, and `network vnc disable` of such a VM, are refused (exit 2): without a display these VMs loop in GRUB and never boot (#215)
+- `create --wait` and `create-iso --wait` give up at once with `"ready": false` when the VM is not running (such as a retry of your own stopped VM) and say to start it, instead of holding the VM's lock for 10 (or 30) minutes (#215)
+- `-u` takes lowercase names only, for root as for users, and refuses accounts the cloud images already have (such as `daemon`, `www-data`, `nobody` or `sshd`), which could not log in; the message states the rule (#215)
+- Debian, Ubuntu and Kali VMs get `~/Documents`, `~/Downloads` and `~/Scripts` instead of one folder named `{Documents,Downloads,Scripts}` (#215)
+- `start <vm>` points to `network ports show` when the VM already has port forwards, `console` with no port forwards of yours says so instead of printing an empty table, and `network vnc enable` of a stopped VM that has VNC prints its message on one line (#215)
+- A multi-name create says how many VMs it made and how many already existed, instead of "All 2 VMs created" when it made none (#215)
 
 ### Security
 
