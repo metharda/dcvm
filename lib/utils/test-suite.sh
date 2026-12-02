@@ -3790,7 +3790,7 @@ with tarfile.open(files.rename[0], "w:gz") as tar:
 mine, theirs = socket.socketpair()
 resp = json.dumps({"v": 2, "exit": 0}).encode()
 theirs.sendall(struct.pack(">I", len(resp)) + resp)
-print(c.talk(b"{}", files, mine)[0], sorted(os.listdir(out)))
+print(c.talk(b"{}", files, mine), sorted(os.listdir(out)))
 PY
     )
     grep -qxF "['backup', 'export', 'vm1', 'latest', '--json'] None" <<<"$out" && grep -qxF "0 ['vm1-20260101_120000.tar.gz']" <<<"$out" && r+="client-names-by-id "
