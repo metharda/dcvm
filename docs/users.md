@@ -50,12 +50,12 @@ On their own VMs:
 | Command | Notes |
 | :------ | :---- |
 | `create`, `create-iso` | Options are checked against an allowlist (`--graphics` only `none`, `vnc` or `spice`; `--boot` only `cdrom,hd` or `hd,cdrom`). An ISO must be a file the user can read: `-o ./debian.iso`. One VM per command |
-| `list`, `status`, `info`, `whoami` | Only their VMs; `--json` for scripts |
+| `list`, `status`, `info`, `whoami` | Only their VMs; `list`, `info` and `whoami` take `--json` for scripts |
 | `start`, `stop`, `restart` | One VM, or `--all` of theirs; `stop <vm> --force` powers off a guest that ignores the shutdown request |
 | `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key |
 | `delete` | Without a terminal it needs `--yes` |
 | `protect`, `unprotect` | A protected VM refuses `delete` and `restore`; its TTL still deletes it |
-| `share`, `unshare` | A shared VM accepts connections from every user's VMs; by default only the owner's VMs reach it. `create --shared` too. Known limit: `share`, `unshare` and every create work out the network filter of every VM again, so on a busy host with many VMs they can take minutes; commands that arrive meanwhile are merged into one refresh and never time out. Batching is planned for 1.1 |
+| `share`, `unshare` | A shared VM accepts connections from every user's VMs; by default only the owner's VMs reach it. `create --shared` too. Known limit: `share`, `unshare` and every create work out the network filter of every VM again, so on a busy host with many VMs they can take minutes; commands that arrive meanwhile are merged into one refresh and wait up to 15 minutes for it. Batching is planned for 1.1 |
 | `ttl` | `ttl <vm>` shows the expiry, `ttl <vm> 2h` renews it from now, `ttl <vm> off` removes it (refused under `max_ttl`); `--json` |
 | `backup create`, `list`, `delete`, `restore`, `export` | Only their own backups. `delete <vm>` picks from a list (needs a terminal); `delete <vm> <id>` takes a backup ID or `latest` and doesn't ask; restoring over a VM without a terminal needs `--yes`. `export` writes to a file in the user's own folder and keeps the VM's `authorized_keys` (root never opens a user's disk) |
 | `network ports add`, `remove`, `show` | Forwards SSH and HTTP for one VM from dcvm's port ranges; `add` and `remove` take `--dry-run` |
@@ -147,10 +147,10 @@ VM's folder and counts as well, also after the VM is restored.
 `dcvm help agents` prints a short guide written for agents. The usual flow:
 
 ```bash
-dcvm create t1 --ttl 2h --wait --json        # returns once SSH accepts connections
-dcvm cp ./project t1:/home/ubuntu/project
-dcvm exec t1 -- 'cd project && make test'    # exits with the test's status
-dcvm delete t1 --yes
+dcvm create vm1 --ttl 2h --wait --json        # returns once SSH accepts connections
+dcvm cp ./project vm1:/home/ubuntu/project
+dcvm exec vm1 -- 'cd project && make test'    # exits with the test's status
+dcvm delete vm1 --yes
 ```
 
 - Without a terminal dcvm never asks: a missing value is an error that names
@@ -168,7 +168,7 @@ dcvm delete t1 --yes
   stdout too. `backup list` has no `--json` yet (1.1).
 - To wait for `-k` packages after `--wait`, accept exit 0 and 2 of
   `cloud-init status --wait` (2 means it finished with warnings, as on
-  Debian 13): `dcvm exec t1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'`.
+  Debian 13): `dcvm exec vm1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'`.
 - An agent in a sandbox that blocks `sudo` (the "no new privileges" flag)
   still works: dcvm talks to a socket, not to sudo.
 - An agent on another machine can log in to the host over SSH with an

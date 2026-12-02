@@ -150,7 +150,7 @@ backup puts the VM back exactly as it was.
 | Task | Command |
 | :--- | :------ |
 | Create (wizard / one line) | `dcvm create myvm` · `dcvm create myvm -f -p "$PASS" -o 1 -m 4096 -c 4 -d 50G` |
-| Several at once (root and admins) | `dcvm create web,db,cache -f -p "$PASS"` |
+| Several at once (root and admins) | `dcvm create web,api,cache -f -p "$PASS"` |
 | From an installer ISO | `dcvm create-iso win --iso /isos/windows.iso -m 8192 -d 100G` |
 | List / overview | `dcvm list` · `dcvm status` |
 | Start, stop, restart (one or all) | `dcvm start web` · `dcvm stop --all` · `dcvm restart web` · `dcvm stop web --force` |
@@ -160,7 +160,7 @@ backup puts the VM back exactly as it was.
 | Back up and restore | `dcvm backup create web` · `dcvm backup list` · `dcvm backup restore web` |
 | Cloud images | `dcvm template status` · `dcvm template download -a` |
 | Use a VM over SSH | `dcvm ssh web` · `dcvm exec web -- make test` · `dcvm cp ./app web:app` |
-| Throwaway VM for a script | `dcvm create t1 --ttl 2h --wait --json` · `dcvm ttl t1 2h` · `dcvm delete t1 --yes` |
+| Throwaway VM for a script | `dcvm create vm1 --ttl 2h --wait --json` · `dcvm ttl vm1 2h` · `dcvm delete vm1 --yes` |
 | Let others in without sudo | `sudo dcvm user add alice` · `dcvm whoami` |
 | Health check | `dcvm doctor` · `dcvm doctor --fix` |
 | Delete | `dcvm delete web` |

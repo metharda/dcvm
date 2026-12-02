@@ -21,7 +21,8 @@ are listed in [Compatibility](compatibility.md).
 
 VM names must be 3-64 characters: letters, numbers, `_` and `-`, not
 all digits and not shaped like a UUID (virsh would read those as another
-VM's ID or UUID).
+VM's ID or UUID). `all`, `latest` and `help` are reserved: commands read them
+as every VM, the newest backup or a request for help.
 
 #### Interactive Mode (Default)
 ```bash
@@ -49,7 +50,7 @@ or an agent run by a user), dcvm never asks: a missing value is an error that
 names the option, and the password can come from `DCVM_PASSWORD`.
 
 ```bash
-dcvm create t1 --ttl 2h --wait --json    # deleted after 2 hours; returns once SSH accepts connections
+dcvm create vm1 --ttl 2h --wait --json    # deleted after 2 hours; returns once SSH accepts connections
 ```
 
 - `--ttl 90m|2h|3d` deletes the VM when the time is up (at most 3650d;
@@ -227,10 +228,11 @@ dcvm stop myvm --force    # power it off when the guest ignores the shutdown req
 ```
 
 `start`, `stop` and `restart` need a VM name, or `--all` for every dcvm VM
-(for a user, every VM of theirs), without asking. A VM named `all` is just a
-name: `dcvm stop all` stops that VM. With `--all`, a VM another command is
-using (a backup copying its disk, say) is skipped and named, and the command
-exits 1; run it again once that command is done.
+(for a user, every VM of theirs), without asking. `all` without the dashes is
+not a VM name: `dcvm stop all` fails instead of stopping every VM. With
+`--all`, a VM another command is using (a backup copying its disk, say) is
+skipped and named, and the command exits 1; run it again once that command is
+done.
 
 ### Restarting a VM
 
@@ -315,6 +317,10 @@ share their own VMs; `dcvm info` shows whether a VM is shared. Details:
 
 ## Network Management
 
+`dcvm network` itself, `network ports setup` and `network dhcp` are for admins
+(root or `dcvm-admin`). Users have `network ports add`, `remove` and `show` and
+`network vnc` for their own VMs; see [Users](users.md#what-a-user-can-do).
+
 ### View Network Information
 
 ```bash
@@ -398,6 +404,9 @@ Restores a backup as a new VM named `myvm-copy` and leaves `myvm` as is. `backup
 
 ### Base images and `dcvm doctor`
 
+`template download` and `doctor` are for admins; users can run `template list`
+and `template status`.
+
 ```bash
 dcvm template download ubuntu-24.04-server-cloudimg-amd64.img -f   # newest build; VMs move onto it
 dcvm template download -a -f --restart   # all images; restart running VMs to move them now
@@ -412,6 +421,8 @@ running ones the next time dcvm stops, restarts or backs them up. See
 [Base images](base-images.md) and [dcvm doctor](doctor.md).
 
 ### Storage check
+
+For admins only.
 
 ```bash
 dcvm storage           # same as storage-cleanup
@@ -470,6 +481,9 @@ dcvm network           # DHCP leases, static IPs and port mappings
 dcvm cp ./app web:/home/ubuntu/app     # to the VM (folders too)
 dcvm cp web:/var/log/syslog .          # from the VM
 ```
+
+A local path with a colon needs `./` or a full path in front
+(`./a:b.txt`); otherwise dcvm reads the part before the colon as a VM name.
 
 ### Using SCP
 
@@ -695,6 +709,8 @@ For advanced topics, see:
 
 ## Updating DCVM
 
+For admins only.
+
 ### Check for Updates
 
 ```bash
@@ -722,6 +738,8 @@ The self-update command:
 back.
 
 ## Uninstalling DCVM
+
+For admins only.
 
 ```bash
 dcvm uninstall

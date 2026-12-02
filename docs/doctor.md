@@ -67,13 +67,13 @@ It takes a few seconds; `--fast` skips the two slow checks.
 | Check | Problem it finds |
 | :---- | :--------------- |
 | KVM | `/dev/kvm` missing (virtualization off in the firmware, or no nested KVM), or libvirt not answering |
-| Tools | Missing `qemu-img`, `virsh`, `virt-install`, `jq`, `dhcp_release`, `aria2c`, `guestfish`, `virt-customize`, `xz`, `curl`, `lsof` (for `fix-lock`) or `genisoimage`, with the `apt install` / `pacman -S` / `dnf install` command for your distribution. `dcvm self-update` replaces dcvm's files and installs only the packages VM isolation needs (`ebtables`, libvirt's nwfilter configuration), so updated hosts can miss other tools a release needs |
+| Tools | Missing `qemu-img`, `virsh`, `virt-install`, `jq`, `dhcp_release`, `iptables`, `ebtables`, `aria2c`, `guestfish`, `virt-customize`, `xz`, `curl`, `python3`, `lsof` (for `fix-lock`) or `genisoimage`, with the `apt install` / `pacman -S` / `dnf install` command for your distribution. `dcvm self-update` replaces dcvm's files and installs only the packages VM isolation needs (`ebtables`, libvirt's nwfilter configuration) and `lsof`, so updated hosts can miss other tools a release needs |
 | Shell alias | An `alias dcvm=…` line in `.bashrc`, `.zshrc`, `.profile`, … of root or the user who ran sudo. Installs before 0.9 added it; it hides `/usr/local/bin/dcvm` and every command fails with `no such file or directory` |
 | Services | `datacenter-storage.timer`, `dcvm-boot.service`, the socket for users without root (`dcvm.socket`) or the `--ttl` timer (`dcvm-reaper.timer`) missing, disabled or from an older version (see [Automatic runs](#automatic-runs)) |
 | Install | dcvm's files, `/etc/dcvm-install.conf` or a folder above them (such as a group-writable `/usr/local`) changeable by a non-root user, who could then run code as root through dcvm |
 | Users | Members of `dcvm` who are also in `libvirt`, `disk` or `docker`, which is root on the host and bypasses dcvm's limits |
 | NFS share | An export without `all_squash`, a share other host users can open, or setuid/device files left in it: root in a VM could get root on the host this way (see [Security](security.md#network-exposure)) |
-| Permissions | VM disks or installer ISOs open to other local users, cloud-init seed folders and files (password hashes) not 700/600 and owned by root, VM folders other users can list, or a backups folder they can open |
+| Permissions | VM disks or installer ISOs open to other local users, cloud-init seed folders and files (password hashes) not 700/600 and owned by root, VM folders other users can list, a backups folder they can open, the port and static IP records (`port-mappings.txt`, `config/network/`) readable by them, or dcvm's logs (`/var/log/dcvm-backup.log`, `dcvm-reaper.log`, `datacenter-storage.log`, `datacenter-startup.log`) open to them |
 | dcvm | A newer version on GitHub (skipped with `--fast` and when offline) |
 
 ### Network
@@ -139,7 +139,7 @@ nothing. See [Base images](base-images.md#builds).
 | dcvm's files changeable by others | Made root-owned and not group- or world-writable (folders above them are only reported) |
 | Owner records of deleted VMs | Removed |
 | Unsafe NFS export | `all_squash` to the `dcvm-nfs` account, share mode `700`, setuid and device files moved to `$DATACENTER_BASE/quarantine/` |
-| Loose permissions | VM files `600`, VM folders `711`, backups folder `700` |
+| Loose permissions | VM files `600`, VM folders `711`, backups folder `700`, port and static IP records and dcvm's logs closed to other users |
 | VM without autostart | Autostart turned on |
 | Old base still held open by a running VM | Saved into `builds/`, and the VM is pinned to it at its next start |
 | VM from before 0.9.9 | Pinned to its build (a running one at its next start) |
