@@ -156,7 +156,8 @@ When VNC is enabled (either by default for those OS types or via `--graphics vnc
   `dcvm network vnc enable`), whether root or a user sets them up, because
   any local account could otherwise connect to `127.0.0.1`. The create output
   (and `"display_password"` in its JSON) shows it; `dcvm network vnc status
-  <vm>` shows it again to root and the VM's owner
+  <vm>` shows it again to the VM's owner, root and dcvm admins (admins are
+  trusted operators and see every user's)
 - This is a security feature to prevent unauthorized access
 
 ### Graphics Mode During Creation
@@ -170,6 +171,9 @@ dcvm create myvm -f -p pass123 --graphics vnc,listen=127.0.0.1
 # Headless mode (no VNC, console only)
 dcvm create myvm -f -p pass123 --graphics none
 ```
+
+Kali and Debian 13 need a display: `--graphics none` is refused for them
+(`invalid-argument`, exit 2); use `vnc` or `spice`.
 
 By default, DCVM automatically selects the graphics mode:
 - **Kali Linux and Debian 13**: VNC enabled (required for graphical installers)
@@ -190,7 +194,7 @@ dcvm network vnc enable <vm_name>
 dcvm network vnc disable <vm_name>
 ```
 
-**Note:** Disabling VNC frees up system resources and potential attack surfaces. Use `dcvm console <vm_name>` for text-based access when VNC is disabled.
+**Note:** Disabling VNC frees up system resources and potential attack surfaces. Use `dcvm console <vm_name>` for text-based access when VNC is disabled. Kali and Debian 13 VMs need a display, so `vnc disable` refuses them when VNC is their last display (`invalid-argument`, exit 2).
 
 ## Port Forwarding
 

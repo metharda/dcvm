@@ -195,8 +195,9 @@ which is why every file system is checked:
   ✓ Base image      moved to the current build ubuntu-24.04-server-cloudimg-amd64-04e8f2461a16.img (7s)
 ```
 
-**`--base <file>`** names the build directly, for example a build you copied
-over from another host:
+**`--base <file>`** (admins only) names the build directly, for example a
+build you copied over from another host. It must be the build the backup
+recorded: a file whose SHA-256 differs from the record is refused.
 
 ```bash
 dcvm backup restore <vm> <backup_date> --base /path/to/original-build.img

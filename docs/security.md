@@ -252,8 +252,8 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
 - **Isolation between users.** Users see and change only their own VMs and
   backups; backups carry their owner, so a reused VM name gets nothing of the
   previous owner's. `fix-lock` doesn't restart libvirt for users. Every
-  VNC/SPICE display has a random password that only root and the VM's owner
-  can read. Disks and cloud-init seeds of every VM are readable by root only;
+  VNC/SPICE display has a random password that only the VM's owner, root and
+  dcvm admins can read. Disks and cloud-init seeds of every VM are readable by root only;
   seeds are created that way, never readable by others even for a moment.
 - **Limits.** Quotas cap each user's VMs, vCPUs, memory and disk
   (`/etc/dcvm/limits.conf`).

@@ -28,6 +28,16 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   nothing behind. The reaper runs every 5 minutes and deletes protected VMs
   too. `dcvm ttl vm1 2h` renews it from now, `dcvm ttl vm1 off` removes it (unless
   an admin set `max_ttl`), `dcvm ttl vm1 --json` shows `{"name","expires"}`.
+  Once the TTL has ended, only `ttl`, `info` and `delete` work on the VM;
+  renew it with `dcvm ttl` to use it again.
+- `start`, `restart`, `backup create` (it shuts a running VM down for the
+  copy and starts it again) and `backup restore` return before SSH answers
+  and have no `--wait`. Wait by retrying `dcvm exec vm1 -- true` until it
+  exits 0; until then it exits 1 (not running, no IP yet) or 255 (SSH not up):
+
+      for i in $(seq 60); do dcvm exec vm1 -- true && break; sleep 10; done
+
+  `dcvm info vm1 --json` shows `state` and `ip`, not whether SSH answers.
 - `dcvm exec`, `dcvm ssh` and `dcvm cp` use your own SSH key (`~/.ssh`); dcvm
   creates one if you have none. `exec` joins its arguments into one remote
   command line, so quote it as one string. `cp` of a folder into a folder
@@ -73,7 +83,10 @@ start, stop, restart (a VM name or --all; `stop <vm> --force` powers off a guest
 that ignores shutdown), console, backup create|list|restore|delete|export,
 protect / unprotect (refuses delete and restore), share / unshare (other users'
 VMs may connect to it; by default only your own VMs reach each other), network ports add|remove|show
-(forward SSH and HTTP from the host), network vnc enable|disable|status (VNC with a
+(forward SSH and HTTP from the host: the `host:port` it prints works from
+other machines, not from this host itself, since the forwarding rules only
+see connections arriving from outside; here use `dcvm exec`/`ssh` or the
+VM's IP), network vnc enable|disable|status (VNC with a
 password), fix-lock. `backup list` prints backup IDs for people only; a
 `--json` form comes in 1.1.
 
@@ -105,5 +118,6 @@ a VM that is already gone prints `"deleted": false` and exits 0.
 
 Each user has quotas (VMs, vCPUs, memory, disk; `/etc/dcvm/limits.conf`). You
 see and change only your own VMs and backups. `delete`, and `backup restore` over
-an existing VM, need `--yes` without a terminal. Admins (`dcvm-admin`) can do
+an existing VM, need `--yes` without a terminal; without it they exit 2
+(`invalid-argument`) and change nothing. Admins (`dcvm-admin`) can do
 everything.

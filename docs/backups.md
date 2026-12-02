@@ -139,7 +139,10 @@ Moving onto another build uses qemu-img's safe rebase, so the VM sees exactly
 the same disk; it works on a copy that replaces the disk only when it
 succeeds. Daily builds are not kept in the archives, and Kali images are
 converted locally, so their original build can only come from this host or
-`--base`:
+`--base` (admins only). The file must be the build the backup recorded: when
+the backup records its SHA-256, a file that doesn't match is refused and
+nothing is changed (a backup from before 0.9.9 records none, so any file is
+taken):
 
 ```bash
 dcvm backup restore <vm> <backup_date> --base /path/to/original-build.img
@@ -176,7 +179,7 @@ dcvm backup restore <vm> latest <new_vm_name>
 dcvm backup restore <vm> '' <new_vm_name>
 ```
 
-If `<new_vm_name>` already exists, restore asks you to type `yes` and then replaces that VM (its disk is deleted). The new VM gets new MAC addresses (and so its own DHCP IP) and drops the source VM's NVRAM path. Port forwards are not copied, so run `dcvm network ports setup` afterwards.
+For a user, `<new_vm_name>` must be free: a name that is taken, by any VM, fails with `exists` (exit 1) and nothing is changed. For root and dcvm admins, a `<new_vm_name>` that already exists is replaced: restore asks you to type `yes` (`--yes` skips the question, and is needed without a terminal), then deletes that VM's disk; a protected VM is refused. The new VM gets new MAC addresses (and so its own DHCP IP) and drops the source VM's NVRAM path. Port forwards are not copied, so run `dcvm network ports setup` afterwards.
 
 When `virt-customize` (libguestfs-tools) is installed, the copy's disk is changed offline before the VM is defined: the hostname and its `/etc/hosts` entries are set to the new name, `/etc/machine-id` is emptied so systemd generates a new one, and new SSH host keys are generated on first boot. Without `virt-customize`, restore warns and the copy keeps the source's hostname, machine-id and host keys. For a user (not root or `dcvm-admin`), the guest disk is untrusted, so root never opens it with libguestfs, not on restore and not on export: the copy gets a fresh cloud-init seed with a new instance ID and its own hostname, and on first boot cloud-init sets the hostname and generates new SSH host keys, and the machine-id is reset once. A guest without cloud-init (an ISO install) keeps the source's identity; reset it inside the guest. `backup import` is for admins only, and an imported archive restored under a new name does go through `virt-customize` as root: the admin chose to import that archive.
 

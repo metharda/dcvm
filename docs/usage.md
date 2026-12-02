@@ -82,7 +82,7 @@ dcvm create myvm \
 ```
 
 **Options:**
-- `-u, --username`: VM username (default: depends on OS, e.g., 'ubuntu', 'debian'). 3-32 characters, starting with a letter or `_`; `admin`, `administrator`, `sysadmin`, `user` and `guest` are reserved. `root` configures root login (root access on, one password from `-p`, SSH key in `/root/.ssh`; `-r` must be omitted or equal `-p`)
+- `-u, --username`: VM username (default: depends on OS, e.g., 'ubuntu', 'debian'). 3-32 characters, starting with a letter or `_`; `admin`, `administrator`, `sysadmin`, `user` and `guest` are reserved, and the cloud images' system accounts (such as `daemon`, `bin`, `nobody`, `sshd` or `www-data`) are refused (exit 2), since they can't log in. `root` configures root login (root access on, one password from `-p`, SSH key in `/root/.ssh`; `-r` must be omitted or equal `-p`)
 - `-p, --password`: User password (required in force mode). 4-128 characters with no line breaks (`\n`, `\r`, U+0085, U+2028, U+2029); every other character is taken literally. The user and root passwords are set once, at first boot, so a password changed later inside the VM with `passwd` is kept.
 - `-m, --memory`: Memory in MB (default: 2048)
 - `-c, --cpus`: Number of CPUs (default: 2)
@@ -108,7 +108,7 @@ Be careful to choose a base IP with enough free addresses in your subnet. If DCV
 - `--tailscale-authkey`: Tailscale auth key for automatic VPN connection (also installs Tailscale if not in `-k`)
 - `--with-ssh-key`: Enable SSH key authentication
 - `--without-ssh-key`: Disable SSH key (password only)
-- `--graphics`: Graphics mode - `vnc`, `spice` or `none` (default: auto based on OS). Admins may add options such as `vnc,listen=127.0.0.1`; for users the display always listens on `127.0.0.1`
+- `--graphics`: Graphics mode - `vnc`, `spice` or `none` (default: auto based on OS; Kali and Debian 13 need a display, so `none` is refused for them with exit 2). Admins may add options such as `vnc,listen=127.0.0.1`; for users the display always listens on `127.0.0.1`
 - `-f, --force`: Force mode (no prompts)
 
 ### Creating a VM from Custom ISO
@@ -296,7 +296,9 @@ created without `--ttl` gets one this way too. `expires` is a Unix time, or
 `dcvm-reaper.timer` deletes an expired VM within 5 minutes, even when it is
 protected: `protect` guards against a manual `delete` or `restore`, not
 against the TTL. A VM busy with another command is deleted on the next run,
-and a renewal that finishes first saves it.
+and a renewal that finishes first saves it. Once a VM's TTL has ended, the
+only commands it takes are `dcvm ttl` (to renew it), `dcvm info` and
+`dcvm delete`; anything else is refused until it is renewed.
 
 Users can do this on their own VMs. When an admin sets `max_ttl` in
 `/etc/dcvm/limits.conf`, a user's renewal is capped at it and `off` is
@@ -372,6 +374,9 @@ dcvm network vnc enable myvm
 - After completing OS installation from ISO
 - When you only need SSH/console access
 - To conserve VNC ports for other VMs
+
+Kali and Debian 13 need a display: `vnc disable` refuses them when VNC is
+their last display (exit 2).
 
 **Note:** Disabling/enabling VNC requires the VM to be stopped. The command will offer to stop it automatically.
 
