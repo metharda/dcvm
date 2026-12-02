@@ -47,8 +47,9 @@ keep_protected_vms() {
 
 # Hosts set up by 0.9 often lack them, and a new VM then gets no network.
 install_isolation_packages() {
-  local missing
-  missing=$(isolation_missing)
+  local missing iso
+  iso=$(isolation_missing)
+  missing=$iso
   # fix-lock needs lsof, which installs from before 1.0 lack.
   command_exists lsof || missing="${missing:+$missing }lsof"
   [ -n "$missing" ] || return 0
@@ -59,7 +60,9 @@ install_isolation_packages() {
   fedora) dnf install -y $missing ;;
   arch) pacman -S --noconfirm --needed $missing ;;
   *) false ;;
-  esac >/dev/null 2>&1 || print_warning "Could not install $missing: create and restore refuse new VMs until it is installed"
+  esac >/dev/null 2>&1 && return 0
+  [ -z "$iso" ] || print_warning "Could not install $iso: create and restore refuse new VMs until it is installed"
+  [ "$missing" = "$iso" ] || print_warning "Could not install lsof: dcvm fix-lock needs it to see what holds a VM's disk"
 }
 
 legacy_name_warnings() {

@@ -583,7 +583,7 @@ test_dhcp_cleanup_dispatch() {
   run_test_output_contains "dhcp.sh clear --all (vm-manager clear-leases)" "ALL_CALLED" "(source '$dhcp_sh'; $stubs; $clear_stubs; main clear --all)"
   run_test "no internal callers use removed dhcp subcommands" "! grep -nE 'dhcp\\.sh\\\" (clear-mac|clear-vm|clear-all)' '$SCRIPT_DIR/../core/delete-vm.sh' '$SCRIPT_DIR/../core/vm-manager.sh'"
   run_test "completion has no removed dhcp subcommands" "! grep -nE 'clear-(mac|vm|all)' '$SCRIPT_DIR/dcvm-completion.sh'"
-  run_test_output_contains "completion: dhcp clear offers VM names and lease MACs" "vm1 52:54:00:ab:cd:ef" "(source '$SCRIPT_DIR/dcvm-completion.sh'; _dcvm_vm_list() { echo vm1; }; _dcvm_lease_macs() { echo 52:54:00:ab:cd:ef; }; COMP_WORDS=(dcvm network dhcp clear ''); COMP_CWORD=4; _dcvm_completion; echo \"\${COMPREPLY[*]}\")"
+  run_test_output_contains "completion: dhcp clear offers admins VM names and lease MACs" "vm1 52:54:00:ab:cd:ef" "(source '$SCRIPT_DIR/dcvm-completion.sh'; _dcvm_vm_list() { echo vm1; }; _dcvm_lease_macs() { echo 52:54:00:ab:cd:ef; }; _dcvm_admin() { :; }; COMP_WORDS=(dcvm network dhcp clear ''); COMP_CWORD=4; _dcvm_completion; echo \"\${COMPREPLY[*]}\")"
   run_test_output_contains "completion: backup restore date offers latest" "latest" "(source '$SCRIPT_DIR/dcvm-completion.sh'; _dcvm_backup_dates_for_vm() { echo 20260101_120000; }; COMP_WORDS=(dcvm backup restore vm1 ''); COMP_CWORD=4; _dcvm_completion; echo \"\${COMPREPLY[*]}\")"
 }
 
@@ -3719,6 +3719,59 @@ test_backup_delete_one_arg_ids() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2016 # stubs; the eval'd code expands later
+test_backup_stable_ids_and_export_name() {
+  local t a=20260101_100000 b=20260101_110000 c=20260101_120000 ts r="" rc out
+  t=$(mktemp -d)
+  for ts in $a $b $c; do
+    mkdir -p "$t/backups/vm1-$ts"
+    echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+    echo '<domain><name>vm1</name></domain>' >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  done
+  run() { (load_backup_sh_for_test "$t" && stub_backup_tools "$t" && wget() { :; } && prune_builds() { :; } && "$@") </dev/null >"$t/log" 2>&1; }
+  run main delete vm1 01.01.2026
+  rc=$?
+  [ "$rc" = 2 ] && [ "$(ls "$t/backups" | grep -c '^vm1-')" = 3 ] && grep -q 'has 3 backups on 01.01.2026' "$t/log" && r+="bare-day-refused "
+  run main delete vm1 01.01.2026-1 && [ ! -d "$t/backups/vm1-$a" ] && [ -d "$t/backups/vm1-$b" ] && grep -q "id $a" "$t/log" && r+="stable-id-shown "
+  : >"$t/pkg"
+  run eval 'exec 7>"$t/pkg"; DCVM_EXPORT_FD=7 export_backup vm1 latest'
+  [ "$(tar -tzf "$t/pkg" 2>/dev/null | head -1)" = ./manifest.txt ] && grep -q "backup $c" "$t/log" && r+="manifest-first "
+  if command -v python3 >/dev/null 2>&1; then
+    mkdir -p "$t/out"
+    out=$(
+      timeout 60 python3 -I -S - "$SCRIPT_DIR/../server/dcvm-client.py" "$t/out" <<'PY' 2>&1
+import importlib.util, io, json, os, socket, struct, sys, tarfile
+spec = importlib.util.spec_from_file_location("dcvm_client", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+out = sys.argv[2]
+files = c.Files()
+print(c.attach_files(["backup", "export", "vm1", "latest", "--json"], files), files.rename)
+files = c.Files()
+c.attach_files(["backup", "export", "vm1", "latest", out], files)
+with tarfile.open(files.rename[0], "w:gz") as tar:
+    for name, data in (("./manifest.txt", b"vm_name=vm1\nbackup_date=20260101_120000\n"), ("./vm1-disk-20260101_120000.qcow2", b"disk")):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+mine, theirs = socket.socketpair()
+resp = json.dumps({"v": 2, "exit": 0}).encode()
+theirs.sendall(struct.pack(">I", len(resp)) + resp)
+print(c.talk(b"{}", files, mine)[0], sorted(os.listdir(out)))
+PY
+    )
+    grep -qxF "['backup', 'export', 'vm1', 'latest', '--json'] None" <<<"$out" && grep -qxF "0 ['vm1-20260101_120000.tar.gz']" <<<"$out" && r+="client-names-by-id "
+  else
+    r+="client-names-by-id "
+  fi
+  if [ "$r" = "bare-day-refused stable-id-shown manifest-first client-names-by-id " ]; then
+    log_test "PASS" "backup delete refuses a bare day with several backups (exit 2) and prints the stable id; a user's export of latest is named after the backup it holds, and --json is not taken as its folder (#243 #215)"
+  else
+    log_test "FAIL" "backup delete refuses a bare day with several backups (exit 2) and prints the stable id; a user's export of latest is named after the backup it holds, and --json is not taken as its folder (#243 #215)" "$r | $(tail -2 "$t/log" | tr '\n' ' ') | $(tr '\n' ' ' <<<"${out:-}" | cut -c1-300)"
+  fi
+  rm -rf "$t"
+}
+
 test_backup_server_quota_and_ids() {
   if ! command -v python3 >/dev/null 2>&1; then
     log_test "SKIP" "backup quota and ids in the socket server (python3 not installed)"
@@ -6751,7 +6804,7 @@ test_pre_revert_filters() {
     virsh() {
       local after="$*"
       case "$1" in
-      list) printf 'a1\nb1\n' ;;
+      list) [ -z "${LISTFAIL:-}" ] && printf 'a1\nb1\n' ;;
       dumpxml)
         printf "<domain>\n  <devices>\n    <interface type='network'>\n      <mac address='52:54:00:00:00:%s'/>\n      <source network='datacenter-net'/>\n      <filterref filter='dcvm-private'>\n        <parameter name='DCVM_PEERS' value='52:54:00:00:00:a1'/>\n      </filterref>\n    </interface>\n    <interface type='network'>\n      <source network='other'/>\n    </interface>\n  </devices>\n</domain>\n" "${*: -1}"
         ;;
@@ -6773,11 +6826,12 @@ test_pre_revert_filters() {
     rm -f "$t"/upd-* "$t/undef"
     FAIL=1 remove_vm_filters || echo failed
     [ ! -e "$t/undef" ] && echo filters-kept
+    LISTFAIL=1 remove_vm_filters || { exec {fd}>>"$t/state/run/locks/nic-filters" && flock -n "$fd" && echo lock-freed; }
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "ok upd-a1--config upd-a1--live upd-b1--config  stripped undefined failed filters-kept " ]; then
-    log_test "PASS" "pre-revert takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok upd-a1--config upd-a1--live upd-b1--config  stripped undefined failed filters-kept lock-freed " ]; then
+    log_test "PASS" "pre-revert takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222); a failed VM list frees the filter lock (#213)"
   else
-    log_test "FAIL" "pre-revert takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "pre-revert takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222); a failed VM list frees the filter lock (#213)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -6877,7 +6931,18 @@ test_isolation_packages_and_refusal() {
     "dnf install -y libvirt-daemon-config-nwfilter iptables-nft lsof" "pacman -S --noconfirm --needed libvirt iptables lsof" \
     "apt-get install -y libvirt-daemon-config-nwfilter ebtables lsof noninteractive" "apt-get update " \
     "apt-get install -y libvirt-daemon-config-nwfilter ebtables lsof noninteractive" "dnf install -y libvirt-daemon-config-nwfilter iptables-nft lsof")" ] && r+="installed "
-  [ "$(grep -c 'Could not install' <<<"$out")" = 1 ] && grep -q 'Could not install libvirt-daemon-config-nwfilter iptables-nft' <<<"$out" && r+="warned "
+  [ "$(grep -c 'Could not install' <<<"$out")" = 2 ] && grep -q 'Could not install libvirt-daemon-config-nwfilter iptables-nft: create' <<<"$out" &&
+    grep -q 'Could not install lsof: dcvm fix-lock' <<<"$out" && r+="warned "
+  out=$(
+    exec 2>&1
+    eval "$(sed -n '/^install_isolation_packages()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
+    virsh() { echo " 1  clean-traffic"; }
+    command_exists() { [ "$1" != lsof ]; }
+    distro_family() { echo fedora; }
+    dnf() { false; }
+    install_isolation_packages
+  )
+  grep -q 'Could not install lsof: dcvm fix-lock' <<<"$out" && ! grep -q 'refuse new VMs' <<<"$out" && r+="lsof-only-warning "
   out=$(
     exec 2>&1
     source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
@@ -6943,10 +7008,10 @@ test_isolation_packages_and_refusal() {
   rm -f "$t/list"
   rst ':'
   grep -q staged "$t/calls" 2>/dev/null && r+="restore-runs "
-  if [ "$r" = "installed warned create-refused create-libvirt-down iso-refused iso-libvirt-down restore-refused restore-libvirt-down in-place-refused-first restore-runs " ]; then
-    log_test "PASS" "post-update installs the packages VM isolation needs with the distro's package manager; create, create-iso and restore refuse without them (libvirt-unavailable when libvirt doesn't answer), before any disk, virt-install or prompt (#221)"
+  if [ "$r" = "installed warned lsof-only-warning create-refused create-libvirt-down iso-refused iso-libvirt-down restore-refused restore-libvirt-down in-place-refused-first restore-runs " ]; then
+    log_test "PASS" "post-update installs the packages VM isolation needs with the distro's package manager and warns by what failed (#213); create, create-iso and restore refuse without them (libvirt-unavailable when libvirt doesn't answer), before any disk, virt-install or prompt (#221)"
   else
-    log_test "FAIL" "post-update installs the packages VM isolation needs with the distro's package manager; create, create-iso and restore refuse without them (libvirt-unavailable when libvirt doesn't answer), before any disk, virt-install or prompt (#221)" "$r; $(tr '\n' '|' <"$t/pm")"
+    log_test "FAIL" "post-update installs the packages VM isolation needs with the distro's package manager and warns by what failed (#213); create, create-iso and restore refuse without them (libvirt-unavailable when libvirt doesn't answer), before any disk, virt-install or prompt (#221)" "$r; $(tr '\n' '|' <"$t/pm")"
   fi
   rm -rf "$t"
 }
@@ -7269,6 +7334,60 @@ test_delete_all_libvirt_down() {
     log_test "PASS" "delete --all without libvirt deletes nothing and keeps every folder, mapping and rule (#110)"
   else
     log_test "FAIL" "delete --all without libvirt deletes nothing and keeps every folder, mapping and rule (#110)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034,SC1090,SC1091 # stubs; globals are read by the sourced scripts
+test_users_status_console_vnc() {
+  local t r="" out rc
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/core" "$t/utils"
+  printf '#!/bin/sh\necho "virsh $*"\n' >"$t/bin/virsh"
+  printf '#!/bin/sh\necho doctor-summary\n' >"$t/utils/doctor.sh"
+  chmod +x "$t/bin/virsh" "$t/utils/doctor.sh"
+  st() {
+    (
+      source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null 2>&1
+      SCRIPT_DIR="$t/core" NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_CALLER_ROLE=$1
+      show_vm_table() { :; }
+      read_port_mappings() { printf 'mine 10.10.10.2\ntheirs 10.10.10.3\n'; }
+      vm_visible() { [ "$1" = mine ] || [ "$(caller_role)" != user ]; }
+      virsh() { echo " datacenter-net active yes yes"; }
+      show_enhanced_status 2>&1
+    )
+  }
+  out=$(st user)
+  ! grep -q 'Network\|virbr-dc' <<<"$out" && grep -q 'Port forwards.*1 VM' <<<"$out" && r+="user-status-own "
+  out=$(st admin)
+  grep -q 'Network.*virbr-dc' <<<"$out" && grep -q 'Port forwards.*2 VMs' <<<"$out" && r+="admin-status-host "
+  out=$(
+    source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null 2>&1
+    load_dcvm_config() { :; }
+    check_vm_exists() { :; }
+    get_vm_state() { echo running; }
+    PATH="$t/bin:$PATH" main console web </dev/null 2>&1
+  )
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs a terminal' <<<"$out" && ! grep -q 'Connected\|virsh console' <<<"$out" && r+="console-needs-tty "
+  out=$(
+    source "$SCRIPT_DIR/../network/network-manager.sh" >/dev/null 2>&1
+    check_vm_exists() { :; }
+    vnc_password_of() { echo pw; }
+    virsh() {
+      case "$1" in
+      dumpxml) echo "<graphics type='vnc' port='5901'/>" ;;
+      vncdisplay) echo "127.0.0.1:1" ;;
+      esac
+    }
+    DCVM_CALLER_USER=alice cmd_vnc status web
+    cmd_vnc enable web
+  ) 2>&1
+  grep -q 'alice@<host>' <<<"$out" && ! grep -q 'root@' <<<"$out" && grep -q 'already on for web' <<<"$out" && r+="vnc-wording "
+  if [ "$r" = "user-status-own admin-status-host console-needs-tty vnc-wording " ]; then
+    log_test "PASS" "a user's status shows only their VMs and forwards, not the host network; console without a terminal fails before 'Connected'; the VNC tunnel hint names the caller (#244 #215)"
+  else
+    log_test "FAIL" "a user's status shows only their VMs and forwards, not the host network; console without a terminal fails before 'Connected'; the VNC tunnel hint names the caller (#244 #215)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-300)"
   fi
   rm -rf "$t"
 }
@@ -8103,6 +8222,83 @@ PY
   fi
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs; COMP_* are read by the completion
+test_completion_by_role() {
+  local out user admin
+  out=$(
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    dcvm() { [ "$*" = "list --json" ] && echo '[{"name":"web"}]'; }
+    _dcvm_lease_macs() { echo 52:54:00:aa:bb:cc; }
+    c() {
+      COMP_WORDS=(dcvm "$@") COMP_CWORD=$#
+      _dcvm_completion
+      echo "${COMPREPLY[*]}"
+    }
+    _dcvm_admin() { false; }
+    echo "$(c network dhcp clear "")|$(c delete --)|$(c network ports add "")|$(c stop --)|$(c start --)|$(c network vnc status "")"
+    _dcvm_admin() { :; }
+    echo "$(c network dhcp clear "")|$(c delete --)"
+    c ""
+  )
+  user=$(sed -n 1p <<<"$out")
+  admin=$(sed -n 2p <<<"$out")
+  if [ "$user" = "|--yes --json|web --dry-run|--all --force|--all|web" ] && [ "$admin" = "web 52:54:00:aa:bb:cc --dry-run|--yes --json --all" ] &&
+    [ "$(sed -n 3p <<<"$out" | tr ' ' '\n' | grep -cxE 'update|-v')" = 2 ]; then
+    log_test "PASS" "completion offers dhcp lease MACs and delete --all only to root and admins, ports add/remove, network vnc, --all and the update/-v aliases (#244 #215)"
+  else
+    log_test "FAIL" "completion offers dhcp lease MACs and delete --all only to root and admins, ports add/remove, network vnc, --all and the update/-v aliases (#244 #215)" "user: $user | admin: $admin"
+  fi
+}
+
+# shellcheck disable=SC2016 # the stub scripts expand their own arguments
+test_group_help_and_json_names() {
+  local t f out bad="" rc
+  t=$(mktemp -d)
+  mkdir -p "$t/bin"
+  # A non-root caller: without the group help, these would go to the (missing) dcvm socket.
+  printf '#!/bin/sh\n[ "$1" = -u ] && echo 1000 && exit 0\nexec %s "$@"\n' "$(command -v id)" >"$t/bin/id"
+  for f in virsh iptables qemu-img; do
+    printf '#!/bin/sh\necho "%s $*" >>"%s/ran"\n' "$f" "$t" >"$t/bin/$f"
+  done
+  chmod +x "$t/bin/"*
+  for f in "backup" "backup help" "network ports" "network ports help" "network dhcp" "network dhcp help" "network vnc" \
+    "network vnc help" "network help" "template help"; do
+    # shellcheck disable=SC2086
+    out=$(PATH="$t/bin:$PATH" NO_COLOR=1 DCVM_SOCKET="$t/none" bash "$SCRIPT_DIR/../../dcvm" $f </dev/null 2>&1) &&
+      grep -q 'Usage: dcvm' <<<"$out" || bad+="$f: $(head -1 <<<"$out"); "
+  done
+  [ -f "$t/ran" ] && bad+="ran: $(tr '\n' ' ' <"$t/ran"); "
+  dm() { (eval "$(sed -n '/^command_name()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && route_command() { echo "ran $*"; } && main "$@") 2>/dev/null; }
+  grep -qF '"message":"dcvm network ports show has no --json output"' <<<"$(dm network ports show --json)" || bad+="root ports name; "
+  grep -qF '"message":"dcvm backup export has no --json output"' <<<"$(dm backup export web latest --json)" || bad+="root export name; "
+  if command -v python3 >/dev/null 2>&1; then
+    out=$(
+      python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" <<'PY' 2>&1
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("srv", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+for argv in (["network", "ports", "show", "--json"], ["backup", "export", "web", "latest", "--json"], ["network", "vnc", "status", "web", "--json"]):
+    try:
+        s.decide_user({"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}, argv)
+        print("allowed")
+    except s.Denied as e:
+        print(e)
+PY
+    )
+    [ "$(tr '\n' '|' <<<"$out")" = "dcvm network ports show has no --json output|dcvm backup export has no --json output|dcvm network vnc has no --json output|" ] || bad+="server names: $out; "
+  fi
+  out=$(NO_COLOR=1 bash "$SCRIPT_DIR/mirror-manager.sh" status nosuchimg 2>&1)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q 'Usage: dcvm template status' <<<"$out" || bad+="template status took an image ($rc); "
+  if [ -z "$bad" ]; then
+    log_test "PASS" "bare groups and 'help' as a subcommand show the group's help (exit 0) without the socket; --json refusals name the subcommand for root and users; template status refuses an argument (#243)"
+  else
+    log_test "FAIL" "bare groups and 'help' as a subcommand show the group's help (exit 0) without the socket; --json refusals name the subcommand for root and users; template status refuses an argument (#243)" "$bad"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2030,SC2031,SC2317 # stubs in subshells
 test_import_tmp_and_yes() {
   local t r=""
@@ -8679,6 +8875,14 @@ test_update_completion_and_units() {
   rm -rf "$t"
 }
 
+test_uninstall_private_logs() {
+  if sed -n '/^main()/,/^}/p' "$SCRIPT_DIR/../installation/uninstall-dcvm.sh" | grep -q '^  rm -f .*"${DCVM_PRIVATE_LOGS\[@\]}"'; then
+    log_test "PASS" "uninstall removes every private log, also dcvm-backup.log and dcvm-reaper.log (#244)"
+  else
+    log_test "FAIL" "uninstall removes every private log, also dcvm-backup.log and dcvm-reaper.log (#244)"
+  fi
+}
+
 test_quota_reads_and_export_target() {
   if ! command -v python3 >/dev/null 2>&1; then
     log_test "SKIP" "quota and export target checks (python3 not installed)"
@@ -9175,7 +9379,7 @@ test_json_only_where_supported() {
   fi
   local t r="" out rc
   t=$(mktemp -d)
-  dm() { (eval "$(sed -n '/^main()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && route_command() { echo "ran $*"; } && main "$@") 2>/dev/null; }
+  dm() { (eval "$(sed -n '/^command_name()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && route_command() { echo "ran $*"; } && main "$@") 2>/dev/null; }
   out=$(dm start web --json)
   rc=$?
   [ "$rc" = 2 ] && [ "$out" = '{"api":1,"error":{"code":"invalid-argument","message":"dcvm start has no --json output"}}' ] && r+="root-refused "
@@ -9222,7 +9426,7 @@ with contextlib.redirect_stdout(out):
     except SystemExit as e:
         rc = e.code
 os.wait()
-if rc == 2 and json.loads(out.getvalue()) == {"api": 1, "error": {"code": "invalid-argument", "message": "dcvm network has no --json output"}}:
+if rc == 2 and json.loads(out.getvalue()) == {"api": 1, "error": {"code": "invalid-argument", "message": "dcvm network show has no --json output"}}:
     print("client-envelope")
 PY
   )
@@ -9545,6 +9749,8 @@ test_common_functions() {
   test_template_check_codes
   test_dhcp_renew_interrupted
   test_cli_args_and_completion
+  test_completion_by_role
+  test_group_help_and_json_names
   test_import_tmp_and_yes
   test_import_unpacks_under_backups
   test_restore_max_ttl
@@ -9587,6 +9793,7 @@ test_common_functions() {
   test_backup_import_no_terminal
   test_backup_restore_lock_and_iso
   test_backup_delete_one_arg_ids
+  test_backup_stable_ids_and_export_name
   test_backup_server_quota_and_ids
   test_user_remove_and_owner_hint
   test_owner_records_follow_accounts
@@ -9612,6 +9819,7 @@ test_common_functions() {
   test_delete_names_and_leftovers
   test_delete_all_libvirt_down
   test_vnc_keeps_spice
+  test_users_status_console_vnc
   test_empty_name_and_trusted_info
   test_static_ip_reason
   test_delete_vm_exact_match
@@ -9619,6 +9827,7 @@ test_common_functions() {
   test_get_vm_ip_exact
   test_expect_fail_needs_code
   test_update_completion_and_units
+  test_uninstall_private_logs
   test_quota_reads_and_export_target
   test_fix_lock_config_and_own_lock
   test_port_mappings_save_failure

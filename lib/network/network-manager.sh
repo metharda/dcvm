@@ -297,7 +297,7 @@ open(p, "w").write(s)' "$tmp_xml" && virsh define "$tmp_xml" >/dev/null 2>&1; th
 
   enable)
     if [ "$has_vnc" -gt 0 ]; then
-      ui_done ok "VNC is already on on $vm_name" "$(virsh vncdisplay "$vm_name" 2>/dev/null || echo "display assigned on start")"
+      ui_done ok "VNC is already on for $vm_name" "$(virsh vncdisplay "$vm_name" 2>/dev/null || echo "display assigned on start")"
       echo ""
       return 0
     fi
@@ -338,7 +338,7 @@ open(p, "w").write(s)' "$tmp_xml" "$video_xml"
         local pw
         pw=$(vnc_password_of "$vm_name")
         [ -n "$pw" ] && ui_kv "Password" "$pw"
-        ui_next "ssh -L $vnc_port:127.0.0.1:$vnc_port root@<host>" "then point a VNC viewer at localhost:$vnc_port"
+        ui_next "ssh -L $vnc_port:127.0.0.1:$vnc_port $(caller_user)@<host>" "then point a VNC viewer at localhost:$vnc_port"
       else
         ui_kv "VNC" "on; the port is assigned when the VM starts"
         echo ""

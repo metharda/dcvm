@@ -52,6 +52,10 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - A user's `backup restore <vm> <id> <new-name>` to a taken name gets `exists` also at their VM quota, instead of `quota-exceeded` (#243)
 - `backup export` to a file not opened for writing, or `backup import` of one not opened for reading, gets `invalid-argument` (exit 2) instead of `denied` (77) (#243)
 - Answering no to an in-place `backup restore`, `delete --all` or `backup delete` ends it with exit 130 (`interrupted`) instead of 0, as docs/compatibility.md says for a question answered no (#243)
+- `backup delete <vm> dd.mm.yyyy` refuses with exit 2 (`invalid-argument`) when that day has more than one backup, instead of deleting one of them; name it as `dd.mm.yyyy-N` or `YYYYMMDD_HHMMSS` (#243)
+- A bare `dcvm backup`, `dcvm network ports`, `dcvm network dhcp` or `dcvm network vnc`, and `help` as a group's subcommand (`dcvm network ports help`), show that group's help and exit 0 for every role, as `dcvm template` does; before, users got exit 2 or 77 (#243)
+- `template status` with an argument exits 2 (`invalid-argument`) instead of ignoring it; `template list <image>` shows one image's mirrors (#243)
+- A `--json` refusal names the subcommand (`dcvm network ports show has no --json output`), and a user's `backup export ... --json` gets it too instead of `--json is not a folder` (#243)
 
 ### Fixed
 
@@ -90,6 +94,12 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - The installer installs `lsof`, which `dcvm fix-lock` (and restore's lock recovery) needs, and `dcvm doctor` reports it missing (#242)
 - A user's `create -m 0512` or `-c 01` and its retry with `-m 512` or `-c 1` ask for the same VM, instead of the retry getting `exists-different` (#243)
 - Malformed requests to the dcvm service (a NUL byte in an argument, a field of the wrong type, text that isn't valid Unicode, an ISO file not opened for reading) get `invalid-argument` (exit 2) instead of `internal` (70) (#243)
+- `backup delete`, `backup restore` and `backup export` print the backup's stable ID (`YYYYMMDD_HHMMSS`); `dd.mm.yyyy-N` counts the day's current backups, so a repeated delete by `-N` removes another backup, and the help now says so (#215)
+- A user's `backup export <vm> latest` (or `dd.mm.yyyy[-N]`) names the package after the backup it holds, `<vm>-YYYYMMDD_HHMMSS.tar.gz`, instead of `<vm>-latest.tar.gz`, so exports of different backups no longer overwrite each other's name (#215)
+- `dcvm console` without a terminal fails at once with a hint to `dcvm exec`, instead of printing "Connected" first; `network vnc enable` of a VM that has VNC says "already on for", and `network vnc status` shows the tunnel command with your own user instead of root (#215)
+- Tab completion offers `network ports add|remove` and `network vnc` with your VMs, `--all` for `start`, `stop` and `restart`, `--force` for `stop`, the `update` and `-v` aliases, and `delete --all` only to root and admins (#215)
+- `self-update --revert` closes its lock on the network filters when listing the VMs fails, instead of then waiting 15 minutes on its own lock (#213)
+- When updating from 0.9 can't install the packages, the warning says what each missing one breaks: the isolation packages block new VMs, lsof only `dcvm fix-lock` (#213)
 
 ### Security
 
@@ -106,6 +116,9 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - A private VM accepts related traffic, such as ICMP errors, only from the host and its owner's VMs, no longer from any VM (#234)
 - dcvm's logs that name users' VMs, backups and restores (`/var/log/dcvm-backup.log`, `dcvm-reaper.log`, `datacenter-storage.log`, `datacenter-startup.log`) are readable by root only; `self-update` and `dcvm doctor --fix` close the ones older versions left readable to every host user (#244)
 - Root's own `dcvm create` reads `DCVM_ROOT_PASSWORD` and `DCVM_TAILSCALE_AUTHKEY` as it already read `DCVM_PASSWORD`, so root too can keep the root password and the Tailscale key out of `ps` (#244)
+- Tab completion of `network dhcp clear` offers lease MACs and VMs only to root and admins, so users no longer see other users' VMs there (#244)
+- A user's `dcvm status` shows only their own VMs and port forwards, no longer the host's network, subnet and bridge (#244)
+- `dcvm uninstall` removes every log that names users' VMs and backups, also `/var/log/dcvm-backup.log` and `dcvm-reaper.log` (#244)
 
 ## [0.9.13] - 2026-11-25
 

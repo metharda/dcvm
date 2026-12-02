@@ -441,7 +441,15 @@ delete_backups() {
     return 0
   fi
 
-  local resolved_ts=""
+  local resolved_ts="" same_day
+  # Deleting renumbers the day's -N ids, so a bare day must name exactly one backup.
+  if [[ "$sel" =~ ^([0-9]{2})\.([0-9]{2})\.([0-9]{4})$ ]]; then
+    same_day=$(list_day_backup_timestamps_asc "$vm_name" "${BASH_REMATCH[3]}${BASH_REMATCH[2]}${BASH_REMATCH[1]}" | grep -c .)
+    if [ "$same_day" -gt 1 ]; then
+      print_error "$vm_name has $same_day backups on $sel: name one as $sel-N or YYYYMMDD_HHMMSS (dcvm backup list $vm_name)" invalid-argument
+      return 2
+    fi
+  fi
   if [ "$sel" = latest ]; then
     resolved_ts="${backup_dates[0]}"
   elif [[ "$sel" =~ ^([0-9]{2})\.([0-9]{2})\.([0-9]{4})-([0-9]{2}):([0-9]{2}):([0-9]{2})$ ]]; then
@@ -455,7 +463,7 @@ delete_backups() {
   fi
 
   if remove_backup_artifacts "$vm_name" "$resolved_ts" "backup"; then
-    ui_done ok "Backup $vm_name-$sel deleted" "taken $(pretty_ts "$resolved_ts")"
+    ui_done ok "Backup $vm_name-$sel deleted" "id $resolved_ts, taken $(pretty_ts "$resolved_ts")"
   else
     ui_done fail "Backup $vm_name-$sel could not be deleted" "check the permissions on $BACKUP_DIR"
     echo ""
@@ -589,7 +597,7 @@ export_backup() {
     return 1
   fi
   ui_quiet
-  ui_title "Exporting $vm_name" "backup $(pretty_ts "$backup_date") ${SYM_DOT} $(get_file_size "$disk_backup")"
+  ui_title "Exporting $vm_name" "backup $backup_date ${SYM_DOT} $(get_file_size "$disk_backup")"
 
   local export_base="$BACKUP_DIR/exports"
   [ -n "$output_dir" ] && export_base="$output_dir"
@@ -726,12 +734,15 @@ EOF
 
   [ -d "$tmpdir/cloud-init" ] && ui_step ok "cloud-init" "meta-data and network-config (user-data holds secrets and stays here)"
 
+  # manifest.txt first: the dcvm client names the package after its backup_date without reading the disk.
+  local f members=(./manifest.txt)
+  for f in "$tmpdir"/*; do [ "$f" = "$tmpdir/manifest.txt" ] || members+=("./${f##*/}"); done
   if [[ "${DCVM_EXPORT_FD:-}" =~ ^[0-9]+$ ]]; then
     # /dev/fd/N would be reopened by path as root; write through the caller's descriptor.
-    ui_run "Packing" bash -c 'tar -czf - -C "$1" . >&"$2"' _ "$tmpdir" "$DCVM_EXPORT_FD"
+    ui_run "Packing" bash -c 'tar -czf - -C "$1" "${@:3}" >&"$2"' _ "$tmpdir" "$DCVM_EXPORT_FD" "${members[@]}"
   else
     # A new file renamed into place: a link planted at the package's path is replaced, never written through.
-    part=$(mktemp "$export_base/.$pkg_name.XXXXXX") && ui_run "Packing" tar -czf "$part" -C "$tmpdir" . &&
+    part=$(mktemp "$export_base/.$pkg_name.XXXXXX") && ui_run "Packing" tar -czf "$part" -C "$tmpdir" "${members[@]}" &&
       mv -fT "$part" "$pkg_path" && part=""
   fi || {
     rm -rf "$tmpdir"
@@ -742,7 +753,7 @@ EOF
   rm -rf "$tmpdir"
   trap - EXIT
   if [[ "${DCVM_EXPORT_FD:-}" =~ ^[0-9]+$ ]]; then
-    ui_step ok "Archive" "written to your file (${UI_RUN_SECS}s)"
+    ui_step ok "Archive" "backup $backup_date, written to your file (${UI_RUN_SECS}s)"
     return 0
   fi
   ui_step ok "Archive" "$(get_file_size "$pkg_path") (${UI_RUN_SECS}s)"
@@ -1918,7 +1929,9 @@ Commands:
 
 Backup IDs:
   As backup list shows them: <vm>-dd.mm.yyyy-N (the Nth backup of that day),
-  dd.mm.yyyy[-N], YYYYMMDD_HHMMSS, or latest.
+  dd.mm.yyyy[-N], YYYYMMDD_HHMMSS, or latest. N counts the day's current backups,
+  so deleting one renumbers the rest: scripts pass YYYYMMDD_HHMMSS, which delete,
+  restore and export print. A bare dd.mm.yyyy deletes only when that day has one backup.
 
 Settings:
   Location    $BACKUP_DIR
