@@ -56,6 +56,7 @@ TTL = re.compile(r"^([1-9][0-9]{0,4})([mhd])\Z")
 MAX_TTL_DAYS = 3650
 OS_VARIANT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 TERM = re.compile(r"^[A-Za-z0-9._+-]{1,64}\Z")
+PORT_ENV = ("SSH_PORT_START", "HTTP_PORT_START")
 
 
 # The same codes and statuses as error_status in common.sh and EXIT in dcvm-client.py.
@@ -452,6 +453,8 @@ def parse_create(ctx, args, iso_mode):
             out += ["--os-variant", v]
         elif a.startswith("-"):
             raise Denied("option not allowed: %s" % redact([opt])[0], "invalid-argument")
+        elif vm is None and "," in a:
+            raise Denied("several VMs in one create need a dcvm admin")
         elif vm is None:
             vm = new_vm_name(a)
         else:
@@ -533,6 +536,8 @@ def decide_user(ctx, argv):
         return ["create-iso"] + parse_create(ctx, args, iso_mode=True)
     if cmd == "delete":
         rest = [a for a in plain if a not in ("-y", "--yes")]
+        if "--all" in rest:
+            raise Denied("'delete --all' needs a dcvm admin")
         if len(rest) != 1 or rest[0].startswith("-"):
             raise Denied("delete takes one VM", "invalid-argument")
         if ctx["origin"] != "terminal" and len(rest) == len(plain):
@@ -548,12 +553,12 @@ def decide_user(ctx, argv):
         ctx.update(vm=rest[0], mutating=True)
         return ["delete", rest[0]] + json_flag
     if cmd == "ttl" and len(plain) in (1, 2) and not any(a.startswith("-") for a in plain):
+        if len(plain) == 2 and plain[1] != "off":
+            check_ttl(ctx, plain[1], "the TTL")
         own_vm(ctx, plain[0])
         if len(plain) == 2:
             cap = limits_for(ctx["user"])["max_ttl"]
-            if plain[1] != "off":
-                check_ttl(ctx, plain[1], "the TTL")
-            elif cap:
+            if plain[1] == "off" and cap:
                 raise Denied("your VMs must keep a TTL of at most %s (max_ttl in %s): dcvm ttl %s %s" % (cap, LIMITS, plain[0], cap), "quota-exceeded")
             ctx.update(vm=plain[0], mutating=True)
         return [cmd] + plain + json_flag
@@ -562,6 +567,8 @@ def decide_user(ctx, argv):
         ctx.update(vm=plain[0], mutating=True)
         return [cmd] + plain
     if cmd == "fix-lock":
+        if "--all" in plain:
+            raise Denied("'fix-lock --all' needs a dcvm admin")
         rest = [a for a in plain if a != "--verbose"]
         if len(rest) == 1 and not rest[0].startswith("-"):
             own_vm(ctx, rest[0])
@@ -646,6 +653,10 @@ def decide_backup(ctx, args):
     if not args:
         raise Denied("backup needs a command", "invalid-argument")
     sub, rest = args[0], args[1:]
+    if sub == "delete" and "--all" in rest:
+        raise Denied("'backup delete --all' needs a dcvm admin")
+    if sub == "restore" and any(a == "--base" or a.startswith("--base=") for a in rest):
+        raise Denied("'restore --base' needs a dcvm admin")
     yes = []
     if sub in ("delete", "restore") and {"-y", "--yes"} & set(rest):
         yes, rest = ["--yes"], [a for a in rest if a not in ("-y", "--yes")]
@@ -689,10 +700,12 @@ def decide_backup(ctx, args):
         ctx["mutating"] = True
         return ["backup", "delete", vm] + ([] if bid is None else [bid])
     if sub == "restore" and 1 <= len(rest) <= 3:
-        check_backup_vm(ctx, rest[0])
-        rest = rest[:1] + [strip_vm(rest[0], a) for a in rest[1:2]] + rest[2:]
+        rest = rest[:1] + [strip_vm(rest[0], a) or "latest" for a in rest[1:2]] + rest[2:]
         if len(rest) >= 2 and not BACKUP_ID.match(rest[1]):
             raise Denied("invalid backup id", "invalid-argument")
+        if len(rest) == 3:
+            new_vm_name(rest[2])
+        check_backup_vm(ctx, rest[0])
         if len(rest) < 3 and not vm_exists(rest[0]) and registry_read(rest[0]) is None:
             # A deleted VM comes back under its own name as a new VM, with a new VM's checks.
             rest = [rest[0], rest[1] if len(rest) == 2 else "latest", rest[0]]
@@ -777,8 +790,25 @@ def module_env_base():
             "LIBVIRT_DEFAULT_URI": "qemu:///system"}
 
 
+def forwarded_env(ctx, req):
+    given = req.get("env") if isinstance(req.get("env"), dict) else {}
+    env = {"NO_COLOR": "1"} if given.get("NO_COLOR") else {}
+    if given.get("DCVM_VERBOSE") in ("0", "1"):
+        env["DCVM_VERBOSE"] = given["DCVM_VERBOSE"]
+    for k in PORT_ENV:
+        v = given.get(k)
+        # Users get dcvm's own ranges; the module reads these in arithmetic, so only digits pass.
+        if v is None or ctx["role"] == "user":
+            continue
+        if not isinstance(v, str) or not re.fullmatch(r"[0-9]{4,5}", v) or not 1024 <= int(v) <= 65000:
+            raise Denied("%s must be a port number from 1024 to 65000" % k, "invalid-argument")
+        env[k] = v
+    return env
+
+
 def module_env(ctx, req):
     env = module_env_base()
+    env.update(ctx.get("env") or {})
     term = req.get("term") or "dumb"
     env["TERM"] = term if TERM.match(term) else "dumb"
     cols = req.get("cols")
@@ -932,8 +962,15 @@ def recv_request(conn):
     try:
         # JSON can carry a lone surrogate ("\ud800"), which no command line or message can.
         json.dumps(req, ensure_ascii=False).encode()
-    except (UnicodeEncodeError, RecursionError):
+    except UnicodeEncodeError:
+        raise Denied("an argument or setting is not valid UTF-8 text", "invalid-argument")
+    except RecursionError:
         raise Denied("malformed request", "invalid-argument")
+    for k in ("password", "root_password"):
+        v = (req.get("secrets") or {}).get(k)
+        # The module's rule, checked here so a bad password is told as such before any quota.
+        if v is not None and (not isinstance(v, str) or not 4 <= len(v) <= 128 or re.search("[\n\r\x85\u2028\u2029]", v)):
+            raise Denied("the %s must be 4-128 characters on one line" % k.replace("_", " "), "invalid-argument")
     return req, fds
 
 
@@ -1002,7 +1039,7 @@ def run_module(ctx, conn, argv, req, fds):
         pass_fds.append(ctx["export_fd"])
     pass_fds += ctx.get("keep_fds", [])
     if DRY_RUN:
-        shown = {k: v for k, v in env.items() if k.startswith("DCVM_") and k != "DCVM_SECRETS_FD"}
+        shown = {k: v for k, v in env.items() if k.startswith("DCVM_") and k != "DCVM_SECRETS_FD" or k in ("NO_COLOR",) + PORT_ENV}
         out = json.dumps({"argv": argv, "env": shown, "stdin_tty": stdin is not subprocess.DEVNULL,
                           "secrets": sorted(k for k in secrets if secrets.get(k))})
         os.write(fds.get("stdout", 1), (out + "\n").encode())
@@ -1148,8 +1185,13 @@ def handle(conn):
         ttys = all(fdmap.get(n) is not None and os.isatty(fdmap[n]) for n in ("stdin", "stdout"))
         ctx["origin"] = "terminal" if req.get("origin") == "terminal" and ttys else "agent"
         argv = req.get("argv")
-        if not isinstance(argv, list) or not all(isinstance(a, str) and len(a) <= 4096 and "\0" not in a for a in argv) or len(argv) > 64:
+        if not isinstance(argv, list) or not all(isinstance(a, str) and "\0" not in a for a in argv):
             raise Denied("malformed request", "invalid-argument")
+        if len(argv) > 64:
+            raise Denied("too many arguments (at most 64)", "invalid-argument")
+        if any(len(a) > 4096 for a in argv):
+            raise Denied("an argument is longer than 4096 characters", "invalid-argument")
+        ctx["env"] = forwarded_env(ctx, req)
         if ctx["role"] == "user":
             final = decide_user(ctx, argv)
         else:

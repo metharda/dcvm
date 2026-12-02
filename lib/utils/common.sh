@@ -1637,15 +1637,18 @@ within_quota() {
     return 1
   fi
   files=("$(dirname "$(registry_file x)")"/*)
-  [ -e "${files[0]}" ] || files=()
+  # getline skips a record removed meanwhile (and a .tmp is never opened): awk's own open would fail and print its name.
   read -r uc um ud oc om od < <(awk -v uid="$(caller_uid)" -v vm="$vm" '
-    FNR == 1 { n = FILENAME; sub(/.*\//, "", n) }
-    n ~ /\./ { next }
-    { k = index($0, "="); if (k) v[n, substr($0, 1, k - 1)] = substr($0, k + 1); seen[n] = 1 }
-    END {
+    BEGIN {
+      for (i = 1; i < ARGC; i++) {
+        n = ARGV[i]; sub(/.*\//, "", n)
+        if (n ~ /\./) continue
+        while ((getline line < ARGV[i]) > 0) { k = index(line, "="); if (k) v[n, substr(line, 1, k - 1)] = substr(line, k + 1); seen[n] = 1 }
+        close(ARGV[i])
+      }
       for (n in seen) if (n != vm && v[n, "owner_uid"] == uid) { c += v[n, "cpus"]; m += v[n, "memory_mb"]; d += v[n, "disk_gb"] }
       print c + 0, m + 0, d + 0, v[vm, "cpus"] + 0, v[vm, "memory_mb"] + 0, v[vm, "disk_gb"] + 0
-    }' "${files[@]}" /dev/null)
+    }' "${files[@]}")
   # Usage that can't be read must refuse: empty values would count as nothing used.
   if [[ ! "$uc $um $ud $oc $om $od" =~ ^[0-9]+( [0-9]+){5}$ ]]; then
     print_error "Could not read your VMs' usage; try again"

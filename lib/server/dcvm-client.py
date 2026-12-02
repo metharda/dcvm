@@ -1,17 +1,28 @@
 """dcvm client: runs as the user and hands the command to the dcvm socket."""
 
+import signal
+
+# A KeyboardInterrupt before talk() takes over would print a traceback; main() checks this before sending.
+EARLY_INT = []
+signal.signal(signal.SIGINT, lambda _sig, _frame: EARLY_INT.append(1))
+
 import fcntl
 import json
 import os
 import re
-import signal
 import socket
 import stat
 import struct
 import subprocess
 import sys
 
-SOCKET = os.environ.get("DCVM_SOCKET", "/run/dcvm/dcvm.sock")
+# Started with stdin, stdout or stderr closed: /dev/null takes that number, so the socket or a file can't.
+for _n, _name in enumerate(("stdin", "stdout", "stderr")):
+    if getattr(sys, _name) is None:
+        os.dup2(os.open(os.devnull, os.O_RDWR), _n)
+        setattr(sys, _name, open(_n, "w" if _n else "r"))
+
+SOCKET = os.environ.get("DCVM_SOCKET") or "/run/dcvm/dcvm.sock"
 PROTOCOL = 2
 API = 1
 # The same codes and statuses as error_status in common.sh and EXIT in dcvm-server.py.
@@ -23,18 +34,35 @@ SECRET_OPTS = {"-p": "password", "--password": "password", "-r": "root_password"
                "--root-password": "root_password", "--tailscale-authkey": "tailscale_authkey"}
 SECRET_ENV = {"DCVM_PASSWORD": "password", "DCVM_ROOT_PASSWORD": "root_password",
               "DCVM_TAILSCALE_AUTHKEY": "tailscale_authkey"}
+# The server checks these and passes the port ranges on for admins only.
+FORWARD_ENV = ("DCVM_VERBOSE", "NO_COLOR", "SSH_PORT_START", "HTTP_PORT_START")
+
+
+def emit(stream, text):
+    try:
+        print(text, file=stream, flush=True)
+    except OSError:
+        # A full or closed stdout/stderr must not end in a traceback, or in Python's status 120 at exit.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
 
 
 def envelope(code, msg):
     # Compact, so a user's output through the socket is byte for byte root's local output.
-    print(json.dumps({"api": API, "error": {"code": code, "message": msg}}, separators=(",", ":")), flush=True)
+    emit(sys.stdout, json.dumps({"api": API, "error": {"code": code, "message": msg}}, separators=(",", ":")))
 
 
 def fail(msg, code="invalid-argument"):
-    print("error: %s" % msg, file=sys.stderr)
+    emit(sys.stderr, "error: %s" % msg)
     if JSON:
         envelope(code, msg)
     sys.exit(EXIT[code])
+
+
+def check_secret(name, key, val):
+    lo, hi = (1, 4096) if key == "tailscale_authkey" else (4, 128)
+    # validate_password's rule; YAML also breaks lines at U+0085, U+2028 and U+2029.
+    if not lo <= len(val) <= hi or re.search("[\n\r\x85\u2028\u2029]", val):
+        fail("%s must be %d-%d characters on one line" % (name, lo, hi))
 
 
 def pull_secrets(argv):
@@ -55,8 +83,7 @@ def pull_secrets(argv):
                     fail("%s needs a value (or use %s=VALUE)" % (opt, opt))
                 val = argv[i + 1]
                 i += 1
-            if not val or "\n" in val or len(val) > 4096:
-                fail("%s must be 1-4096 characters on one line" % opt)
+            check_secret(opt, SECRET_OPTS[opt], val)
             secrets[SECRET_OPTS[opt]] = val
         else:
             out.append(a)
@@ -68,8 +95,7 @@ def pull_secrets(argv):
         if iso:
             continue
         if os.environ.get(var) and key not in secrets and creating:
-            if "\n" in os.environ[var] or len(os.environ[var]) > 4096:
-                fail("%s must be at most 4096 characters on one line" % var)
+            check_secret(var, key, os.environ[var])
             secrets[key] = os.environ[var]
     return out, secrets
 
@@ -158,36 +184,43 @@ def attach_files(argv, files):
     return out
 
 
-def public_key():
-    """Return (key, path of a key pair made now, or None)."""
-    home = os.path.expanduser("~")
+def read_key(ssh):
     for name in ("id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"):
-        path = os.path.join(home, ".ssh", name)
         try:
-            with open(path) as f:
-                return f.read(16384).strip(), None
+            with open(os.path.join(ssh, name)) as f:
+                return f.read(16384).strip()
         except OSError:
             continue
-    key = os.path.join(home, ".ssh", "id_ed25519")
+    return None
+
+
+def public_key():
+    ssh = os.path.join(os.path.expanduser("~"), ".ssh")
+    key = os.path.join(ssh, "id_ed25519")
     try:
-        os.makedirs(os.path.dirname(key), mode=0o700, exist_ok=True)
-        # Creates started together must not each make a key: the later one would get none or replace the first's.
-        with open(os.path.join(home, ".ssh", ".dcvm-keygen.lock"), "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if os.path.exists(key + ".pub"):
-                with open(key + ".pub") as f:
-                    return f.read(16384).strip(), None
-            if os.path.exists(key):
-                print("dcvm: %s has no readable .pub file; the VM gets no SSH key of yours" % key, file=sys.stderr)
-                return None, None
+        os.makedirs(ssh, mode=0o700, exist_ok=True)
+        lock = open(os.path.join(ssh, ".dcvm-keygen.lock"), "a")
+        # Creates started together must not each make a key, nor read a .pub that ssh-keygen is still writing.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError:
+        return read_key(ssh)
+    with lock:
+        found = read_key(ssh)
+        if found is not None:
+            return found
+        if os.path.exists(key):
+            emit(sys.stderr, "dcvm: %s has no readable .pub file; the VM gets no SSH key of yours" % key)
+            return None
+        try:
             made = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    except OSError:
-        made = False
-    if made:
-        with open(key + ".pub") as f:
-            return f.read().strip(), key
-    return None, None
+        except OSError:
+            made = False
+        if not made:
+            return None
+        # Kept whatever the create's outcome: a create started at the same time may already have sent it.
+        emit(sys.stderr, "dcvm: created an SSH key for you in %s" % key)
+        return read_key(ssh)
 
 
 def columns():
@@ -217,28 +250,20 @@ def main(argv):
     argv = attach_files(argv, files)
     req = {"v": PROTOCOL, "argv": argv, "stdin": 0, "stdout": 1, "stderr": 2,
            "term": os.environ.get("TERM", "dumb"), "cols": columns(),
-           "origin": os.environ.get("DCVM_ORIGIN") or ("terminal" if os.isatty(0) and os.isatty(1) else "agent")}
+           "origin": os.environ.get("DCVM_ORIGIN") or ("terminal" if os.isatty(0) and os.isatty(1) else "agent"),
+           "env": {k: os.environ[k] for k in FORWARD_ENV if k in os.environ}}
     if secrets:
         req["secrets"] = secrets
     try:
         conn = connect()
         # After connecting: someone the socket turns away must not get a key made in ~/.ssh.
-        made = None
         if argv[:1] == ["create"] and "--without-ssh-key" not in argv:
-            key, made = public_key()
+            key = public_key()
             if key:
                 req["pubkey"] = key
-        rc, refused = talk(json.dumps(req).encode(), files, conn)
-        if made and refused:
-            # The server refused the create, so nothing uses the key made for it.
-            for path in (made, made + ".pub"):
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
-        elif made:
-            print("dcvm: created an SSH key for you in %s" % made, file=sys.stderr)
-        sys.exit(rc)
+        if EARLY_INT:
+            fail("interrupted before the command was sent", "interrupted")
+        sys.exit(talk(json.dumps(req).encode(), files, conn))
     finally:
         if files.rename and os.path.exists(files.rename[0]):
             os.unlink(files.rename[0])
@@ -246,14 +271,21 @@ def main(argv):
 
 def connect():
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    where = "%s (from DCVM_SOCKET)" % SOCKET if os.environ.get("DCVM_SOCKET") else SOCKET
     try:
         conn.connect(SOCKET)
-    except FileNotFoundError:
-        fail("the dcvm service is not running (%s missing); ask an admin to run: sudo dcvm doctor --fix" % SOCKET, "service-unavailable")
-    except PermissionError:
-        fail("you are not in the dcvm group (or haven't logged in again since being added); ask an admin: sudo dcvm user add %s" % os.environ.get("USER", "<you>"), "denied")
     except OSError as e:
-        fail("cannot reach the dcvm service at %s: %s; ask an admin to run: sudo dcvm doctor --fix" % (SOCKET, e.strerror), "service-unavailable")
+        try:
+            other = not stat.S_ISSOCK(os.stat(SOCKET).st_mode)
+        except OSError:
+            other = False
+        if other:
+            fail("%s is not a socket, so not the dcvm service" % where, "service-unavailable")
+        if isinstance(e, FileNotFoundError):
+            fail("the dcvm service is not running (%s missing); ask an admin to run: sudo dcvm doctor --fix" % where, "service-unavailable")
+        if isinstance(e, PermissionError):
+            fail("you are not in the dcvm group (or haven't logged in again since being added); ask an admin: sudo dcvm user add %s" % os.environ.get("USER", "<you>"), "denied")
+        fail("cannot reach the dcvm service at %s: %s; ask an admin to run: sudo dcvm doctor --fix" % (where, e.strerror), "service-unavailable")
     return conn
 
 
@@ -276,8 +308,7 @@ def talk(data, files, conn):
                 conn.shutdown(socket.SHUT_WR)
             except OSError:
                 pass
-            print("\ndcvm: cancelling (an operation that changes a VM finishes safely first); Ctrl-C again to leave",
-                  file=sys.stderr)
+            emit(sys.stderr, "\ndcvm: cancelling (an operation that changes a VM finishes safely first); Ctrl-C again to leave")
         else:
             if files.rename and os.path.exists(files.rename[0]):
                 os.unlink(files.rename[0])
@@ -302,7 +333,7 @@ def talk(data, files, conn):
         fail("the dcvm service is older than this dcvm client (it does not speak protocol %d); "
              "ask an admin to update it: sudo dcvm self-update" % PROTOCOL, "version-mismatch")
     if (rc == 70 or resp.get("show")) and resp.get("error"):
-        print("error: %s" % resp["error"], file=sys.stderr)
+        emit(sys.stderr, "error: %s" % resp["error"])
     code = resp.get("code") if resp.get("code") in EXIT else None
     if JSON and code:
         envelope(code, str(resp.get("error") or code))
@@ -310,14 +341,15 @@ def talk(data, files, conn):
         tmp, name = files.rename
         if rc == 0 and os.path.getsize(tmp) > 0:
             os.replace(tmp, name)
-            print("dcvm: exported to %s" % name, file=sys.stderr)
-    if interrupts[0] and rc != 0:
-        return 130, code
-    return 128 - rc if rc < 0 else rc, code
+            emit(sys.stderr, "dcvm: exported to %s" % name)
+    rc = 128 - rc if rc < 0 else rc
+    # A refusal keeps its own status; a module killed by the cancel printed nothing, so this answers for it.
+    if interrupts[0] and not code and rc > 128 and rc != 130:
+        if JSON:
+            envelope("interrupted", "interrupted")
+        return 130
+    return rc
 
 
 if __name__ == "__main__":
-    try:
-        main(sys.argv[1:])
-    except KeyboardInterrupt:
-        sys.exit(130)
+    main(sys.argv[1:])

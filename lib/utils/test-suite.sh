@@ -3228,8 +3228,8 @@ test_client_key_once() {
   local t out
   t=$(mktemp -d)
   mkdir -p "$t/bin" "$t/home"
-  # A slow ssh-keygen that writes a different key on every run.
-  printf '#!/bin/sh\nf=$7; [ -e "$f" ] && exit 1; sleep 1; echo "private $$" >"$f"; echo "ssh-ed25519 KEY$$" >"$f.pub"\n' >"$t/bin/ssh-keygen"
+  # A slow ssh-keygen that writes a different key on every run, its .pub in two steps.
+  printf '#!/bin/sh\nf=$7; [ -e "$f" ] && exit 1; echo "private $$" >"$f"; printf "ssh-ed25519 " >"$f.pub"; sleep 1; echo "KEY$$" >>"$f.pub"\n' >"$t/bin/ssh-keygen"
   chmod +x "$t/bin/ssh-keygen"
   out=$(
     HOME="$t/home" PATH="$t/bin:$PATH" timeout 60 python3 -I -S - "$SCRIPT_DIR/../server/dcvm-client.py" 2>/dev/null <<'PY'
@@ -3240,9 +3240,9 @@ spec.loader.exec_module(c)
 r, w = os.pipe()
 if os.fork() == 0:
     time.sleep(0.5)
-    os.write(w, (str(c.public_key()[0]) + "\n").encode())
+    os.write(w, (str(c.public_key()) + "\n").encode())
     os._exit(0)
-mine = c.public_key()[0]
+mine = c.public_key()
 os.wait()
 other = os.read(r, 4096).decode().strip()
 with open(os.path.expanduser("~/.ssh/id_ed25519.pub")) as f:
@@ -3251,9 +3251,42 @@ print("same" if mine == other == disk and mine.startswith("ssh-ed25519 KEY") els
 PY
   )
   if [ "$out" = same ]; then
-    log_test "PASS" "two creates at once make one SSH key for a new user, and both VMs get it"
+    log_test "PASS" "two creates at once make one SSH key for a new user, and both VMs get all of it"
   else
-    log_test "FAIL" "two creates at once make one SSH key for a new user, and both VMs get it" "$out"
+    log_test "FAIL" "two creates at once make one SSH key for a new user, and both VMs get all of it" "$out"
+  fi
+  rm -rf "$t"
+}
+
+test_client_edges() {
+  local t r="" out rc client="$SCRIPT_DIR/../server/dcvm-client.py"
+  t=$(mktemp -d)
+  run() { DCVM_SOCKET="$t/none.sock" timeout 30 python3 -I -S "$client" "$@" </dev/null; }
+  if [ -w /dev/full ]; then
+    out=$(run list --json 2>&1 >/dev/full)
+    rc=$?
+    [ "$rc" = 70 ] && ! grep -q Traceback <<<"$out" && r+="full "
+  else
+    r+="full "
+  fi
+  out=$(run list 2>&-)
+  rc=$?
+  [ "$rc" = 70 ] && [ -z "$out" ] && r+="no-stderr "
+  [ "$(DCVM_SOCKET='' python3 -I -S -c 'import importlib.util, sys
+spec = importlib.util.spec_from_file_location("c", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+print(c.SOCKET)' "$client" 2>&1)" = /run/dcvm/dcvm.sock ] && r+="empty-socket "
+  out=$(run create x1x -p abc 2>&1)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q -- '-p must be 4-128 characters' <<<"$out" && r+="password "
+  out=$(DCVM_PASSWORD=$(printf '%129s' x) run create x1x -f 2>&1)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q 'DCVM_PASSWORD must be 4-128 characters' <<<"$out" && r+="env-password "
+  if [ "$r" = "full no-stderr empty-socket password env-password " ]; then
+    log_test "PASS" "client: a full stdout or closed stderr keeps the status, an empty DCVM_SOCKET is unset, passwords are 4-128 characters (#215)"
+  else
+    log_test "FAIL" "client: a full stdout or closed stderr keeps the status, an empty DCVM_SOCKET is unset, passwords are 4-128 characters (#215)" "$r | $out"
   fi
   rm -rf "$t"
 }
@@ -4010,11 +4043,33 @@ print(json.loads(s.recv(n))["exit"])' "$t/sock" "$@" 2>/dev/null | tail -1
   grep -q '"argv": \["fix-lock", "web", "--verbose"\]' <<<"$(ask fix-lock web --verbose)" &&
     grep -q '"argv": \["info", "web", "--json"\]' <<<"$(ask info --json web)" && r+="arg-order "
   grep -q 'help is shown by your dcvm command' <<<"$(ask delete web --help)" && r+="help-deny "
+  grep -q '"code":"denied"' <<<"$(ask delete --all --yes --json)" && grep -q "'fix-lock --all' needs a dcvm admin" <<<"$(ask fix-lock --all)" &&
+    grep -q "'backup delete --all' needs a dcvm admin" <<<"$(ask backup delete --all --yes)" &&
+    grep -q "'restore --base' needs a dcvm admin" <<<"$(ask backup restore web latest --base /etc/hostname)" &&
+    grep -q 'several VMs in one create need a dcvm admin' <<<"$(ask create a1x,b1x -f)" && r+="admin-forms "
+  grep -q '"argv": \["backup", "restore", "web", "latest"\]' <<<"$(ask backup restore web "")" && r+="restore-empty "
+  grep -q 'must look like 90m' <<<"$(ask ttl nosuchvm 2x --json)" && grep -q 'invalid VM name: ../evil' <<<"$(ask backup restore nosuch latest ../evil)" && r+="shape-first "
+  # shellcheck disable=SC2046 # one argument per number
+  grep -q 'longer than 4096 characters' <<<"$(ask info "$(printf '%5000s' x)")" && grep -q 'too many arguments' <<<"$(ask info $(seq 70))" &&
+    grep -q 'not valid UTF-8' <<<"$(ask info "$(printf 'a\377b')")" && r+="arg-limits "
+  out=$(NO_COLOR=1 DCVM_VERBOSE=1 SSH_PORT_START=3000 ask list)
+  grep -q '"NO_COLOR": "1"' <<<"$out" && grep -q '"DCVM_VERBOSE": "1"' <<<"$out" && ! grep -q SSH_PORT_START <<<"$out" && r+="env-user "
   rm -f "$t/state/vms/web5"
   grep -q 'needs a dcvm admin' <<<"$(ask self-update)" && r+="admin-only "
   out=$(ask create isovm -o "$t/x.iso")
   grep -q "\"-o\", \"$t/base/vms/isovm/installer.iso\"" <<<"$out" && [ "$(cat "$t/base/vms/isovm/installer.iso" 2>/dev/null)" = "iso data" ] && r+="iso-fd "
   grep -q 'over your VM quota' <<<"$(ask create web3 -f)" && r+="quota "
+  out=$(python3 -I -S -c 'import json, socket, struct, sys
+d = json.dumps({"v": 2, "argv": ["create", "web3", "-f"], "secrets": {"password": "abc"}, "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("3i", 0, 1, 2))])
+n = struct.unpack(">I", s.recv(4))[0]
+resp = json.loads(s.recv(n))
+print(resp["error"])
+print(resp["exit"])' "$t/sock" 2>&1)
+  [ "$(tail -1 <<<"$out")" = 2 ] && grep -q 'password must be 4-128 characters' <<<"$out" &&
+    grep -q -- '-p must be 4-128 characters' <<<"$(ask create web3 -f -p abc)" && r+="password-rule "
   if [ "$uid" -eq 0 ]; then r+="iso-unreadable "; else grep -q 'cannot open ISO' <<<"$(ask create isovm2 -o /etc/shadow)" && r+="iso-unreadable "; fi
   grep -q '"decision": "deny"' "$t/state/audit.log" && grep -q '"argv": \["list"\], "decision": "start"' "$t/state/audit.log" && r+="audit "
   stop_srv
@@ -4023,19 +4078,49 @@ print(json.loads(s.recv(n))["exit"])' "$t/sock" "$@" 2>/dev/null | tail -1
   stop_srv
   start_srv admin
   grep -q '"argv": \["self-update"\]' <<<"$(ask self-update)" && r+="admin "
+  # shellcheck disable=SC2016 # a value the module would run in arithmetic
+  grep -q '"SSH_PORT_START": "3000"' <<<"$(SSH_PORT_START=3000 ask network ports setup)" &&
+    grep -q 'SSH_PORT_START must be a port number' <<<"$(SSH_PORT_START='1[$(id)]' ask list)" && r+="env-admin "
   mkdir -p "$t/home/.ssh" && echo "ssh-ed25519 AAAAtest test@x" >"$t/home/.ssh/id_ed25519.pub"
   grep -q '"DCVM_SSH_PUBKEY_FILE"' <<<"$(HOME="$t/home" ask create adminvm -f)" && r+="admin-key "
   mkdir -p "$t/base/vms/leftover" && echo keep >"$t/base/vms/leftover/disk.qcow2"
   grep -q 'left over' <<<"$(ask create-iso leftover --iso "$t/x.iso")" && [ -f "$t/base/vms/leftover/disk.qcow2" ] && r+="admin-leftover "
   stop_srv
+  mkdir -p "$t/kbin"
+  printf '#!/bin/sh\necho private >"$7"; echo "ssh-ed25519 AAAAk k" >"$7.pub"\n' >"$t/kbin/ssh-keygen"
+  chmod +x "$t/kbin/ssh-keygen"
   out=$(
     python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
-import importlib.util, json, os, signal, socket, struct, sys, threading, time
+import importlib.util, io, json, os, signal, socket, struct, sys, threading, time
 def load(name):
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(sys.argv[1], name + ".py"))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+def captured(fn):
+    sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+    try:
+        rc = fn()
+    except SystemExit as e:
+        rc = e.code
+    out, err = sys.stdout.getvalue(), sys.stderr.getvalue()
+    sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
+    return rc, out, err
+def answer(path, reply, interrupt=False):
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(path)
+    srv.listen(1)
+    def serve():
+        conn, _ = srv.accept()
+        conn.recv(65536)
+        if interrupt:
+            time.sleep(0.5)
+            os.kill(os.getpid(), signal.SIGINT)
+            while conn.recv(64):
+                pass
+        d = json.dumps(reply).encode()
+        conn.sendall(struct.pack(">I", len(d)) + d)
+    threading.Thread(target=serve, daemon=True).start()
 s, c, t = load("dcvm-server"), load("dcvm-client"), sys.argv[2]
 s.STATE, s.RUN, s.CONFIG, s.LIMITS = t + "/h", t + "/h/run", t + "/conf", t + "/limits"
 real_run = s.run_module
@@ -4054,22 +4139,17 @@ if ghost and (s.registry_read("real") or {}).get("state") == "ready":
 s.DCVM = "/bin/sh"
 if real_run(ctx, socket.socketpair()[0], ["-c", "kill -TERM $$"], {}, {}) == 143:
     print("signal-rc")
-srv = socket.socket(socket.AF_UNIX)
-srv.bind(t + "/fake.sock")
-srv.listen(1)
-def serve():
-    conn, _ = srv.accept()
-    conn.recv(65536)
-    time.sleep(0.5)
-    os.kill(os.getpid(), signal.SIGINT)
-    while conn.recv(64):
-        pass
-    d = json.dumps({"v": 2, "exit": -15}).encode()
-    conn.sendall(struct.pack(">I", len(d)) + d)
-threading.Thread(target=serve, daemon=True).start()
-c.SOCKET = t + "/fake.sock"
-if c.talk(b'{"v": 2}', c.Files(), c.connect())[0] == 130:
+answer(t + "/fake.sock", {"v": 2, "exit": -15}, interrupt=True)
+c.SOCKET, c.JSON = t + "/fake.sock", True
+rc, out, _ = captured(lambda: c.talk(b'{"v": 2}', c.Files(), c.connect()))
+if rc == 130 and json.loads(out)["error"]["code"] == "interrupted":
     print("client-int")
+answer(t + "/int.sock", {"v": 2, "exit": 77, "code": "quota-exceeded", "error": "over your VM quota", "show": True}, interrupt=True)
+c.SOCKET = t + "/int.sock"
+rc, out, _ = captured(lambda: c.talk(b'{"v": 2}', c.Files(), c.connect()))
+if rc == 77 and [json.loads(o)["error"]["code"] for o in out.splitlines()] == ["quota-exceeded"]:
+    print("client-int-code")
+c.JSON = False
 real_socket = socket.socket
 class Refused(socket.socket):
     def connect(self, _addr):
@@ -4097,17 +4177,35 @@ def deny():
 threading.Thread(target=deny, daemon=True).start()
 socket.socket = real_socket
 c.SOCKET = t + "/deny.sock"
-os.environ["HOME"] = t + "/denied"
+os.environ["HOME"], os.environ["PATH"] = t + "/denied", t + "/kbin:" + os.environ["PATH"]
+rc, _, err = captured(lambda: c.main(["create", "k2", "-f"]))
+if rc == 77 and set(os.listdir(t + "/denied/.ssh")) == {".dcvm-keygen.lock", "id_ed25519", "id_ed25519.pub"} and "created an SSH key" in err:
+    print("client-refused-key")
+os.environ["DCVM_SOCKET"] = c.SOCKET = t + "/conf"
+rc, _, err = captured(c.connect)
+if rc == 70 and "(from DCVM_SOCKET) is not a socket" in err:
+    print("client-not-socket")
+del os.environ["DCVM_SOCKET"]
+lst = socket.socket(socket.AF_UNIX)
+lst.bind(t + "/early.sock")
+lst.listen(1)
+lst.settimeout(5)
+c.SOCKET = t + "/early.sock"
+c.EARLY_INT.append(1)
+rc, out, _ = captured(lambda: c.main(["list", "--json"]))
+peer = lst.accept()[0]
+peer.setblocking(False)
 try:
-    c.main(["create", "k2", "-f"])
-except SystemExit as e:
-    if e.code == 77 and set(os.listdir(t + "/denied/.ssh")) <= {".dcvm-keygen.lock"}:
-        print("client-refused-key")
+    sent = peer.recv(64)
+except BlockingIOError:
+    sent = b""
+if rc == 130 and json.loads(out)["error"]["code"] == "interrupted" and not sent:
+    print("client-early-int")
 PY
   )
-  for w in create-release signal-rc client-int client-group client-nokey client-refused-key; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  for w in create-release signal-rc client-int client-int-code client-group client-nokey client-refused-key client-not-socket client-early-int; do grep -qx "$w" <<<"$out" && r+="$w "; done
   echo "$out" >>"$t/answers"
-  local want="list create reserved graphics os-path foreign own yes-needed delete origin backup-prefix backup-delete restore-id restore-quota export-full export-fd secret-forms arg-order help-deny admin-only iso-fd quota iso-unreadable audit no-group admin admin-key admin-leftover create-release signal-rc client-int client-group client-nokey client-refused-key "
+  local want="list create reserved graphics os-path foreign own yes-needed delete origin backup-prefix backup-delete restore-id restore-quota export-full export-fd secret-forms arg-order help-deny admin-forms restore-empty shape-first arg-limits env-user admin-only iso-fd quota password-rule iso-unreadable audit no-group admin env-admin admin-key admin-leftover create-release signal-rc client-int client-int-code client-group client-nokey client-refused-key client-not-socket client-early-int "
   if [ "$r" = "$want" ]; then
     log_test "PASS" "socket server: roles, ownership, quotas, secrets, files and --yes enforced"
   else
@@ -4450,7 +4548,7 @@ c.SOCKET = t + "/deny.sock"
 conn = c.connect()
 th.join()
 try:
-    if c.talk(b'{"v": 2}', c.Files(), conn) == (75, "busy"):
+    if c.talk(b'{"v": 2}', c.Files(), conn) == 75:
         print("early-deny")
 except OSError as e:
     print("client raised %r" % e)
@@ -4481,6 +4579,9 @@ test_quota_atomic() {
   rm -f "$t/vms/new2"
   q 'within_quota 3 8192 60 old && echo "$(registry_get old memory_mb)" && quota_release old' &&
     [ "$(head -1 "$t/out")" = 8192 ] && [ "$(g old memory_mb)/$(g old disk_gb)" = 4096/50 ] && r+="restore-release "
+  ln -s "$t/gone" "$t/vms/bobvm" && ln -s "$t/gone" "$t/vms/bobvm2.tmp.42"
+  q 'within_quota 1 512 1 new1' && ! grep -q bobvm "$t/out" && r+="vanished "
+  rm -f "$t/vms/bobvm" "$t/vms/bobvm2.tmp.42"
   if command -v flock >/dev/null 2>&1; then
     mkdir -p "$t/run/locks"
     flock "$t/run/locks/global" sleep 2 &
@@ -4493,10 +4594,10 @@ test_quota_atomic() {
     r+="locked "
   fi
   (DCVM_STATE_DIR="$t" && unset DCVM_QUOTA_LIMITS && within_quota 100 100000 1000 rootvm) && [ ! -e "$t/vms/rootvm" ] && r+="root "
-  if [ "$r" = "record refuse restore-release locked root " ]; then
-    log_test "PASS" "quota: real sizes checked and recorded under the global lock; a failed restore gives the charge back"
+  if [ "$r" = "record refuse restore-release vanished locked root " ]; then
+    log_test "PASS" "quota: real sizes checked and recorded under the global lock; a failed restore gives the charge back; a record that vanishes mid-read is skipped, unnamed (#215)"
   else
-    log_test "FAIL" "quota: real sizes checked and recorded under the global lock; a failed restore gives the charge back" "$r | $(tr '\n' ' ' <"$t/out")"
+    log_test "FAIL" "quota: real sizes checked and recorded under the global lock; a failed restore gives the charge back; a record that vanishes mid-read is skipped, unnamed (#215)" "$r | $(tr '\n' ' ' <"$t/out")"
   fi
   rm -rf "$t"
 }
@@ -7849,7 +7950,7 @@ test_idempotent_socket() {
   [ "$rc" = 1 ] && grep -q 'the name old is taken' <<<"$out" && [ "${out//old/X}" = "$(ask create theirs -f 2>&1 | sed 's/theirs/X/g')" ] && r+="taken-alike "
   # At the quota now: a retry asks for nothing new, another VM is over it.
   printf 'vms=2\n' >"$t/limits"
-  out=$(ask create mine -f -p pw --json 2>&1)
+  out=$(ask create mine -f -p pwpw --json 2>&1)
   grep -q '"argv": \["create", "mine", "-f", "--json"\]' <<<"$out" && grep -q '"DCVM_QUOTA_LIMITS"' <<<"$out" && r+="retry-reaches-module "
   grep -q 'over your VM quota' <<<"$(ask create other -f 2>&1)" && r+="quota "
   out=$(ask create mine -o "$t/x.iso" -f --json 2>&1)
@@ -9527,6 +9628,7 @@ test_common_functions() {
   test_json_only_where_supported
   test_exit_statuses_match_contract
   test_client_key_once
+  test_client_edges
   test_client_json_compact
   test_idempotent_create_delete
   test_vm_name_not_virsh_id

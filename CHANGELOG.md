@@ -52,6 +52,8 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - A user's `backup restore <vm> <id> <new-name>` to a taken name gets `exists` also at their VM quota, instead of `quota-exceeded` (#243)
 - `backup export` to a file not opened for writing, or `backup import` of one not opened for reading, gets `invalid-argument` (exit 2) instead of `denied` (77) (#243)
 - Answering no to an in-place `backup restore`, `delete --all` or `backup delete` ends it with exit 130 (`interrupted`) instead of 0, as docs/compatibility.md says for a question answered no (#243)
+- `DCVM_VERBOSE` and `NO_COLOR` work for users and admins too, not only for root; `SSH_PORT_START` and `HTTP_PORT_START` for admins (a number from 1024 to 65000; users always get the default port ranges) (#243)
+- A user's `delete --all`, `fix-lock --all`, `backup delete --all`, `restore --base` and several VMs in one `create` are refused with `denied` (exit 77), as other admin-only commands are, instead of `invalid-argument` (2) (#243)
 
 ### Fixed
 
@@ -90,6 +92,12 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - The installer installs `lsof`, which `dcvm fix-lock` (and restore's lock recovery) needs, and `dcvm doctor` reports it missing (#242)
 - A user's `create -m 0512` or `-c 01` and its retry with `-m 512` or `-c 1` ask for the same VM, instead of the retry getting `exists-different` (#243)
 - Malformed requests to the dcvm service (a NUL byte in an argument, a field of the wrong type, text that isn't valid Unicode, an ISO file not opened for reading) get `invalid-argument` (exit 2) instead of `internal` (70) (#243)
+- The SSH key `create` makes for a user who has none is kept even when that create is refused or fails, since another create started at the same time may already use it; and a create no longer reads a key that is still being written (#215)
+- `backup restore <vm> '' <new-name>` restores the latest backup, as documented, instead of refusing it as an invalid backup ID (#243)
+- `dcvm ttl <vm> <ttl>` with a malformed TTL, and `backup restore` with a malformed new name, get `invalid-argument` (exit 2) instead of `not-found` (1) (#243)
+- The client takes the passwords a VM takes (4-128 characters on one line) and says so; before, it allowed 1-4096, and a too short password at the quota was refused as over quota (#243)
+- The client: a `DCVM_SOCKET` that isn't a socket gets `service-unavailable` (70) instead of being blamed on the `dcvm` group, and an empty one means the default socket; Ctrl-C while dcvm starts exits 130 without a traceback, a refusal that arrives after Ctrl-C keeps its own exit status, and an interrupted `--json` command prints an `interrupted` error; a full or closed stdout or stderr no longer ends in a traceback or exit 120 (#243)
+- More than 64 arguments, an argument over 4096 characters or one that isn't UTF-8 get a message that names the problem instead of "malformed request" (#215)
 
 ### Security
 
@@ -106,6 +114,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - A private VM accepts related traffic, such as ICMP errors, only from the host and its owner's VMs, no longer from any VM (#234)
 - dcvm's logs that name users' VMs, backups and restores (`/var/log/dcvm-backup.log`, `dcvm-reaper.log`, `datacenter-storage.log`, `datacenter-startup.log`) are readable by root only; `self-update` and `dcvm doctor --fix` close the ones older versions left readable to every host user (#244)
 - Root's own `dcvm create` reads `DCVM_ROOT_PASSWORD` and `DCVM_TAILSCALE_AUTHKEY` as it already read `DCVM_PASSWORD`, so root too can keep the root password and the Tailscale key out of `ps` (#244)
+- A user's `create` or restore no longer fails with an error naming another user's VM when that VM's record changes while the quota is read (#244)
 
 ## [0.9.13] - 2026-11-25
 
