@@ -169,6 +169,9 @@ dcvm doctor --only vms --vm web       # one VM
 dcvm doctor --quiet || echo "dcvm needs attention"
 ```
 
+An unknown option or `--only` area exits 2 (`invalid-argument`); `--vm` with a
+VM that doesn't exist exits 1 (`not-found`).
+
 ## Automatic runs
 
 dcvm runs the doctor by itself where problems usually show up:

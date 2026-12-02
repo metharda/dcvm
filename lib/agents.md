@@ -23,13 +23,16 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   `cloud-init status --wait` exits 2 when it finished with warnings
   ("degraded", as on every Debian 13 VM), so don't treat 2 as a failure. If
   SSH doesn't answer within 10 minutes `--wait` exits 1 with `"ready":false`;
-  the VM still exists.
+  the VM still exists. A VM that is shut off or crashed makes `--wait` fail
+  at once the same way: start it first.
 - `--ttl` deletes the VM by itself (`90m`, `2h`, `3d`), so a crashed run leaves
   nothing behind. The reaper runs every 5 minutes and deletes protected VMs
   too. `dcvm ttl vm1 2h` renews it from now, `dcvm ttl vm1 off` removes it (unless
   an admin set `max_ttl`), `dcvm ttl vm1 --json` shows `{"name","expires"}`.
-  Once the TTL has ended, only `ttl`, `info` and `delete` work on the VM;
-  renew it with `dcvm ttl` to use it again.
+  Once the TTL has ended, `ttl`, `info` and `delete` still work; `start`,
+  `stop`, `backup`, a `create` retry and the other commands on the VM are
+  refused with `denied` (77) until you renew it with `dcvm ttl`.
+  `exec`, `ssh` and `cp` still reach a running VM until the reaper deletes it.
 - `start`, `restart`, `backup create` (it shuts a running VM down for the
   copy and starts it again) and `backup restore` return before SSH answers
   and have no `--wait`. Wait by retrying `dcvm exec vm1 -- true` until it
@@ -51,7 +54,7 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
 1 Debian 13, 2 Debian 12, 3 Debian 11, 4 Ubuntu 24.04 (default),
 5 Ubuntu 22.04, 6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44.
 The login user is the OS name (`ubuntu`, `debian`, `archlinux`, `kali`, `fedora`),
-or `-u`. Packages on first boot: `-k nginx,docker.io`.
+or `-u` (lowercase). Packages on first boot: `-k nginx,docker.io`.
 
 ## Your own image (ISO)
 
@@ -87,8 +90,9 @@ VMs may connect to it; by default only your own VMs reach each other), network p
 other machines, not from this host itself, since the forwarding rules only
 see connections arriving from outside; here use `dcvm exec`/`ssh` or the
 VM's IP), network vnc enable|disable|status (VNC with a
-password), fix-lock. `backup list` prints backup IDs for people only; a
-`--json` form comes in 1.1.
+password), fix-lock. `backup list` prints backup IDs for people only; its
+STABLE ID (`YYYYMMDD_HHMMSS`) doesn't change when other backups are deleted.
+A `--json` form comes in 1.1.
 
 ## Exit codes
 
@@ -97,13 +101,15 @@ them):
 
     0    success
     1    failed: no such VM of yours [not-found], name taken [exists], a VM
-         that isn't running, `--wait` timing out [failed]
+         that isn't running, `--wait` timing out or the VM not running [failed]
     2    bad argument or usage [invalid-argument]: fix the command
     69   libvirt is not answering [libvirt-unavailable]
     70   the dcvm service isn't running or failed [service-unavailable,
          internal], or is another version [version-mismatch]
-    75   busy: another command holds the VM [busy]; retry later
-    77   not allowed, or over a quota [denied, quota-exceeded]
+    75   busy: another command holds the VM, or another create is claiming
+         the same --ip [busy]; retry later
+    77   not allowed, the VM's TTL has ended, or over a quota [denied,
+         quota-exceeded]
     130  interrupted [interrupted]
 
 `dcvm exec` exits with the remote command's status, or 255 if SSH failed.

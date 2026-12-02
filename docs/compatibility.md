@@ -191,16 +191,19 @@ for people and may change; branch on the code.
 | 2 | Invalid argument or usage (`invalid-argument`) |
 | 69 | libvirt is not answering (`libvirt-unavailable`) |
 | 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
-| 75 | Busy: another command holds the VM, a host-wide lock (such as the port mappings) was held for over 30 seconds, or you have too many commands running; try again (`busy`) |
-| 77 | Refused: not allowed, not in the `dcvm` group, or over a quota (`denied`, `quota-exceeded`) |
+| 75 | Busy: another command holds the VM, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or you have too many commands running; try again (`busy`) |
+| 77 | Refused: not allowed, not in the `dcvm` group, the VM's TTL has ended, or over a quota (`denied`, `quota-exceeded`) |
 | 130 | Interrupted (Ctrl-C), or a question answered no, such as an in-place `backup restore`, `delete --all` or `backup delete` declined, or left unanswered for 5 minutes in a command run through the dcvm socket that holds a VM (root's own questions wait) (`interrupted`) |
 | 128+N | Killed by signal N (143 for SIGTERM, 129 for SIGHUP) |
 
 `dcvm exec` and `dcvm ssh <vm> -- <command>` exit with the remote command's
 status (so 126 and 127 mean the remote shell couldn't run or find it), or 255
 when SSH itself failed. `dcvm cp` exits 1 (`failed`) when scp fails, or
-128+N when scp is killed by signal N. Every other status from dcvm means one
-of the rows above.
+128+N when scp is killed by signal N. A command run through the dcvm socket
+whose stdout reader has gone (`dcvm list | head -1`) exits 141 without a
+message, as a local command killed by SIGPIPE would; when its stdout is full
+or can't be written for another reason, it exits 1 with a message. Every
+other status from dcvm means one of the rows above.
 
 ### Error codes
 
@@ -208,9 +211,9 @@ of the rows above.
 | :--- | :----- | :------ |
 | `invalid-argument` | 2 | A flag, value, name or argument count is wrong; fix the command |
 | `not-found` | 1 | No such VM or backup of yours (another user's VM gets the same answer) |
-| `denied` | 77 | Your role may not do this, the VM is protected, or you are not in the `dcvm` group |
+| `denied` | 77 | Your role may not do this, the VM is protected or its TTL has ended, or you are not in the `dcvm` group |
 | `quota-exceeded` | 77 | Over a limit in `/etc/dcvm/limits.conf` (VMs, vCPUs, memory, disk, `max_ttl`), or no room left for an ISO |
-| `busy` | 75 | The VM is locked by another command, a host-wide lock (such as the port mappings) was held for over 30 seconds, or too many of your commands are running; retrying later is safe |
+| `busy` | 75 | The VM is locked by another command, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or too many of your commands are running; retrying later is safe |
 | `exists` | 1 | The VM name is taken |
 | `exists-different` | 1 | Something with that name exists and differs from what was asked |
 | `libvirt-unavailable` | 69 | libvirt did not answer |
@@ -235,7 +238,7 @@ a name that is taken:
 
 | The VM of that name | Result |
 | :------------------ | :----- |
-| Yours, made with the same spec | Exit 0; the VM is printed as a new one would be, with `"created": false`, and nothing is changed (`--wait` waits for its SSH) |
+| Yours, made with the same spec | Exit 0; the VM is printed as a new one would be, with `"created": false`, and nothing is changed. `--wait` waits for its SSH; if the VM is shut off or crashed, `--wait` fails at once with `"ready": false` (exit 1): start it first |
 | Yours, made with another spec | `exists-different` |
 | Yours, made before 1.0 or without `-f` (no spec recorded) | `exists` |
 | Another user's (or, for root, any VM not made by root) | `exists`, the same answer as for any taken name |
@@ -264,7 +267,12 @@ VM made with another spec `exists-different`, also when you are at your quota.
 A multi-name create returns the names that exist with `"created": false` and
 makes the rest; if one name is taken by a VM that doesn't match, nothing is
 made. A retry while the first create still runs waits for the VM's lock and
-gets `busy` if that takes over 30 seconds; retry again later.
+gets `busy` if that takes over 30 seconds; retry again later. Two creates of
+one name started at the same moment by the same owner are settled the same
+way: the one that waited gets exit 0 with `"created": false`, or
+`exists-different` if its spec differs.
+For users and admins, a retry of your own VM whose TTL has ended is refused
+with `denied` until you renew it (`dcvm ttl`).
 
 **`delete <name> --json`** of a VM that doesn't exist exits 0 with
 `{"api":1,"name":"<name>","deleted":false}`. For a user, another user's VM

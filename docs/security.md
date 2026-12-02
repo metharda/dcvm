@@ -286,12 +286,16 @@ that dcvm chooses from the VM's owner, and that keeps two promises:
 
 - **VMs of different owners can't reach each other.** A VM accepts a new
   connection, or an ARP request, only from VMs of its own owner (and from the
-  host). Traffic for connections it opened itself comes back. A user's own
+  host). Traffic for connections it opened itself comes back. A connection a
+  private VM didn't open is accepted only from the host and its owner's VMs,
+  also once established: connections other users' VMs opened to a shared VM
+  end when it is unshared. A user's own
   VMs reach each other as before; so do root's. An admin's VMs are a group of
   their own, apart from root's.
 - **No VM can use another address than its own.** Every frame must carry the
   VM's MAC, every packet its IP, every ARP reply its own MAC and IP; other
-  Ethernet traffic (IPv6 included) is dropped. The IP is the static one dcvm
+  Ethernet traffic (IPv6 included) is dropped. Every VM receives only frames
+  addressed to its own MAC, plus broadcasts and multicasts. The IP is the static one dcvm
   recorded (`--ip`), otherwise the one the host's DHCP server leased to it:
   libvirt watches the DHCP replies of `10.10.10.1` only, so a guest's own DHCP
   server can't hand out addresses that count.
@@ -309,13 +313,17 @@ from the host, the NFS share, `dcvm ssh`, `exec` and `cp`, backups' SSH and
 the storage check all run between the host and a VM, which the filters
 don't restrict. VMs reach the host as before (the host firewall decides).
 
-**How.** dcvm defines six filters (`virsh nwfilter-list`): `dcvm-private`
+**How.** dcvm defines eight filters (`virsh nwfilter-list`): `dcvm-private`
 and `dcvm-shared` on top of libvirt's `clean-traffic`, plus `dcvm-base`,
-`dcvm-private-arp`, `dcvm-hairpin` and `dcvm-new`. Each VM's NIC references
-one of them with its own parameters: the MACs of its owner's VMs and of
-shared VMs, the host's bridge MAC, the static IP or DHCP learning. Whenever
-that changes (create, restore, `owner`, `user remove`, `share`, `unshare`)
-dcvm re-derives every VM's parameters. A new or restored VM starts on
+`dcvm-private-arp`, `dcvm-shared-arp` (the shared VMs' MACs), `dcvm-mac`
+(frames for the VM's own MAC, broadcasts and multicasts only),
+`dcvm-hairpin` and `dcvm-new`. Each VM's NIC references `dcvm-private` or
+`dcvm-shared` with its own parameters: the MACs of its owner's VMs, the
+host's bridge MAC, the static IP or DHCP learning. Whenever that changes
+(create, restore, `owner`, `user remove`, `share`, `unshare`) dcvm
+re-derives every VM's parameters and re-applies only the filters that
+changed; a share or unshare redefines `dcvm-shared-arp`, which libvirt swaps
+in without a gap. A new or restored VM starts on
 `dcvm-new`, which drops everything, until it has its own; if that step fails
 the VM has no network, and `dcvm doctor --fix` repairs it. A restored or
 imported VM never keeps a filter from its backup.
@@ -355,6 +363,9 @@ off every VM, removes them and dcvm's udev rule first: after a revert to
   included. Give host shells only to people the VMs needn't be protected
   from, or protect the services inside the VMs (passwords, keys).
 - The NFS share, when enabled, is one folder for every VM.
+- The host's dnsmasq answers every VM's DNS queries, so any guest can look up
+  the names and addresses of all VMs on the network, other users' private
+  VMs included.
 - libvirt's own files show every VM to host users: libvirt leaves the DHCP
   status and MAC files of the network (`/var/lib/libvirt/dnsmasq/`), and the
   folders of VM definitions and runtime state (`/etc/libvirt/qemu`,

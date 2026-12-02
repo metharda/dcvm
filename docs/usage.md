@@ -57,7 +57,8 @@ dcvm create vm1 --ttl 2h --wait --json    # deleted after 2 hours; returns once 
   checked every 5 minutes by `dcvm-reaper.timer`), even if it is protected.
   `dcvm ttl` changes it later (see [Time to live](#time-to-live)).
 - `--wait` returns only once the VM answers on SSH. Ctrl-C stops the wait
-  (exit 130); the VM stays.
+  (exit 130); the VM stays. If the VM is shut off or has crashed, `--wait`
+  fails at once with `"ready": false` (exit 1): start it first.
 - `--json` prints one JSON object per VM on stdout (`api`, `name`, `state`,
   `ip`, `user`, `expires`, `ready`, `display_password`, `created`); progress
   goes to stderr.
@@ -71,7 +72,7 @@ dcvm create vm1 --ttl 2h --wait --json    # deleted after 2 hours; returns once 
 #### Custom Configuration
 ```bash
 dcvm create myvm \
-  -u admin \
+  -u dbadmin \
   -p securepass123 \
   -m 4096 \
   -c 4 \
@@ -82,7 +83,7 @@ dcvm create myvm \
 ```
 
 **Options:**
-- `-u, --username`: VM username (default: depends on OS, e.g., 'ubuntu', 'debian'). 3-32 characters, starting with a letter or `_`; `admin`, `administrator`, `sysadmin`, `user` and `guest` are reserved, and the cloud images' system accounts (such as `daemon`, `bin`, `nobody`, `sshd` or `www-data`) are refused (exit 2), since they can't log in. `root` configures root login (root access on, one password from `-p`, SSH key in `/root/.ssh`; `-r` must be omitted or equal `-p`)
+- `-u, --username`: VM username (default: depends on OS, e.g., 'ubuntu', 'debian'). 3-32 characters: lowercase letters, digits, `_` and `-`, starting with a letter or `_` (the same rule for root and users); `admin`, `administrator`, `sysadmin`, `user` and `guest` are reserved, and the cloud images' system accounts (such as `daemon`, `bin`, `nobody`, `sshd` or `www-data`) are refused (exit 2), since they can't log in. `root` configures root login (root access on, one password from `-p`, SSH key in `/root/.ssh`; `-r` must be omitted or equal `-p`)
 - `-p, --password`: User password (required in force mode). 4-128 characters with no line breaks (`\n`, `\r`, U+0085, U+2028, U+2029); every other character is taken literally. The user and root passwords are set once, at first boot, so a password changed later inside the VM with `passwd` is kept.
 - `-m, --memory`: Memory in MB (default: 2048)
 - `-c, --cpus`: Number of CPUs (default: 2)
@@ -295,10 +296,17 @@ created without `--ttl` gets one this way too. `expires` is a Unix time, or
 
 `dcvm-reaper.timer` deletes an expired VM within 5 minutes, even when it is
 protected: `protect` guards against a manual `delete` or `restore`, not
-against the TTL. A VM busy with another command is deleted on the next run,
-and a renewal that finishes first saves it. Once a VM's TTL has ended, the
-only commands it takes are `dcvm ttl` (to renew it), `dcvm info` and
-`dcvm delete`; anything else is refused until it is renewed.
+against the TTL. When another command holds the VM, the reaper waits for it
+(up to 330 seconds, else until the next run) and deletes the VM once it
+ends, unless a renewal finished first. `sudo dcvm reap` runs the same check
+at once; it takes no arguments.
+
+Once a VM's TTL has ended, users and admins can still renew it (`dcvm ttl`),
+look at it (`dcvm info`) or delete it. Commands that work on it through the
+dcvm service, such as `start`, `stop`, `backup`, `share` or `network ports`,
+are refused with `denied` (exit 77) until it is renewed, and so is running
+the same `create` again. `dcvm exec`, `ssh` and `cp` still reach a running
+VM until the reaper deletes it. Root is not refused.
 
 Users can do this on their own VMs. When an admin sets `max_ttl` in
 `/etc/dcvm/limits.conf`, a user's renewal is capped at it and `off` is
@@ -334,6 +342,10 @@ Shows:
 - Bridge status
 - VM IP addresses
 - DHCP leases
+
+`dcvm network show`, `status` and `leases` take no arguments, and
+`dcvm network ip-forwarding` takes only `on`, `off` or `show`; anything else
+exits 2.
 
 ### Setup Port Forwarding
 
@@ -375,8 +387,8 @@ dcvm network vnc enable myvm
 - When you only need SSH/console access
 - To conserve VNC ports for other VMs
 
-Kali and Debian 13 need a display: `vnc disable` refuses them when VNC is
-their last display (exit 2).
+Kali and Debian 13 need a display: `vnc disable` refuses them unless they
+also have a SPICE display (exit 2).
 
 **Note:** Disabling/enabling VNC requires the VM to be stopped. The command will offer to stop it automatically.
 
@@ -407,6 +419,11 @@ dcvm backup restore myvm latest myvm-copy
 
 Restores a backup as a new VM named `myvm-copy` and leaves `myvm` as is. `backup_date` is `YYYYMMDD_HHMMSS`, `dd.mm.yyyy[-N]`, the `<vm>-dd.mm.yyyy[-N]` ID from `backup list`, `latest` or `''`. See [backups.md](backups.md#restore) for what changes in the copy.
 
+`dcvm backup list [<vm>]` shows two IDs for each backup. ID
+(`<vm>-dd.mm.yyyy-N`) numbers the backups of one day, so it changes when an
+earlier backup of that day is deleted. STABLE ID (`YYYYMMDD_HHMMSS`) never
+changes; use it in scripts.
+
 ### Base images and `dcvm doctor`
 
 `template download` and `doctor` are for admins; users can run `template list`
@@ -433,6 +450,8 @@ For admins only.
 dcvm storage           # same as storage-cleanup
 dcvm storage-cleanup   # also run hourly by datacenter-storage.timer
 ```
+
+It takes no arguments (exit 2 otherwise).
 
 Connects over SSH to each running VM root created (users' VMs are skipped:
 root's key is not in them) and prints its root file system

@@ -33,6 +33,10 @@ List backups:
 dcvm backup list [<vm>]
 ```
 
+Each backup has two IDs. ID (`<vm>-dd.mm.yyyy-N`) numbers the backups of one
+day, so it changes when an earlier backup of that day is deleted. STABLE ID
+(`YYYYMMDD_HHMMSS`) never changes; use it in scripts.
+
 Delete a backup:
 ```bash
 # Interactive delete menu for a VM
@@ -114,7 +118,8 @@ refused when that would go over the quota; see
 
 Restoring over an existing VM asks you to type `yes`, then replaces the VM's
 disk and definition; `--yes` skips the question (needed without a terminal,
-for example from an agent). The VM keeps its MAC addresses, so a DHCP VM gets
+for example from an agent: a user's restore without it exits 2,
+`invalid-argument`, and changes nothing). The VM keeps its MAC addresses, so a DHCP VM gets
 its old IP back and saved port forwards still match. A protected VM is refused
 until `dcvm unprotect <vm>`.
 
@@ -142,7 +147,9 @@ converted locally, so their original build can only come from this host or
 `--base` (admins only). The file must be the build the backup recorded: when
 the backup records its SHA-256, a file that doesn't match is refused and
 nothing is changed (a backup from before 0.9.9 records none, so any file is
-taken):
+taken). dcvm copies the file into the builds folder, owned by root and mode
+`0644`. A relative path is read from your current folder. An empty value, one
+starting with `-`, or a missing file exits 2:
 
 ```bash
 dcvm backup restore <vm> <backup_date> --base /path/to/original-build.img

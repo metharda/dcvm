@@ -49,10 +49,10 @@ On their own VMs:
 
 | Command | Notes |
 | :------ | :---- |
-| `create`, `create-iso` | Options are checked against an allowlist (`--graphics` only `none`, `vnc` or `spice`; `--boot` only `cdrom,hd` or `hd,cdrom`). An ISO must be a file the user can read: `-o ./debian.iso`. One VM per command |
+| `create`, `create-iso` | Options are checked against an allowlist (`--graphics` only `none`, `vnc` or `spice`; `--boot` only `cdrom,hd` or `hd,cdrom`). An ISO must be a file the user can read: `-o ./debian.iso`. `-u` follows the same rule as for root: lowercase only, and system accounts such as `daemon` or `www-data` are refused ([Usage](usage.md#custom-configuration)). One VM per command |
 | `list`, `status`, `info`, `whoami` | Only their VMs; `list`, `info` and `whoami` take `--json` for scripts |
 | `start`, `stop`, `restart` | One VM, or `--all` of theirs; `stop <vm> --force` powers off a guest that ignores the shutdown request |
-| `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key |
+| `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key: they offer ssh `id_ed25519`, `id_ecdsa` and `id_rsa` from `$HOME/.ssh`, the folder `create` takes the key from |
 | `delete` | Without a terminal it needs `--yes` |
 | `protect`, `unprotect` | A protected VM refuses `delete` and `restore`; its TTL still deletes it |
 | `share`, `unshare` | A shared VM accepts connections from every user's VMs; by default only the owner's VMs reach it. `create --shared` too. Known limit: `share`, `unshare` and every create work out the network filter of every VM again, so on a busy host with many VMs they can take minutes; commands that arrive meanwhile are merged into one refresh and wait up to 15 minutes for it. Batching is planned for 1.1 |
@@ -157,8 +157,11 @@ dcvm delete vm1 --yes
   the option. The password comes from `DCVM_PASSWORD`.
 - `--ttl` (`90m`, `2h`, `3d`) deletes the VM by itself; `dcvm-reaper.timer`
   checks every 5 minutes, so a crashed agent leaves nothing behind (a
-  protected VM is deleted too, and a VM busy with another command waits for
-  the next run). `dcvm ttl <vm> 2h` renews the lease from now.
+  protected VM is deleted too, and for a VM busy with another command the
+  reaper waits up to 330 seconds for that command to end). `dcvm ttl <vm> 2h`
+  renews the lease from now. Once the TTL has ended, `ttl`, `info`, `delete`,
+  `exec`, `ssh` and `cp` still work; other commands on the VM are refused
+  with `denied` until you renew it.
 - `dcvm list --json`, `dcvm info <vm> --json` and `dcvm whoami --json` give
   state for scripts. Every JSON object has `"api": 1`; a failed `--json`
   command prints `{"api":1,"error":{"code":...,"message":...}}` instead, and

@@ -62,7 +62,7 @@ configured by hand without `--ip` has no network; use DHCP in it instead.
 ## Isolation between owners
 
 Every VM's network card carries a libvirt network filter (`virsh
-nwfilter-list` shows dcvm's six, all named `dcvm-*`). With it:
+nwfilter-list` shows dcvm's eight, all named `dcvm-*`). With it:
 
 | From \ to | the host | own VMs | other owners' VMs | a shared VM |
 | :--- | :--- | :--- | :--- | :--- |
@@ -71,8 +71,9 @@ nwfilter-list` shows dcvm's six, all named `dcvm-*`). With it:
 | the host, port forwards | | yes | yes | yes |
 
 Root's VMs are one owner; each admin and each user is another. Every VM is
-also held to its own MAC and IP (from `--ip`, else from its DHCP lease), and
-everything but IPv4 and ARP is dropped, IPv6 included.
+also held to its own MAC and IP (from `--ip`, else from its DHCP lease),
+receives only frames addressed to its own MAC plus broadcasts and
+multicasts, and everything but IPv4 and ARP is dropped, IPv6 included.
 
 ```bash
 dcvm share web       # every user's VMs may connect to web
@@ -81,8 +82,12 @@ dcvm create web -f -p "$VM_PASSWORD" --shared
 ```
 
 `dcvm info <vm>` shows whether a VM is shared (`"shared"` in `--json`).
-Every change re-applies the filters of all VMs, one change at a time; changes
-that queue up behind a running one are applied together. If the VM's own
+Every change works out the filters of all VMs, one change at a time; changes
+that queue up behind a running one are applied together. `share` and
+`unshare` change only that VM's own filter and `dcvm-shared-arp`, the list of
+shared VMs' MACs, which libvirt swaps in without a gap; other VMs' filters
+are not re-applied. Connections that other users' VMs opened to a shared VM
+end when it is unshared. If the VM's own
 filter can't be updated, `share` and `unshare` fail (exit 1) but keep the
 choice: the next update of the filters (anyone's `create`, `share` or
 `restore`, running the command again, or `sudo dcvm doctor --fix`) applies
@@ -138,8 +143,9 @@ sudo dcvm doctor --fix
 `dcvm-new`, which drops everything, until dcvm gives it its own. If that
 failed (dcvm says so), `sudo dcvm doctor --fix` repairs it.
 `virsh dumpxml <vm> | grep -A12 filterref` shows a VM's filter and its
-parameters: `DCVM_PEERS` (its owner's VMs' MACs), `DCVM_ARP` (those plus
-shared VMs), and `IP` or `CTRL_IP_LEARNING=dhcp`.
+parameters: `DCVM_PEERS` (its owner's VMs' MACs, private VMs only), and
+`IP` or `CTRL_IP_LEARNING=dhcp`. The shared VMs' MACs are kept in one filter
+that every private VM uses: `virsh nwfilter-dumpxml dcvm-shared-arp`.
 
 ## VNC Management
 
@@ -194,7 +200,7 @@ dcvm network vnc enable <vm_name>
 dcvm network vnc disable <vm_name>
 ```
 
-**Note:** Disabling VNC frees up system resources and potential attack surfaces. Use `dcvm console <vm_name>` for text-based access when VNC is disabled. Kali and Debian 13 VMs need a display, so `vnc disable` refuses them when VNC is their last display (`invalid-argument`, exit 2).
+**Note:** Disabling VNC frees up system resources and potential attack surfaces. Use `dcvm console <vm_name>` for text-based access when VNC is disabled. Kali and Debian 13 VMs need a display, so `vnc disable` refuses them unless they also have a SPICE display (`invalid-argument`, exit 2).
 
 ## Port Forwarding
 
