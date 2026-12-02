@@ -273,7 +273,7 @@ backup_rows() {
     [[ "$disk_path" == *.gz ]] || note+="${note:+, }not compressed"
     [ -f "$(get_backup_config_path "$vm_name" "$dp")" ] || note="$SYM_WARN no config, cannot be restored${note:+, $note}"
     dmy=$(sed 's/\([0-9]\{4\}\)\([0-9]\{2\}\)\([0-9]\{2\}\)_.*/\3.\2.\1/' <<<"$dp")
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${vm_name}-${dmy}-${seq_for_dp[$dp]:-?}" "$(pretty_ts "$dp" | cut -c1-16)" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${vm_name}-${dmy}-${seq_for_dp[$dp]:-?}" "$dp" \
       "$(backup_age "$dp")" "$(format_bytes "$bytes")" "${note:- }" "$bytes"
   done
 }
@@ -287,7 +287,7 @@ list_backups() {
   n=$(grep -c . <<<"$rows")
   total=$(awk -F'\t' '{ t += $6 } END { print t + 0 }' <<<"$rows")
   ui_title "Backups of $vm_name" "$n of $KEEP_BACKUPS kept ${SYM_DOT} $(format_bytes "$total") ${SYM_DOT} VM $(vm_state_label "$vm_name")"
-  local cols=1-5 head=$'ID\tTAKEN\tAGE\tSIZE\tNOTE'
+  local cols=1-5 head=$'ID\tSTABLE ID\tAGE\tSIZE\tNOTE'
   awk -F'\t' '$5 != " "' <<<"$rows" | grep -q . || cols=1-4 head=${head%$'\t'NOTE}
   if [ "$with_index" = true ]; then
     printf '#\t%s\n%s\n' "$head" "$(cut -f"$cols" <<<"$rows" | awk '{ print NR "\t" $0 }')" | ui_table
@@ -325,7 +325,7 @@ list_all_backups() {
     return 1
   fi
   ui_title "Backups" "$(plural "$n" backup) of $(plural "$shown" VM) ${SYM_DOT} $(format_bytes "$total") in $BACKUP_DIR"
-  local cols=1-7 head=$'VM\tSTATE\tID\tTAKEN\tAGE\tSIZE\tNOTE'
+  local cols=1-7 head=$'VM\tSTATE\tID\tSTABLE ID\tAGE\tSIZE\tNOTE'
   awk -F'\t' 'NF && $7 != " "' <<<"$all" | grep -q . || cols=1-6 head=${head%$'\t'NOTE}
   printf '%s\n%s\n' "$head" "$(grep . <<<"$all" | cut -f"$cols")" | ui_table
   ui_next "dcvm backup restore <vm>" "put a VM's newest backup back" \
@@ -418,7 +418,7 @@ delete_backups() {
         return 1
       fi
       local date_part="${backup_dates[$((idx - 1))]}"
-      to_delete_dates+=("$date_part")
+      [[ " ${to_delete_dates[*]} " == *" $date_part "* ]] || to_delete_dates+=("$date_part")
     done
 
     echo ""
@@ -1126,7 +1126,20 @@ restore_disk_base() {
       print_error "--base: no such file: $RESTORE_BASE"
       return 1
     fi
-    build=$(register_build "$RESTORE_BASE" "$img") && how="given with --base"
+    sha256=$(sed -n 's/^sha256=//p' "$record" 2>/dev/null | head -1)
+    # A root-owned copy, checked after copying: a hard link would leave the caller owning a shared build.
+    cur=$(mktemp "$(builds_dir)/.base-XXXXXX") && cp --sparse=always "$RESTORE_BASE" "$cur" && chmod 0644 "$cur" || {
+      rm -f "$cur"
+      print_error "--base: could not copy the file into $(builds_dir)"
+      return 1
+    }
+    if valid_sha256 "$sha256" && [ "$(sha256sum "$cur" | cut -d' ' -f1)" != "$sha256" ]; then
+      rm -f "$cur"
+      ui_step fail "Base image" "--base: not the $(image_label "$img") build this backup was made on (sha256 differs)"
+      return 1
+    fi
+    build=$(register_build "$cur" "$img") && how="given with --base"
+    rm -f "$cur"
   elif [ -f "$record" ]; then
     sha256=$(sed -n 's/^sha256=//p' "$record")
     sha512=$(sed -n 's/^sha512=//p' "$record")
@@ -1918,7 +1931,8 @@ Commands:
   list [vm]                           Backups of every VM, or of one
   restore <vm> [id] [new-name]        Put a backup back (newest by default) and start it, or restore it as a new VM
                                       (replacing a VM asks first; --yes without a terminal;
-                                      --base <file> gives the base build when it is not on this host, admins only)
+                                      --base <file> gives the base build when it is not on this host, admins only;
+                                      it must match the build the backup records)
   delete <vm>                         Pick backups to delete from a numbered list
   delete <vm> <id> | <vm>-<id>        Delete one backup, without asking
   delete --all                        Delete every backup (asks first; --yes without a terminal)
@@ -1962,12 +1976,14 @@ main() {
   local -a args=()
   while [ $# -gt 0 ]; do
     case "$1" in
-    --base)
-      RESTORE_BASE="${2:-}"
-      shift 2 || shift
-      ;;
-    --base=*)
-      RESTORE_BASE="${1#*=}"
+    --base | --base=*)
+      if [ "$1" = --base ]; then
+        RESTORE_BASE="${2:-}"
+        shift
+      else
+        RESTORE_BASE="${1#*=}"
+      fi
+      [ -n "$RESTORE_BASE" ] && [[ "$RESTORE_BASE" != -* ]] || need_value --base
       shift
       ;;
     --full)
@@ -2013,18 +2029,12 @@ main() {
 
   case "$SUBCOMMAND" in
   "create")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'create'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'create'"
     backup_vm "$VM_NAME"
     exit $?
     ;;
   "restore")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'restore'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'restore'"
     restore_vm "$VM_NAME" "$BACKUP_DATE" "$ASSUME_YES" "" "$4"
     exit $?
     ;;
@@ -2038,44 +2048,29 @@ main() {
     fi
     ;;
   "delete")
-    if [ -z "$VM_NAME" ]; then
-      print_error "Argument required. Use: dcvm backup delete <vm> [id] | <vm>-<id> | --all"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "Argument required. Use: dcvm backup delete <vm> [id] | <vm>-<id> | --all"
     delete_backups "$VM_NAME" "$BACKUP_DATE"
     local rc=$?
     prune_builds >/dev/null
     exit $rc
     ;;
   "export")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'export'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'export'"
     export_backup "$VM_NAME" "$BACKUP_DATE" "$4"
     exit $?
     ;;
   "import")
-    if [ -z "$VM_NAME" ]; then
-      print_error "Package path or directory required for 'import'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "Package path or directory required for 'import'"
     import_backup "$VM_NAME" "$BACKUP_DATE"
     exit $?
     ;;
   "ssh-setup")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'ssh-setup'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'ssh-setup'"
     ssh_setup_vm "$VM_NAME"
     exit $?
     ;;
   "troubleshoot")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'troubleshoot'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'troubleshoot'"
     troubleshoot_vm "$VM_NAME"
     exit $?
     ;;

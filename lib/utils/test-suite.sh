@@ -4022,12 +4022,12 @@ test_backup_list_columns() {
     list_backups maintainer-peer-long-name
   )
   local h r
-  h=$(grep -m1 'TAKEN' <<<"$out" | awk '{ print index($0, "TAKEN") }')
-  r=$(grep -m1 'maintainer-peer-long-name-04.11.2026-1 ' <<<"$out" | awk '{ print index($0, "2026-11-04 10:01") }')
+  h=$(grep -m1 'STABLE ID' <<<"$out" | awk '{ print index($0, "STABLE ID") }')
+  r=$(grep -m1 'maintainer-peer-long-name-04.11.2026-1 ' <<<"$out" | awk '{ print index($0, "20261104_100133") }')
   if [ -n "$h" ] && [ "$h" -gt 0 ] && [ "$h" = "$r" ] && grep -q 'newest' <<<"$out" && grep -q '6.9 GB' <<<"$out" && grep -q '14 GB' <<<"$out"; then
-    log_test "PASS" "backup list columns line up with long IDs (#56)"
+    log_test "PASS" "backup list columns line up with long IDs and show the stable YYYYMMDD_HHMMSS id (#56)"
   else
-    log_test "FAIL" "backup list columns line up with long IDs (#56)" "$(tr '\n' '|' <<<"$out")"
+    log_test "FAIL" "backup list columns line up with long IDs and show the stable YYYYMMDD_HHMMSS id (#56)" "$(tr '\n' '|' <<<"$out")"
   fi
 }
 
@@ -8388,6 +8388,192 @@ XML
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317 # stubs
+test_fix_lock_ns0_prefix() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "fix-lock reads an ns0: definition (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  cat >"$t/vm.xml" <<'XML'
+<domain type="kvm"><name>web</name><metadata><ns0:libosinfo xmlns:ns0="http://libosinfo.org/xmlns/libvirt/domain/1.0"><ns0:os id="http://debian.org/debian/13"/></ns0:libosinfo></metadata><devices><disk type="file" device="disk"><driver name="qemu" type="qcow2" cache="none"/><source file="/srv/vms/web/web-disk.qcow2"/><target dev="vda" bus="virtio"/></disk></devices></domain>
+XML
+  (
+    source "$SCRIPT_DIR/fix-lock.sh" >/dev/null 2>&1
+    [ "$(clean_definition "$t/vm.xml" /srv/vms/web/web-disk.qcow2 true qcow2 2>&1)" = "cache setting removed" ] && grep -q 'os id="http://debian.org/debian/13"' "$t/vm.xml" && echo ns0
+    virsh() { [ "$1" != define ] || cp "$2" "$t/defined.xml"; }
+    fake_vi() { echo '<domain><name>vm1</name><metadata><libosinfo:libosinfo xmlns:libosinfo="http://libosinfo.org/xmlns/libvirt/domain/1.0"><libosinfo:os id="x"/></libosinfo:libosinfo></metadata><devices><graphics type="vnc"/></devices></domain>'; }
+    virt_install_with_vnc_password pw fake_vi >/dev/null 2>&1
+    grep -q '<libosinfo:libosinfo' "$t/defined.xml" && ! grep -q 'ns0' "$t/defined.xml" && echo libosinfo
+  ) >"$t/out"
+  r=$(tr '\n' ' ' <"$t/out")
+  if [ "$r" = "ns0 libosinfo " ]; then
+    log_test "PASS" "fix-lock reads a definition with an ns0: prefix; VNC creates keep the libosinfo prefix"
+  else
+    log_test "FAIL" "fix-lock reads a definition with an ns0: prefix; VNC creates keep the libosinfo prefix" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2030,SC2031 # stubs run in subshells
+test_backup_restore_base_checked() {
+  local t r="" rec b a
+  t=$(mktemp -d)
+  rec="$t/backups/vm1-20260101_120000/base"
+  mkdir -p "${rec%/*}"
+  echo good-build >"$t/good.img"
+  echo other-build >"$t/bad.img"
+  chmod 0600 "$t/good.img"
+  printf 'image=ubuntu-24.04.img\nsha256=%s\n' "$(sha256sum "$t/good.img" | cut -d' ' -f1)" >"$rec"
+  base() {
+    (
+      load_backup_sh_for_test "$t"
+      disk_backing() { echo /elsewhere/ubuntu-24.04.img; }
+      qemu-img() { :; }
+      current_build() { return 1; }
+      download_image_ui() { return 1; }
+      RESTORE_BASE=$1
+      restore_disk_base "$t/disk.qcow2" "$rec"
+    ) >/dev/null 2>&1
+  }
+  ! base "$t/bad.img" && [ -z "$(ls -A "$t/storage/templates/builds" | grep -v '^\.lock$')" ] && r+="mismatch-refused "
+  base "$t/good.img" && b=$(ls "$t/storage/templates/builds"/ubuntu-24.04-*.img) && [ ! "$b" -ef "$t/good.img" ] &&
+    [ "$(stat -c '%a %h' "$b")" = "644 1" ] && r+="copied "
+  sed -i '/^sha256=/d' "$rec"
+  rm -rf "$t/storage/templates/builds"
+  base "$t/bad.img" && r+="no-sha-accepted "
+  for a in "--base" "--base=" "--base -y" "--base=-y"; do
+    # shellcheck disable=SC2086 # one word or two
+    (load_backup_sh_for_test "$t" && main restore vm1 latest $a) >/dev/null 2>&1
+    [ $? = 2 ] || r+="accepted:$a "
+  done
+  if command -v python3 >/dev/null 2>&1; then
+    r+=$(
+      cd "$t" && python3 -I -S - "$SCRIPT_DIR/../server/dcvm-client.py" "$SCRIPT_DIR/../server/dcvm-server.py" <<'PY' 2>&1
+import importlib.util, os, sys
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+c, s = load("cli", sys.argv[1]), load("srv", sys.argv[2])
+ok = []
+files = c.Files()
+argv = c.attach_files(["backup", "restore", "vm1", "latest", "--base", "good.img", "-y"], files)
+if argv == ["backup", "restore", "vm1", "latest", "--base", "fd:3", "-y"] and os.path.samestat(os.fstat(files.fds[3]), os.stat("good.img")):
+    ok.append("client-cwd")
+files = c.Files()
+if c.attach_files(["restore", "vm1", "--base=good.img"], files) == ["restore", "vm1", "--base", "fd:3"] and \
+        c.attach_files(["backup", "restore", "vm1", "--base", "-y"], c.Files()) == ["backup", "restore", "vm1", "--base", "-y"]:
+    ok.append("client-forms")
+final = s.admin_argv({"uid": 0, "files": [files.fds[3]]}, ["restore", "vm1", "--base", "fd:0"])
+if final[-1].startswith("/proc/self/fd/") and final[:3] == ["restore", "vm1", "--base"]:
+    ok.append("server-fd")
+print(" ".join(ok), end=" ")
+PY
+    )
+  else
+    r+="client-cwd client-forms server-fd "
+  fi
+  if [ "$r" = "mismatch-refused copied no-sha-accepted client-cwd client-forms server-fd " ]; then
+    log_test "PASS" "backup restore --base: refuses a file whose sha256 differs from the record, copies it root-owned into builds, refuses an empty or option-looking value, reads a relative path from the caller's folder (#215)"
+  else
+    log_test "FAIL" "backup restore --base: refuses a file whose sha256 differs from the record, copies it root-owned into builds, refuses an empty or option-looking value, reads a relative path from the caller's folder (#215)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_backup_delete_duplicate_selection() {
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    load_backup_sh_for_test "$t"
+    list_backup_timestamps_desc() { printf '20260102_120000\n20260101_120000\n'; }
+    list_backups() { :; }
+    get_file_size() { echo 1 MB; }
+    confirm_action() { echo "ask: $1"; }
+    remove_backup_artifacts() { echo "rm: $2"; }
+    delete_backups vm1 <<<"1,1" 2>&1
+  )
+  if grep -qx 'ask: Delete 1 backup of vm1?' <<<"$out" && [ "$(grep -c '^rm: 20260102_120000$' <<<"$out")" = 1 ]; then
+    log_test "PASS" "backup delete: a number picked twice counts once (#215)"
+  else
+    log_test "FAIL" "backup delete: a number picked twice counts once (#215)" "$(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2030,SC2031 # stubs run in subshells
+test_admin_usage_statuses() {
+  local t r="" rc c
+  t=$(mktemp -d)
+  mkdir -p "$t/bin"
+  for c in virsh wget qemu-img; do printf '#!/bin/sh\n' >"$t/bin/$c" && chmod +x "$t/bin/$c"; done
+  st() {
+    "$@" >"$t/out" 2>&1
+    echo $?
+  }
+  [ "$(st bash "$SCRIPT_DIR/doctor.sh" --bogus)" = 2 ] && [ "$(st bash "$SCRIPT_DIR/doctor.sh" --only host,bogus)" = 2 ] && r+="doctor-usage "
+  doc() {
+    (
+      source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+      load_dcvm_config() { :; }
+      require_root() { :; }
+      caller_role() { echo root; }
+      check_vms() { echo checked; }
+      eval "$1"
+      main --vm nosuch --only vms --quiet
+    )
+  }
+  rc=$(st doc 'virsh() { [ "$1" = list ]; }')
+  [ "$rc" = 1 ] && ! grep -q checked "$t/out" && grep -q "VM 'nosuch' does not exist" "$t/out" && r+="doctor-vm "
+  rc=$(st doc 'virsh() { return 1; }')
+  grep -q checked "$t/out" && r+="doctor-libvirt-down "
+  for c in download check best; do
+    [ "$(st bash "$SCRIPT_DIR/mirror-manager.sh" "$c")" = 2 ] || r+="template-$c "
+  done
+  bk() { (load_backup_sh_for_test "$t" && PATH="$t/bin:$PATH" && main "$@"); }
+  for c in create restore export; do
+    [ "$(st bk "$c")" = 2 ] || r+="backup-$c "
+  done
+  net() {
+    (
+      source "$SCRIPT_DIR/../network/network-manager.sh" >/dev/null 2>&1
+      load_dcvm_config() { :; }
+      require_root() { :; }
+      check_dependencies() { :; }
+      cmd_status() { echo ran; }
+      cmd_leases() { echo ran; }
+      main "$@"
+    )
+  }
+  for c in "status extra" "leases extra" "ip-forwarding maybe" "ip-forwarding on off" "show extra"; do
+    # shellcheck disable=SC2086 # split into words
+    rc=$(st net $c)
+    [ "$rc" = 2 ] && ! grep -q '^ran' "$t/out" || r+="network:$c "
+  done
+  [ "$(st bash "$SCRIPT_DIR/../storage/storage-manager.sh" storage --bogus)" = 2 ] && r+="storage "
+  acc() {
+    (
+      eval "$(sed -n '/^manage_users()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+      load_dcvm_config() { :; }
+      require_admin() { :; }
+      reap_expired() { echo reaped; }
+      ui_table() { cat >/dev/null; }
+      main "$@"
+    )
+  }
+  [ "$(st acc reap extra)" = 2 ] && ! grep -q reaped "$t/out" && [ "$(st acc user list extra)" = 2 ] && [ "$(st acc reap)" = 0 ] && r+="access "
+  if [ "$r" = "doctor-usage doctor-vm doctor-libvirt-down storage access " ]; then
+    log_test "PASS" "admin commands exit 2 on usage errors (doctor, template, backup, network, storage, user list, reap) and doctor --vm of an unknown VM exits 1 (#243)"
+  else
+    log_test "FAIL" "admin commands exit 2 on usage errors (doctor, template, backup, network, storage, user list, reap) and doctor --vm of an unknown VM exits 1 (#243)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC1091 # stubs; globals are read by create-vm.sh
 test_create_os_choice_and_batch() {
   local t r="" f
@@ -10362,6 +10548,10 @@ test_common_functions() {
   test_server_expired_and_races
   test_client_signals_and_paths
   test_fix_lock_definition
+  test_fix_lock_ns0_prefix
+  test_backup_restore_base_checked
+  test_backup_delete_duplicate_selection
+  test_admin_usage_statuses
   test_create_os_choice_and_batch
   test_storage_cleanup_reports
   test_fix_lock_counts_and_spares

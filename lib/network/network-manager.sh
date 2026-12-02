@@ -166,10 +166,7 @@ cmd_bridge() {
 
 cmd_ip_forwarding() {
   local action="${1:-show}"
-  if [ $# -gt 1 ]; then
-    print_error "Usage: dcvm network ip-forwarding [on|off|show] [--dry-run]"
-    exit 1
-  fi
+  [ $# -le 1 ] || die invalid-argument "Usage: dcvm network ip-forwarding [on|off|show] [--dry-run]"
   if [ "$DRY_RUN" = true ]; then
     case "$action" in
     on | enable)
@@ -207,12 +204,13 @@ cmd_ip_forwarding() {
       ui_done warn "IP forwarding off" "VMs lose internet access and port forwards stop working"
     fi
     ;;
-  show | *)
+  show)
     local v
     v=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)
     echo ""
     ui_kv "Forwarding" "$([ "$v" = 1 ] && echo on || echo off) (net.ipv4.ip_forward = $v)"
     ;;
+  *) die invalid-argument "Usage: dcvm network ip-forwarding [on|off|show] [--dry-run]" ;;
   esac
   echo ""
 }
@@ -434,14 +432,20 @@ main() {
   case "$subcmd" in ports | dhcp) ;; *) dry_run_title ;; esac
   case "$subcmd" in
   show | info)
-    [ $# -eq 0 ] || { print_error "Usage: dcvm network show" && exit 1; }
+    [ $# -eq 0 ] || die invalid-argument "Usage: dcvm network show"
     cmd_show
     ;;
-  status) cmd_status "$@" ;;
+  status)
+    [ $# -eq 0 ] || die invalid-argument "Usage: dcvm network status"
+    cmd_status
+    ;;
   start) cmd_start "$@" ;;
   stop) cmd_stop "$@" ;;
   restart) cmd_restart "$@" ;;
-  leases) cmd_leases "$@" ;;
+  leases)
+    [ $# -eq 0 ] || die invalid-argument "Usage: dcvm network leases"
+    cmd_leases
+    ;;
   bridge) cmd_bridge "$@" ;;
   ip-forwarding | ipfwd) cmd_ip_forwarding "$@" ;;
   config) cmd_config "$@" ;;

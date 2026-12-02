@@ -1274,7 +1274,8 @@ def admin_argv(ctx, argv):
             elif final[:2] == ["backup", "export"]:
                 ctx["export_fd"] = export_fd(ctx, fd)
                 final[i] = None
-            elif final[:2] == ["backup", "import"] or final[0] == "import":
+            elif final[:2] == ["backup", "import"] or final[0] == "import" or \
+                    final[i - 1] == "--base" and (final[:2] == ["backup", "restore"] or final[0] == "restore"):
                 # Root reopens it by path, so only a file the caller opened for reading may count.
                 flags = fcntl.fcntl(fd, fcntl.F_GETFL)
                 if not stat.S_ISREG(st.st_mode) or flags & getattr(os, "O_PATH", 0) or (flags & os.O_ACCMODE) == os.O_WRONLY:

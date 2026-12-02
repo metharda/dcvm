@@ -162,6 +162,15 @@ def attach_files(argv, files):
                 rebuilt.append(out[i])
             i += 1
         out = rebuilt
+    elif cmd == "restore" or out[:2] == ["backup", "restore"]:
+        for i, a in enumerate(out):
+            opt, eq, val = a.partition("=")
+            if opt == "--base":
+                v = val if eq else (out[i + 1] if i + 1 < len(out) else "")
+                # An empty or option-looking value is the module's usage error; a path is read from the caller's cwd.
+                if v and not v.startswith("-"):
+                    out[i:i + (1 if eq else 2)] = ["--base", open_input(files, v, "base image")]
+                break
     elif cmd in ("import",) or out[:2] == ["backup", "import"]:
         k = 1 if cmd == "import" else 2
         if len(out) > k:

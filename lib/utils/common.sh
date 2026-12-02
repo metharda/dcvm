@@ -2294,6 +2294,7 @@ virt_install_with_vnc_password() {
   if ! "$@" --print-xml >"$dir/all" || ! VNC_PW="$pw" python3 -I -S -c '
 import os, re, sys, xml.etree.ElementTree as ET
 docs = re.findall(r"<domain[\s\S]*?</domain>", open(sys.argv[1]).read())
+ET.register_namespace("libosinfo", "http://libosinfo.org/xmlns/libvirt/domain/1.0")
 d = ET.fromstring(docs[-1])
 for g in d.iter("graphics"):
     g.set("passwd", os.environ["VNC_PW"])
