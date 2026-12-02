@@ -396,7 +396,7 @@ For issues and questions:
 
 ## Upgrading to 1.0
 
-`sudo dcvm self-update` from 0.9.10 or later does the following once 1.0's
+`sudo dcvm self-update` from 0.9.9.1 or later does the following once 1.0's
 files are in place (from 0.9.9 or older, see
 [Updating from 0.9.9 or older](#updating-from-099-or-older)). It needs no reboot and no `systemctl reload libvirtd`: a
 udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
@@ -460,8 +460,8 @@ sudo dcvm start web123
 ### Updating from 0.9.9 or older
 
 The `self-update` of 0.9.9 and older only replaces the files and runs a short
-`dcvm doctor`; it never runs the steps above. Run them once by hand after the
-update:
+`dcvm doctor`; it never runs the steps above (0.9.9.1 and later run them
+themselves). Run them once by hand after the update:
 
 ```bash
 sudo /usr/local/lib/dcvm/installation/post-update.sh 0.9.9
