@@ -203,8 +203,9 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
     network the next pair of host ports, starting at 2221 (to the VM's port
     22) and 8081 (to port 80). Run it again after starting or adding VMs.
     Ports something on the host already listens on are skipped.
-    `SSH_PORT_START` and `HTTP_PORT_START` in the environment change the
-    starting ports; dcvm uses 79 SSH and 99 HTTP ports from there.
+    `SSH_PORT_START` and `HTTP_PORT_START` in the environment of root or an
+    admin (1024 to 65000) change the starting ports; dcvm uses 79 SSH and 99
+    HTTP ports from there.
     ```bash
     dcvm network ports setup
     ```

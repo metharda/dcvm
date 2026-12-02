@@ -63,7 +63,8 @@ guest deletes cloud-init's own copies of the `user-data`.
 **SSH keys.** Unless you pass `--without-ssh-key`, dcvm adds the creator's
 public key to the VM user's `authorized_keys`: for root, `~/.ssh/id_rsa.pub`
 (a 4096-bit RSA key pair without a passphrase is created first if there is
-none); for a user, their own key, created as ed25519 if they have none.
+none); for a user, their own key, created as ed25519 if they have none (and
+kept even when that create fails, since another create may already use it).
 Anyone who can use root's private key can log in to every VM root created.
 
 ## Guest defaults

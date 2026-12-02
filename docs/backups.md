@@ -43,7 +43,7 @@ dcvm backup delete <vm_name>
 dcvm backup delete <vm_name> <backup_id>
 dcvm backup delete <vm_name>-<backup_id>
 
-# Every backup; asks first, --yes without a terminal
+# Every backup (admin only); asks first, --yes without a terminal
 dcvm backup delete --all
 ```
 

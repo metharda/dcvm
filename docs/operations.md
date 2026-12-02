@@ -190,8 +190,8 @@ Changing these after VMs exist does not move or reconfigure anything. Other
 values are fixed in the scripts: VM defaults (2048 MB, 2 vCPUs, 30G disk,
 Ubuntu 24.04) in `create-vm.sh`; backup retention (5 per VM) and shutdown
 timeout (60 s) in `backup.sh`. Port forwards start at `SSH_PORT_START=2221`
-and `HTTP_PORT_START=8081`, which can be set in the environment of
-`dcvm network ports setup`.
+and `HTTP_PORT_START=8081`, which root and admins can set in the environment
+of `dcvm network ports setup` (users always get these ranges).
 
 ## Troubleshooting
 
