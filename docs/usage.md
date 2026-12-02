@@ -257,7 +257,7 @@ VMs in the port mappings file.
 ```bash
 dcvm delete myvm
 dcvm delete myvm --yes --json   # {"api":1,"name":"myvm","deleted":true}
-dcvm delete --all    # every dcvm VM; asks you to type yes and a random number
+dcvm delete --all    # every dcvm VM (admin only); asks you to type yes and a random number
 ```
 
 With `--json`, a VM that doesn't exist (for a user: that isn't theirs) prints

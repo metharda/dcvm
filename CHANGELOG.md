@@ -64,6 +64,8 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - A bare `dcvm backup`, `dcvm network ports`, `dcvm network dhcp` or `dcvm network vnc`, and `help` as a group's subcommand (`dcvm network ports help`), show that group's help and exit 0 for every role, as `dcvm template` does; before, users got exit 2 or 77 (#243)
 - `template status` with an argument exits 2 (`invalid-argument`) instead of ignoring it; `template list <image>` shows one image's mirrors (#243)
 - A `--json` refusal names the subcommand (`dcvm network ports show has no --json output`), and a user's `backup export ... --json` gets it too instead of `--json is not a folder` (#243)
+- `DCVM_VERBOSE` and `NO_COLOR` work for users and admins too, not only for root; `SSH_PORT_START` and `HTTP_PORT_START` for admins (a number from 1024 to 65000; users always get the default port ranges) (#243)
+- A user's `delete --all`, `fix-lock --all`, `backup delete --all`, `restore --base` and several VMs in one `create` are refused with `denied` (exit 77), as other admin-only commands are, instead of `invalid-argument` (2) (#243)
 
 ### Fixed
 
@@ -108,6 +110,12 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - `self-update --revert` closes its lock on the network filters when listing the VMs fails, instead of then waiting 15 minutes on its own lock (#213)
 - When updating from 0.9 can't install the packages, the warning says what each missing one breaks: the isolation packages block new VMs, lsof only `dcvm fix-lock` (#213)
 - The examples in `dcvm help agents`, `dcvm create --help` and the docs use VM names the name rules accept (3 to 64 characters) instead of `t1`, `r1` and `db`, so they work when copied (#245)
+- The SSH key `create` makes for a user who has none is kept even when that create is refused or fails, since another create started at the same time may already use it; and a create no longer reads a key that is still being written (#215)
+- `backup restore <vm> '' <new-name>` restores the latest backup, as documented, instead of refusing it as an invalid backup ID (#243)
+- `dcvm ttl <vm> <ttl>` with a malformed TTL, and `backup restore` with a malformed new name, get `invalid-argument` (exit 2) instead of `not-found` (1) (#243)
+- The client takes the passwords a VM takes (4-128 characters on one line) and says so; before, it allowed 1-4096, and a too short password at the quota was refused as over quota (#243)
+- The client: a `DCVM_SOCKET` that isn't a socket gets `service-unavailable` (70) instead of being blamed on the `dcvm` group, and an empty one means the default socket; Ctrl-C while dcvm starts exits 130 without a traceback, a refusal that arrives after Ctrl-C keeps its own exit status, and an interrupted `--json` command prints an `interrupted` error; a full or closed stdout or stderr no longer ends in a traceback or exit 120 (#243)
+- More than 64 arguments, an argument over 4096 characters or one that isn't UTF-8 get a message that names the problem instead of "malformed request" (#215)
 
 ### Security
 
@@ -127,6 +135,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - Tab completion of `network dhcp clear` offers lease MACs and VMs only to root and admins, so users no longer see other users' VMs there (#244)
 - A user's `dcvm status` shows only their own VMs and port forwards, no longer the host's network, subnet and bridge (#244)
 - `dcvm uninstall` removes every log that names users' VMs and backups, also `/var/log/dcvm-backup.log` and `dcvm-reaper.log` (#244)
+- A user's `create` or restore no longer fails with an error naming another user's VM when that VM's record changes while the quota is read (#244)
 
 ## [0.9.13] - 2026-11-25
 

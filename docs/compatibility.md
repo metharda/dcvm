@@ -292,9 +292,11 @@ gets exactly this answer too. Without `--json`, a missing VM is still a
 | `max_ttl` | unset | Longest TTL a user's VM may have (`90m`, `2h`, `3d`); set, every VM needs one |
 | `user.<name>.<key>` | | Any key above for one user; wins over the global line |
 
-Environment settings: `DCVM_VERBOSE=1`, `NO_COLOR`, `SSH_PORT_START` (2221) and
-`HTTP_PORT_START` (8081) for `network ports setup`, `DCVM_SOCKET` (the
-client's socket path).
+Environment settings: `DCVM_VERBOSE=1` and `NO_COLOR` for everyone;
+`SSH_PORT_START` (2221) and `HTTP_PORT_START` (8081) for `network ports setup`,
+for root and admins only (a number from 1024 to 65000; users always get the
+default ranges); `DCVM_SOCKET` (the client's socket path; empty means the
+default).
 
 ## Host packages
 
@@ -342,6 +344,7 @@ carries up to 8 file descriptors (`SCM_RIGHTS`) in the same message.
 | `origin` | string | `terminal` or `agent` (`terminal` only counts with a terminal on stdin and stdout) |
 | `secrets` | object | `password`, `root_password`, `tailscale_authkey` (never in `argv`) |
 | `pubkey` | string | The caller's SSH public key, for `create` |
+| `env` | object | The caller's `DCVM_VERBOSE`, `NO_COLOR`, `SSH_PORT_START` and `HTTP_PORT_START`; the service checks them and passes the port ranges on for admins only |
 
 **Response:**
 
