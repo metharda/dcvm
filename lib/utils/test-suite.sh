@@ -8855,7 +8855,6 @@ test_create_undo_and_name_lock() {
   rm -rf "$t"
 }
 
-# Loads dcvm-server.py with its state in $2 and runs the Python on stdin against it as s.
 wave4_server() {
   python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" "$1" 2>&1 <<PY
 import importlib.util, os, sys
