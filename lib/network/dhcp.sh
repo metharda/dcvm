@@ -343,9 +343,9 @@ main() {
     ;;
   help | --help | -h) dhcp_help ;;
   *)
-    print_error "Unknown command: $subcmd"
+    print_error "Unknown command: $subcmd" invalid-argument
     echo "Use: dcvm network dhcp help"
-    exit 1
+    exit "$(error_status invalid-argument)"
     ;;
   esac
 }

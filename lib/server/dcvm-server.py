@@ -541,7 +541,7 @@ def decide_user(ctx, argv):
         return ["create-iso"] + parse_create(ctx, args, iso_mode=True)
     if cmd == "delete":
         rest = [a for a in plain if a not in ("-y", "--yes")]
-        if "--all" in rest:
+        if {"--all", "-a"} & set(rest):
             raise Denied("'delete --all' needs a dcvm admin")
         if len(rest) != 1 or rest[0].startswith("-"):
             raise Denied("delete takes one VM", "invalid-argument")
@@ -635,7 +635,7 @@ USAGE = {
     "network vnc": "dcvm network vnc enable|disable|status <vm>",
     "backup create": "dcvm backup create <vm>",
     "backup list": "dcvm backup list [vm]",
-    "backup delete": "dcvm backup delete <vm> [dd.mm.yyyy[-N|-HH:MM:SS]|latest]",
+    "backup delete": "dcvm backup delete <vm> [YYYYMMDD_HHMMSS|dd.mm.yyyy[-N|-HH:MM:SS]|latest]",
     "backup restore": "dcvm backup restore <vm> [id] [new-name]",
     "backup export": "dcvm backup export <vm> [id|latest] [folder] [--full]",
 }
@@ -730,10 +730,10 @@ def decide_backup(ctx, args):
     if sub == "export" and 1 <= len(rest) - rest.count("--full") <= 3:
         full = ["--full"] if "--full" in rest else []
         rest = [a for a in rest if a != "--full"]
-        check_backup_vm(ctx, rest[0])
         rest = rest[:1] + [strip_vm(rest[0], a) for a in rest[1:2]] + rest[2:]
         if len(rest) >= 2 and not rest[1].startswith("fd:") and not BACKUP_ID.match(rest[1]):
             raise Denied("invalid backup id", "invalid-argument")
+        check_backup_vm(ctx, rest[0])
         if not rest[-1].startswith("fd:") or any(a.startswith("fd:") for a in rest[:-1]):
             raise Denied("export writes to a file you pass", "invalid-argument")
         ctx["export_fd"] = export_fd(ctx, fd_ref(ctx, rest[-1]))
@@ -992,6 +992,8 @@ def say(fd, text):
     """True once the caller's descriptor took the message."""
     if fd is None:
         return False
+    # Messages echo arguments: no escape sequences reach the caller's terminal (print_error's rule).
+    text = re.sub("[\x00-\x1f\x7f]", "?", text)
     return write_some(fd, ("\033[0;31m✗\033[0m %s\n" % text if os.isatty(fd) else "error: %s\n" % text).encode()) is not None
 
 
