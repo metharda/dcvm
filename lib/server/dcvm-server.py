@@ -361,6 +361,22 @@ def new_vm_name(vm):
     return vm
 
 
+VALUE_OPTS = {"-m", "--memory", "-c", "--cpus", "-d", "--disk", "-u", "--username", "-k", "--packages", "--ip", "--graphics",
+              "--ttl", "-o", "--os", "--iso", "--boot", "--os-variant"}
+
+
+def first_name(args):
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+        elif a in VALUE_OPTS:
+            skip = True
+        elif not a.startswith("-"):
+            return a
+    return ""
+
+
 CREATE_FLAGS = {"-f", "--force", "--enable-root", "--disable-root", "--with-ssh-key", "--without-ssh-key",
                 "--json", "--wait", "--uefi", "--shared"}
 ISO_FLAGS = {"-f", "--force", "--json", "--wait", "--uefi", "--shared"}
@@ -453,8 +469,6 @@ def parse_create(ctx, args, iso_mode):
             out += ["--os-variant", v]
         elif a.startswith("-"):
             raise Denied("option not allowed: %s" % redact([opt])[0], "invalid-argument")
-        elif vm is None and "," in a:
-            raise Denied("several VMs in one create need a dcvm admin")
         elif vm is None:
             vm = new_vm_name(a)
         else:
@@ -497,6 +511,13 @@ def decide_user(ctx, argv):
     cmd, args = argv[0], argv[1:]
     json_flag = [a for a in args if a == "--json"]
     plain = [a for a in args if a != "--json"]
+    # An admin-only form is refused as such before its options are judged.
+    if cmd in ("create", "create-iso") and "," in first_name(args):
+        raise Denied("several VMs in one create need a dcvm admin")
+    if cmd == "fix-lock" and "--all" in plain:
+        raise Denied("'fix-lock --all' needs a dcvm admin")
+    if cmd == "backup" and plain[:1] == ["delete"] and "--all" in plain:
+        raise Denied("'backup delete --all' needs a dcvm admin")
     # Any other command would run and answer in text, which a --json caller can't read.
     if json_flag and cmd in COMMANDS and cmd not in ("create", "create-iso", "list", "info", "delete", "ttl", "whoami"):
         name = cmd
@@ -572,8 +593,6 @@ def decide_user(ctx, argv):
         ctx.update(vm=plain[0], mutating=True)
         return [cmd] + plain
     if cmd == "fix-lock":
-        if "--all" in plain:
-            raise Denied("'fix-lock --all' needs a dcvm admin")
         rest = [a for a in plain if a != "--verbose"]
         if len(rest) == 1 and not rest[0].startswith("-"):
             own_vm(ctx, rest[0])
@@ -658,8 +677,6 @@ def decide_backup(ctx, args):
     if not args:
         raise Denied("backup needs a command", "invalid-argument")
     sub, rest = args[0], args[1:]
-    if sub == "delete" and "--all" in rest:
-        raise Denied("'backup delete --all' needs a dcvm admin")
     if sub == "restore" and any(a == "--base" or a.startswith("--base=") for a in rest):
         raise Denied("'restore --base' needs a dcvm admin")
     yes = []
@@ -722,6 +739,8 @@ def decide_backup(ctx, args):
             ctx.update(vm=target, new_vm=True, quota=(0, 0, 0), expires_in=ttl_seconds(cap) if cap else None)
         else:
             own_vm(ctx, rest[0])
+            if ctx["origin"] != "terminal" and not yes:
+                raise Denied("restoring over a VM without a terminal needs --yes", "invalid-argument")
             protected(rest[0])
             # The restore replaces the VM's own charge, so a backup of the same size always fits.
             ctx.update(vm=rest[0], quota_limits=check_quota(ctx["uid"], ctx["user"], 0, 0, 0, exclude=rest[0]))
@@ -988,13 +1007,20 @@ def send(conn, obj):
         pass
 
 
-def say(fd, text):
+def printable(text):
+    # Messages echo arguments: no escape sequences reach the caller's terminal (print_error's rule).
+    return re.sub("[\x00-\x1f\x7f]", "?", text)
+
+
+def say(fd, text, req):
     """True once the caller's descriptor took the message."""
     if fd is None:
         return False
-    # Messages echo arguments: no escape sequences reach the caller's terminal (print_error's rule).
-    text = re.sub("[\x00-\x1f\x7f]", "?", text)
-    return write_some(fd, ("\033[0;31m✗\033[0m %s\n" % text if os.isatty(fd) else "error: %s\n" % text).encode()) is not None
+    text = printable(text)
+    env = req.get("env") if isinstance(req.get("env"), dict) else {}
+    # common.sh's rule for colour.
+    colour = os.isatty(fd) and not env.get("NO_COLOR") and req.get("term") != "dumb"
+    return write_some(fd, ("\033[0;31m✗\033[0m %s\n" % text if colour else "error: %s\n" % text).encode()) is not None
 
 
 WRITING = False
@@ -1083,7 +1109,7 @@ def run_module(ctx, conn, argv, req, fds):
     for name, fd in child.items():
         if fd is not None and fd != fds.get(name):
             os.close(fd)
-    cancelled, ended, wrote, escalate = False, None, 0, []
+    cancelled, ended, wrote, escalate, lost = False, None, 0, [], False
     while True:
         if ended is None and proc.poll() is not None:
             ended = time.monotonic()
@@ -1119,6 +1145,7 @@ def run_module(ctx, conn, argv, req, fds):
             if o[2] and o[1] in writable:
                 n = write_some(o[1], o[2])
                 if n is None:
+                    lost = lost or o[1] == fds.get("stdout")
                     o[1] = None
                     o[2].clear()
                 else:
@@ -1156,6 +1183,10 @@ def run_module(ctx, conn, argv, req, fds):
         os.unlink(cancel)
     except FileNotFoundError:
         pass
+    if rc == 0 and lost:
+        # A caller whose output was lost (stdout closed or full) must not read success.
+        say(fds.get("stderr"), "the output could not be written (stdout is closed or full)", req)
+        return 1
     # A signal death is -N here; callers expect the shell's 128+N.
     return 128 - rc if rc < 0 else rc
 
@@ -1210,16 +1241,17 @@ def handle(conn):
         send(conn, {"v": PROTOCOL, "exit": rc})
     except Absent as e:
         out = fdmap_get(req, files, "stdout")
-        if out is not None:
-            write_some(out, (json.dumps({"api": API, "name": str(e), "deleted": False}, separators=(",", ":")) + "\n").encode())
-        audit(ctx, argv, "allow", rc=0, started=started)
-        send(conn, {"v": PROTOCOL, "exit": 0})
+        rc = 0
+        if out is not None and write_some(out, (json.dumps({"api": API, "name": str(e), "deleted": False}, separators=(",", ":")) + "\n").encode()) is None:
+            rc = 1
+        audit(ctx, argv, "allow", rc=rc, started=started)
+        send(conn, {"v": PROTOCOL, "exit": rc})
     except Denied as e:
         err = fdmap_get(req, files, "stderr")
-        shown = say(err, redact_text(str(e), argv) if isinstance(argv, list) else str(e))
+        shown = say(err, redact_text(str(e), argv) if isinstance(argv, list) else str(e), req)
         audit(ctx, argv, "deny", reason=str(e), started=started)
         # Refused before the request was read, or its stderr can't be written: only the client can show the reason.
-        send(conn, {"v": PROTOCOL, "exit": EXIT[e.code], "code": e.code, "error": str(e), "show": not shown})
+        send(conn, {"v": PROTOCOL, "exit": EXIT[e.code], "code": e.code, "error": printable(str(e)), "show": not shown})
     except Exception as e:
         audit(ctx, argv, "error", reason=str(e), started=started)
         send(conn, {"v": PROTOCOL, "exit": 70, "code": "internal", "error": "dcvm server: %s" % e})
@@ -1320,6 +1352,12 @@ def execute(ctx, conn, argv, req, fds):
             decide_user(again, req["argv"])
             if again.get("lock") != ctx.get("lock"):
                 raise Denied("%s changed while this command waited; run it again" % vm, "busy")
+        if ctx["role"] != "root" and vm and not ctx.get("lock") and argv[0] not in ("ttl", "delete", "info"):
+            # Taking an expired VM's lock again and again would keep the reaper off it.
+            for n in ctx.get("vms") or [vm]:
+                expires = (registry_read(n) or {}).get("expires", "")
+                if expires.isdigit() and int(expires) <= time.time():
+                    raise Denied("the TTL of %s has ended, so it is about to be deleted; renew it first: dcvm ttl %s 1h (or delete it)" % (n, n))
         if ctx.get("backup_need") is not None:
             # Checked and reserved under the global lock: two backups can't both fit in the same free quota.
             held.append(lock("global"))
@@ -1329,8 +1367,8 @@ def execute(ctx, conn, argv, req, fds):
             with open(ctx["reservation"], "w") as f:
                 f.write("%d\n" % ctx["backup_need"])
             os.close(held.pop())
-        if retry:
-            # Settled under the lock: a create that was still running has finished or given up.
+        if ctx.get("new_vm") and vm and argv[0] in ("create", "create-iso"):
+            # Settled under the lock: a create that was still running, even one not yet recorded, has finished or given up.
             ctx["retry"] = retry = own_retry(ctx, vm, True)
         if reserve and retry:
             # The module answers for the existing VM before any quota counts; the limits matter only should the VM vanish.
@@ -1370,7 +1408,7 @@ def execute(ctx, conn, argv, req, fds):
         # A declined or failed create may exit 0 too; only a defined domain makes the VM real.
         known = domain_known(vm) if ctx.get("staged_dir") or ctx.get("reserved") else True
         if known is None:
-            say(fds.get("stderr"), "libvirt did not answer, so dcvm kept the record and folder of %s; check it with: dcvm info %s" % (vm, vm))
+            say(fds.get("stderr"), "libvirt did not answer, so dcvm kept the record and folder of %s; check it with: dcvm info %s" % (vm, vm), req)
             return rc or 69
         if ctx.get("staged_dir") and not ctx.get("reserved") and not known and not DRY_RUN:
             subprocess.run(["rm", "-rf", "--", ctx["staged_dir"]])

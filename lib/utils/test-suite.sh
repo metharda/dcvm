@@ -4116,8 +4116,8 @@ test_socket_policy() {
     grep -q '"argv": \["backup", "delete", "web", "01.01.2026-12:00:00"\]' <<<"$(ask backup delete web 20260101_120000)" &&
     grep -q '"argv": \["backup", "delete", "web", "01.01.2026"\]' <<<"$(ask backup delete web-01.01.2026)" &&
     grep -q '"argv": \["backup", "delete", "web", "latest"\]' <<<"$(ask backup delete web latest --yes)" && r+="backup-delete "
-  out=$(ask backup restore web web-01.01.2026-1)
-  grep -q '"argv": \["backup", "restore", "web", "01.01.2026-1"\]' <<<"$out" &&
+  out=$(ask backup restore web web-01.01.2026-1 --yes)
+  grep -q '"argv": \["backup", "restore", "web", "01.01.2026-1", "--yes"\]' <<<"$out" &&
     grep -q '"argv": \["backup", "restore", "web", "latest", "--yes"\]' <<<"$(ask backup restore web --yes latest)" && r+="restore-id "
   # The two backup folders take a few KB, charged as 1 GB of the 200.
   grep -q '"DCVM_QUOTA_LIMITS": "8 16384 199"' <<<"$out" && r+="restore-quota "
@@ -4146,7 +4146,7 @@ print(json.loads(s.recv(n))["exit"])' "$t/sock" "$@" 2>/dev/null | tail -1
     grep -q "'restore --base' needs a dcvm admin" <<<"$(ask backup restore web latest --base /etc/hostname)" &&
     grep -q 'several VMs in one create need a dcvm admin' <<<"$(ask create a1x,b1x -f)" &&
     grep -q "'delete --all' needs a dcvm admin" <<<"$(ask delete -a --yes)" && r+="admin-forms "
-  grep -q '"argv": \["backup", "restore", "web", "latest"\]' <<<"$(ask backup restore web "")" && r+="restore-empty "
+  grep -q '"argv": \["backup", "restore", "web", "latest", "--yes"\]' <<<"$(ask backup restore web "" --yes)" && r+="restore-empty "
   grep -q 'must look like 90m' <<<"$(ask ttl nosuchvm 2x --json)" && grep -q 'invalid VM name: ../evil' <<<"$(ask backup restore nosuch latest ../evil)" && r+="shape-first "
   # shellcheck disable=SC2046 # one argument per number
   grep -q 'longer than 4096 characters' <<<"$(ask info "$(printf '%5000s' x)")" && grep -q 'too many arguments' <<<"$(ask info $(seq 70))" &&
@@ -4290,8 +4290,10 @@ lst.bind(t + "/early.sock")
 lst.listen(1)
 lst.settimeout(5)
 c.SOCKET = t + "/early.sock"
-c.EARLY_INT.append(1)
+real_connect = c.connect
+c.connect = lambda: (c.EARLY_INT.append(1), real_connect())[1]
 rc, out, _ = captured(lambda: c.main(["list", "--json"]))
+c.connect = real_connect
 peer = lst.accept()[0]
 peer.setblocking(False)
 try:
@@ -4310,7 +4312,7 @@ c.SOCKET, c.JSON = t + "/esc.sock", False
 rc, _, err = captured(lambda: c.talk(b'{"v": 2}', c.Files(), c.connect()))
 rc2, _, err2 = captured(lambda: c.fail("cannot open ISO \x1b[2J"))
 r, w = os.pipe()
-s.say(w, "unexpected argument: \x1b[2J\n")
+s.say(w, "unexpected argument: \x1b[2J\n", {})
 said = os.read(r, 4096)
 if rc == 2 and "argument: ?]0;x?" in err and rc2 == 2 and "ISO ?[2J" in err2 and b"\x1b" not in said and b"argument: ?[2J?" in said:
     print("no-escapes")
@@ -8641,7 +8643,7 @@ test_restore_max_ttl() {
   mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
   printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
   echo 4242 >"$t/base/backups/web-20260101_120000/owner"
-  printf 'owner_uid=4242\nowner=u\nexpires=123\n' >"$t/h/vms/web"
+  printf 'owner_uid=4242\nowner=u\nexpires=4102444800\n' >"$t/h/vms/web"
   out=$(
     timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
 import importlib.util, os, sys
@@ -8663,7 +8665,7 @@ with open(s.LIMITS, "w") as f:
 e = restore("web", "latest", "copy")
 if e.get("state") == "ready" and int(e["expires"]) - int(e["created"]) == 172800:
     print("capped")
-if restore("web", "latest", "--yes").get("expires") == "123":
+if restore("web", "latest", "--yes").get("expires") == "4102444800":
     print("in-place-kept")
 os.unlink(s.LIMITS)
 if "expires" not in restore("web", "latest", "free"):
@@ -9564,6 +9566,178 @@ PY
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2016 # Python, not shell
+test_server_expired_and_races() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "server: expired VMs, restore --yes, create races, admin forms, refusal lines (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/base/backups/gone-20260101_120000"
+  echo 4242 >"$t/base/backups/gone-20260101_120000/owner"
+  out=$(
+    wave4_server "$t" <<'PY'
+import json, socket, struct, time
+ran, real_run = [], s.run_module
+s.run_module = lambda ctx, conn, argv, *_a: ran.append(argv[0]) or 0
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+def vm(name, owner=4242, **extra):
+    s.registry_write(name, dict({"owner_uid": owner, "owner": "u", "state": "ready", "cpus": 2, "memory_mb": 2048, "disk_gb": 30}, **extra))
+vm("old", expires=1)
+vm("fresh", expires=int(time.time()) + 3600)
+def run(argv, ctx=None):
+    ctx = ctx or user()
+    final = s.admin_argv(ctx, argv) if ctx["role"] == "admin" else s.decide_user(ctx, argv)
+    return code(s.execute, ctx, None, final, {"argv": argv}, {})
+admin = dict(user(), role="admin")
+print("expired", run(["start", "old"]), run(["backup", "restore", "old", "--yes"]), run(["network", "vnc", "enable", "old"]),
+      run(["network", "vnc", "enable", "old"], dict(admin)), run(["start", "fresh"]), run(["ttl", "old", "2h"]),
+      run(["delete", "old", "--yes"]), run(["ttl", "fresh", "1h"], dict(admin)))
+def du(argv, origin="agent", uid=4242):
+    try:
+        s.decide_user(dict(user(), origin=origin, uid=uid), argv)
+        return "allowed"
+    except s.Denied as e:
+        return "%s:%s" % (e.code, "--yes" in str(e))
+print("restore-yes", du(["backup", "restore", "fresh"]), du(["backup", "restore", "fresh", "--yes"]),
+      du(["backup", "restore", "fresh"], origin="terminal"), du(["backup", "restore", "fresh"], uid=5151), du(["backup", "restore", "gone"]))
+real_lock = s.lock
+def racing(name):
+    fd = real_lock(name)
+    # The first create finishes while this one waits for the VM's lock.
+    if name in ("vm-race", "vm-race2"):
+        vm(name[3:], owner=4242 if name == "vm-race" else 1, spec="os=4")
+    return fd
+s.lock = racing
+def create(name):
+    ctx = user()
+    return code(s.execute, ctx, None, ["create"] + s.parse_create(ctx, [name, "-f"], False), {}, {}), ctx.get("retry")
+print("race", create("race"), create("race2"))
+s.lock = real_lock
+print("admin-first", du(["create", "-c", "0", "a1x,b2x"]), du(["create-iso", "--iso", "fd:9", "a1x,b2x"]), du(["fix-lock", "--all", "--json"]),
+      du(["backup", "delete", "--all", "--json"]), du(["create", "-k", "nginx,curl", "web"]))
+m, sl = os.openpty()
+said = []
+for req in ({"term": "xterm", "env": {"NO_COLOR": "1"}}, {"term": "dumb"}, {"term": "xterm"}):
+    s.say(sl, "nope", req)
+    said.append("colour" if b"\x1b" in os.read(m, 4096) else "plain")
+print("colour", *said)
+s.ROLE_MAP[os.getuid()] = "user"
+a, b = socket.socketpair()
+null = os.open(os.devnull, os.O_RDWR)
+d = json.dumps({"v": 2, "argv": ["info", "x\x1b[31my"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+a.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("3i", null, null, null))])
+sys.stderr = open(os.devnull, "w")
+s.handle(b)
+sys.stderr = sys.__stderr__
+err = json.loads(a.recv(65536)[4:])["error"]
+print("error-field", "\x1b" not in err and "x?[31my" in err)
+s.DCVM = "/bin/sh"
+r, w = os.pipe()
+os.close(r)
+conn, peer = socket.socketpair()
+print("lost-output", real_run(user(), conn, ["-c", "echo hi"], {}, {"stdout": w, "stderr": null}),
+      real_run(user(), conn, ["-c", "echo hi"], {}, {"stdout": null, "stderr": null}))
+PY
+  )
+  if [ "$out" = $'expired denied denied denied denied allowed allowed allowed allowed\nrestore-yes invalid-argument:True allowed allowed not-found:False allowed\nrace (\'allowed\', True) (\'exists\', False)\nadmin-first denied:False denied:False denied:False denied:False allowed\ncolour plain plain colour\nerror-field True\nlost-output 1 0' ]; then
+    log_test "PASS" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)"
+  else
+    log_test "FAIL" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)" "$(tr '\n' '|' <<<"$out" | cut -c1-600)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # Python, not shell
+test_client_signals_and_paths() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "client: early Ctrl-C, socket paths, key files, ssh identity (python3 not installed)"
+    return
+  fi
+  local t r="" out rc client="$SCRIPT_DIR/../server/dcvm-client.py"
+  t=$(mktemp -d)
+  # Ctrl-C while the client imports signal's own imports.
+  out=$(DCVM_SOCKET="$t/none.sock" timeout 30 python3 -I -S -c '
+import posix, sys
+class Interrupt:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name == "enum":
+            posix.kill(posix.getpid(), 2)
+sys.meta_path.insert(0, Interrupt)
+sys.argv = [sys.argv[1], "list", "--json"]
+exec(compile(open(sys.argv[0]).read(), sys.argv[0], "exec"), {"__name__": "__main__"})' "$client" 2>"$t/err" </dev/null)
+  rc=$?
+  [ "$rc" = 130 ] && [ "$out" = '{"api":1,"error":{"code":"interrupted","message":"interrupted before the command was sent"}}' ] &&
+    ! grep -q Traceback "$t/err" && r+="early-int "
+  mkdir -p "$t/closed" "$t/k/.ssh" "$t/w/.ssh"
+  mkfifo "$t/k/.ssh/id_ed25519.pub"
+  out=$(
+    timeout 60 python3 -I -S - "$client" "$t" 2>&1 <<'PY'
+import contextlib, fcntl, importlib.util, io, json, os, signal, subprocess, sys, time
+spec = importlib.util.spec_from_file_location("dcvm_client", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+t = sys.argv[2]
+def captured(fn):
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            fn()
+    except SystemExit as e:
+        return e.code, out.getvalue(), err.getvalue()
+c.JSON = True
+rc, out, _ = captured(lambda: c.fail("bad \x1b[2J name"))
+print("envelope", rc, json.loads(out)["error"]["message"])
+c.JSON = False
+os.chmod(t + "/closed", 0)
+c.SOCKET = t + "/closed/dcvm.sock"
+rc, _, err = captured(c.connect)
+print("untraversable", rc if os.getuid() else 70, "dcvm group" not in err)
+c.SOCKET = "/" + "a" * 300
+rc, _, err = captured(c.connect)
+print("long", rc, "None" not in err)
+os.environ["HOME"] = t + "/k"
+print("fifo-key", c.public_key() is None)
+os.environ["HOME"] = t + "/w"
+held = open(t + "/w/.ssh/.dcvm-keygen.lock", "a")
+fcntl.flock(held, fcntl.LOCK_EX)
+p = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import importlib.util, sys\n"
+                      "spec = importlib.util.spec_from_file_location('c', sys.argv[1])\n"
+                      "c = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(c)\nc.public_key()", sys.argv[1]],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1)
+p.send_signal(signal.SIGINT)
+try:
+    print("lock-int", p.wait(10))
+except subprocess.TimeoutExpired:
+    p.kill()
+    print("lock-int hung")
+PY
+  )
+  [ "$(sed -n 's/^envelope //p' <<<"$out")" = "2 bad ?[2J name" ] && r+="envelope "
+  [ "$(sed -n 's/^untraversable //p' <<<"$out")" = "70 True" ] && [ "$(sed -n 's/^long //p' <<<"$out")" = "70 True" ] && r+="paths "
+  [ "$(sed -n 's/^fifo-key //p' <<<"$out")" = True ] && [ "$(sed -n 's/^lock-int //p' <<<"$out")" = 130 ] && r+="key-int "
+  chmod 700 "$t/closed"
+  mkdir -p "$t/h"
+  out=$(
+    eval "$(sed -n '/^ssh_opts()/,/^}/p' "$SCRIPT_DIR/../core/connect.sh")"
+    HOME="$t/h"
+    ssh_opts | grep -c IdentityFile
+    : >"$t/h/.ssh/id_ed25519"
+    : >"$t/h/.ssh/id_rsa"
+    ssh_opts | grep IdentityFile
+  )
+  [ "$out" = $'0\nIdentityFile='"$t"$'/h/.ssh/id_ed25519\nIdentityFile='"$t/h/.ssh/id_rsa" ] && r+="identity "
+  if [ "$r" = "early-int envelope paths key-int identity " ]; then
+    log_test "PASS" "client: Ctrl-C during its first imports exits 130 with the interrupted error; --json messages have no control characters; socket path errors say what is wrong; a FIFO key or a held key lock doesn't block Ctrl-C; ssh/exec/cp use the keys under \$HOME/.ssh (#215 #243)"
+  else
+    log_test "FAIL" "client: Ctrl-C during its first imports exits 130 with the interrupted error; --json messages have no control characters; socket path errors say what is wrong; a FIFO key or a held key lock doesn't block Ctrl-C; ssh/exec/cp use the keys under \$HOME/.ssh (#215 #243)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-400) | $(head -c 300 "$t/err")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317 # stubs run in subshells
 test_json_only_where_supported() {
   if ! command -v python3 >/dev/null 2>&1; then
@@ -10005,6 +10179,8 @@ test_common_functions() {
   test_busy_and_protected_statuses
   test_server_numbers_and_restore_target
   test_idempotent_socket
+  test_server_expired_and_races
+  test_client_signals_and_paths
   test_fix_lock_definition
   test_create_os_choice_and_batch
   test_storage_cleanup_reports

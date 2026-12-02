@@ -1,21 +1,23 @@
 """dcvm client: runs as the user and hands the command to the dcvm socket."""
 
-import signal
+import _signal
 
-# A KeyboardInterrupt before talk() takes over would print a traceback; main() checks this before sending.
+# A KeyboardInterrupt before talk() takes over would print a traceback (main() checks this); _signal is built in, signal imports enum first.
 EARLY_INT = []
-signal.signal(signal.SIGINT, lambda _sig, _frame: EARLY_INT.append(1))
+_signal.signal(_signal.SIGINT, lambda _sig, _frame: EARLY_INT.append(1))
 
 import fcntl
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import struct
 import subprocess
 import sys
 import tarfile
+import time
 
 # Started with stdin, stdout or stderr closed: /dev/null takes that number, so the socket or a file can't.
 for _n, _name in enumerate(("stdin", "stdout", "stderr")):
@@ -49,7 +51,7 @@ def emit(stream, text):
 
 def envelope(code, msg):
     # Compact, so a user's output through the socket is byte for byte root's local output.
-    emit(sys.stdout, json.dumps({"api": API, "error": {"code": code, "message": msg}}, separators=(",", ":")))
+    emit(sys.stdout, json.dumps({"api": API, "error": {"code": code, "message": shown(msg)}}, separators=(",", ":")))
 
 
 def shown(msg):
@@ -206,8 +208,10 @@ def backup_id(path):
 def read_key(ssh):
     for name in ("id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"):
         try:
-            with open(os.path.join(ssh, name)) as f:
-                return f.read(16384).strip()
+            # O_NONBLOCK so a FIFO can't hang us; only a regular file is a key.
+            with open(os.open(os.path.join(ssh, name), os.O_RDONLY | os.O_NONBLOCK)) as f:
+                if stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    return f.read(16384).strip()
         except OSError:
             continue
     return None
@@ -218,16 +222,25 @@ def public_key():
     key = os.path.join(ssh, "id_ed25519")
     try:
         os.makedirs(ssh, mode=0o700, exist_ok=True)
-        lock = open(os.path.join(ssh, ".dcvm-keygen.lock"), "a")
-        # Creates started together must not each make a key, nor read a .pub that ssh-keygen is still writing.
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock = open(os.open(os.path.join(ssh, ".dcvm-keygen.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK, 0o600), "a")
     except OSError:
         return read_key(ssh)
     with lock:
+        # Creates started together must not each make a key, nor read a .pub still being written; polled, so Ctrl-C still works.
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if EARLY_INT:
+                    fail("interrupted before the command was sent", "interrupted")
+                time.sleep(0.1)
+            except OSError:
+                return read_key(ssh)
         found = read_key(ssh)
         if found is not None:
             return found
-        if os.path.exists(key):
+        if os.path.lexists(key) or os.path.lexists(key + ".pub"):
             emit(sys.stderr, "dcvm: %s has no readable .pub file; the VM gets no SSH key of yours" % key)
             return None
         try:
@@ -264,6 +277,8 @@ def recv_exact(conn, n):
 def main(argv):
     global JSON
     JSON = "--json" in argv
+    if EARLY_INT:
+        fail("interrupted before the command was sent", "interrupted")
     argv, secrets = pull_secrets(argv)
     files = Files()
     argv = attach_files(argv, files)
@@ -296,6 +311,8 @@ def connect():
     except OSError as e:
         try:
             other = not stat.S_ISSOCK(os.stat(SOCKET).st_mode)
+        except PermissionError:
+            fail("cannot reach %s: a folder on that path is closed to you" % where, "service-unavailable")
         except OSError:
             other = False
         if other:
@@ -304,7 +321,7 @@ def connect():
             fail("the dcvm service is not running (%s missing); ask an admin to run: sudo dcvm doctor --fix" % where, "service-unavailable")
         if isinstance(e, PermissionError):
             fail("you are not in the dcvm group (or haven't logged in again since being added); ask an admin: sudo dcvm user add %s" % os.environ.get("USER", "<you>"), "denied")
-        fail("cannot reach the dcvm service at %s: %s; ask an admin to run: sudo dcvm doctor --fix" % (where, e.strerror), "service-unavailable")
+        fail("cannot reach the dcvm service at %s: %s; ask an admin to run: sudo dcvm doctor --fix" % (where, e.strerror or e), "service-unavailable")
     return conn
 
 
