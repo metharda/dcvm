@@ -18,6 +18,8 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 
 ### Added
 
+- docs/compatibility.md: what stays stable through 1.x (commands, flags, `--json` fields, exit statuses, error codes, config keys, on-disk layout, socket protocol) and how something is deprecated (#202)
+- docs/non-goals.md: what dcvm deliberately does not do (#205)
 - `dcvm ttl <vm> <90m|2h|3d>` renews a VM's expiry from now, `dcvm ttl <vm> off` removes it and `dcvm ttl <vm>` shows it (`--json` too); users can do this on their own VMs (#206)
 - `max_ttl` in `/etc/dcvm/limits.conf` (global or `user.<name>.max_ttl`, e.g. `7d`): users' VMs then need a `--ttl` of at most that, renewals are capped and `dcvm ttl <vm> off` is refused (#206)
 - Every `--json` output carries `"api": 1`; `dcvm version --json` prints the version, the API level and the optional features (`extensions`) (#203)
@@ -120,6 +122,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 
 ### Security
 
+- docs/security.md says what isolation doesn't cover: any account on the host can connect to every VM, and libvirt's own files and the process list name VMs (#227)
 - A VM whose SSH never answers no longer keeps the first cloud-init seed (password hashes, keys) attached: dcvm swaps in the copy without `user-data` after 30 minutes anyway (#211)
 - VMs of different owners can no longer reach each other on the dcvm network, at the IP or the Ethernet level; a user's own VMs, and root's, still reach each other. Every VM gets a libvirt network filter that also stops it from using another address (IP, MAC or ARP) than its own. `self-update`, the installer and `dcvm doctor --fix` put existing VMs under it; a running VM on DHCP has its link cut for 5 seconds then (#208)
 - A backup a user restores as a new VM (or under the name of their VM the reaper deleted) expires after their `max_ttl` instead of never; an in-place restore keeps the VM's expiry (#224)
