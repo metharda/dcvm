@@ -1128,7 +1128,7 @@ restore_disk_base() {
     fi
     sha256=$(sed -n 's/^sha256=//p' "$record" 2>/dev/null | head -1)
     # A root-owned copy, checked after copying: a hard link would leave the caller owning a shared build.
-    cur=$(mktemp "$(builds_dir)/.base-XXXXXX") && cp --sparse=always "$RESTORE_BASE" "$cur" && chmod 0644 "$cur" || {
+    cur=$(mktemp "$(builds_dir)/.fetch.base-XXXXXX") && cp --sparse=always "$RESTORE_BASE" "$cur" && chmod 0644 "$cur" || {
       rm -f "$cur"
       print_error "--base: could not copy the file into $(builds_dir)"
       return 1
@@ -1984,6 +1984,7 @@ main() {
         RESTORE_BASE="${1#*=}"
       fi
       [ -n "$RESTORE_BASE" ] && [[ "$RESTORE_BASE" != -* ]] || need_value --base
+      [ -f "$RESTORE_BASE" ] || die invalid-argument "--base: no such file: $RESTORE_BASE"
       shift
       ;;
     --full)

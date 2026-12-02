@@ -1,5 +1,6 @@
 """dcvm socket server: policy for one connection; the Bash modules do the work."""
 
+import errno
 import fcntl
 import grp
 import json
@@ -1024,6 +1025,7 @@ def say(fd, text, req):
 
 
 WRITING = False
+WRITE_ERRNO = 0
 
 
 def _alarm(_sig, _frame):
@@ -1034,7 +1036,7 @@ def _alarm(_sig, _frame):
 
 def write_some(fd, data):
     # The caller's descriptor stays blocking (its flags are shared with the caller), so an alarm bounds a stuck write.
-    global WRITING
+    global WRITING, WRITE_ERRNO
     signal.signal(signal.SIGALRM, _alarm)
     signal.setitimer(signal.ITIMER_REAL, WRITE_TIMEOUT)
     try:
@@ -1043,7 +1045,8 @@ def write_some(fd, data):
             return os.write(fd, data[:4096])
         finally:
             WRITING = False
-    except OSError:
+    except OSError as e:
+        WRITE_ERRNO = e.errno
         return None
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
@@ -1145,7 +1148,8 @@ def run_module(ctx, conn, argv, req, fds):
             if o[2] and o[1] in writable:
                 n = write_some(o[1], o[2])
                 if n is None:
-                    lost = lost or o[1] == fds.get("stdout")
+                    if not lost and o[1] == fds.get("stdout"):
+                        lost = "pipe" if WRITE_ERRNO == errno.EPIPE else "full"
                     o[1] = None
                     o[2].clear()
                 else:
@@ -1183,6 +1187,9 @@ def run_module(ctx, conn, argv, req, fds):
         os.unlink(cancel)
     except FileNotFoundError:
         pass
+    if rc == 0 and lost == "pipe":
+        # A reader that quit early (dcvm list | head -1): the 141 root's own dcvm gets from SIGPIPE, without a message.
+        return 141
     if rc == 0 and lost:
         # A caller whose output was lost (stdout closed or full) must not read success.
         say(fds.get("stderr"), "the output could not be written (stdout is closed or full)", req)
@@ -1243,7 +1250,7 @@ def handle(conn):
         out = fdmap_get(req, files, "stdout")
         rc = 0
         if out is not None and write_some(out, (json.dumps({"api": API, "name": str(e), "deleted": False}, separators=(",", ":")) + "\n").encode()) is None:
-            rc = 1
+            rc = 141 if WRITE_ERRNO == errno.EPIPE else 1
         audit(ctx, argv, "allow", rc=rc, started=started)
         send(conn, {"v": PROTOCOL, "exit": rc})
     except Denied as e:
@@ -1279,7 +1286,7 @@ def admin_argv(ctx, argv):
                 # Root reopens it by path, so only a file the caller opened for reading may count.
                 flags = fcntl.fcntl(fd, fcntl.F_GETFL)
                 if not stat.S_ISREG(st.st_mode) or flags & getattr(os, "O_PATH", 0) or (flags & os.O_ACCMODE) == os.O_WRONLY:
-                    raise Denied("import reads a regular file you opened for reading", "invalid-argument")
+                    raise Denied("%s reads a regular file you opened for reading" % ("restore --base" if final[i - 1] == "--base" else "import"), "invalid-argument")
                 final[i] = "/proc/self/fd/%d" % fd
                 ctx.setdefault("keep_fds", []).append(fd)
             else:
@@ -1342,7 +1349,12 @@ def execute(ctx, conn, argv, req, fds):
     try:
         if reserve and not retry:
             # Before the VM's lock too, so asking for a taken name never holds up its owner.
-            name_taken(vm)
+            try:
+                name_taken(vm)
+            except Denied as e:
+                # The owner's same create recorded itself during this check; it is settled under the lock below.
+                if e.code != "exists" or not own_retry(ctx, vm, False):
+                    raise
         if vm:
             # Sorted, so two commands naming the same VMs can't each hold one the other waits for.
             for name in [ctx["lock"]] if ctx.get("lock") else ["vm-" + n for n in sorted(ctx.get("vms") or [vm])]:

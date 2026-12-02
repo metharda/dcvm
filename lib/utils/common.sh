@@ -1328,7 +1328,7 @@ validate_username() {
     return 1
   fi
   # Accounts the cloud images already have: cloud-init leaves them without a login shell.
-  if [[ "$username" =~ ^(daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|gnats|nobody|sshd|messagebus|syslog|uuidd|tss|polkitd|dnsmasq|tcpdump|landscape|pollinate|lxd|usbmux|chrony|ftp|http|dbus|adm|halt|shutdown|operator|_apt|_rpc|_chrony|systemd-.*)$ ]]; then
+  if [[ "$username" =~ ^(daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|gnats|nobody|sshd|messagebus|syslog|uuidd|tss|polkitd|dnsmasq|tcpdump|landscape|pollinate|lxd|usbmux|chrony|ftp|http|dbus|adm|halt|shutdown|operator|_apt|_rpc|_chrony|fwupd-refresh|alpm|statd|rpc|rpcuser|systemd-.*)$ ]]; then
     return 1
   fi
   return 0
@@ -1699,7 +1699,7 @@ ip_held_by_other_vm() {
 }
 
 # Fixed UUIDs: libvirt refuses a filter redefined under its name with a new one.
-# No inbound ESTABLISHED rule: libvirt's reverse of the out rule takes replies to the VM's own connections only (ctdir).
+# ESTABLISHED is outbound only: ebiptables drops a VM's replies without it, and an inbound one kept sessions that slipped in.
 define_vm_filters() {
   local t f rc=0
   t=$(mktemp -d) || return 1
@@ -1750,6 +1750,9 @@ define_vm_filters() {
   <filterref filter='dcvm-private-arp'/>
   <rule action='accept' direction='out' priority='100'>
     <all/>
+  </rule>
+  <rule action='accept' direction='out' priority='200'>
+    <all state='ESTABLISHED'/>
   </rule>
   <rule action='accept' direction='in' priority='250'>
     <all srcmacaddr='$DCVM_GW_MAC' state='RELATED'/>
@@ -2270,7 +2273,7 @@ wait_for_vm() {
     # The service makes it when a caller without a terminal goes away.
     [ ! -e "${DCVM_CANCEL_FILE:-}" ] || return 1
     # Nothing starts it meanwhile: a create retry holds the VM's lock while it waits.
-    case "$(get_vm_state "$vm")" in "shut off" | crashed | not-found) return 1 ;; esac
+    case "$(get_vm_state "$vm")" in "shut off" | crashed) return 1 ;; esac
     ip=$(get_vm_ip "$vm")
     if valid_vm_ip "$ip" && timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/22"' _ "$ip" 2>/dev/null; then
       echo "$ip"

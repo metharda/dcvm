@@ -1676,7 +1676,7 @@ report_vm() {
       ready=false WAIT_FAILED=true
       if [ -e "${DCVM_CANCEL_FILE:-}" ]; then
         ui_step warn "Ready" "Stopped waiting: the command was cancelled; the VM exists (dcvm info $VM_NAME)"
-      elif state=$(get_vm_state "$VM_NAME") && [ "$state" != running ]; then
+      elif state=$(get_vm_state "$VM_NAME") && { [ "$state" = "shut off" ] || [ "$state" = crashed ]; }; then
         ui_step warn "Ready" "$VM_NAME is $state, so SSH cannot answer; start it with dcvm start $VM_NAME"
       else
         ui_step warn "Ready" "SSH did not answer within 10 minutes; the VM exists (dcvm info $VM_NAME)"

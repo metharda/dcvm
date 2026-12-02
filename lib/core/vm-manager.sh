@@ -106,7 +106,11 @@ start_vms() {
       return 0
     fi
     run_on_vms "Starting VMs" start "started" "$vms" || rc=1
-    echo -e "  ${DIM}They boot in under a minute; then $(ports_hint) makes them reachable from other machines.${NC}"
+    if read_port_mappings 2>/dev/null | awk -v vms=" $(tr '\n' ' ' <<<"$vms")" 'index(vms, " " $1 " ") { f = 1 } END { exit !f }'; then
+      echo -e "  ${DIM}They boot in under a minute; their port forwards: dcvm network ports show${NC}"
+    else
+      echo -e "  ${DIM}They boot in under a minute; then $(ports_hint) makes them reachable from other machines.${NC}"
+    fi
     echo ""
     return $rc
   else

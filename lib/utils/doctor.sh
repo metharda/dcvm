@@ -261,11 +261,16 @@ check_network() {
   elif $FIX && setup_vm_isolation; then
     # Always re-derived with --fix: a filter can be there with parameters from before a change.
     report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
-  elif [ -z "$bare" ] && bridge_filtering_on && grep -qw dcvm-private <<<"$filters" && grep -qw dcvm-shared <<<"$filters"; then
+  elif [ -z "$bare" ] && bridge_filtering_on && vm_filters_defined "$filters"; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
   else
     report fail "VM isolation" "$([ -n "$bare" ] && echo "no owner filter on $bare: other users' VMs can reach them" || echo "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule or $DCVM_BRIDGE_SCRIPT missing or changed, that script or its folder writable by others than root, or dcvm's filters missing"): --fix sets it up"
   fi
+}
+
+# Whole names: grep -w took dcvm-shared-arp for dcvm-shared.
+vm_filters_defined() {
+  [ "$(awk '$2 ~ /^dcvm-(private|shared|mac|shared-arp)$/' <<<"$1" | wc -l)" -eq 4 ]
 }
 
 # The deleted base file a running VM still has open, if any: after a

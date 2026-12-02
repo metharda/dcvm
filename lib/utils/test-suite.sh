@@ -5368,9 +5368,12 @@ test_stopped_vms_and_lifecycle_args() {
     read_port_mappings() { echo 'db 10.10.10.51 2222 8082'; }
     get_host_ip() { echo 192.0.2.1; }
     start_vms web
+    vms_in_state() { printf 'db\nweb\n'; }
+    run_on_vms() { :; }
+    start_vms --all
     show_enhanced_console 2>&1
   )
-  grep -q 'Port forwards.*1 VM ' <<<"$out" && grep -q 'its port forwards: dcvm network ports show' <<<"$out" &&
+  grep -q 'Port forwards.*1 VM ' <<<"$out" && grep -q 'its port forwards: dcvm network ports show' <<<"$out" && grep -q 'their port forwards: dcvm network ports show' <<<"$out" &&
     grep -q 'dcvm network ports add web makes it' <<<"$out" && grep -q 'No port mappings yet' <<<"$out" && ! grep -q CONSOLE <<<"$out" && r+="user-hints "
 
   out=$(
@@ -6369,6 +6372,22 @@ test_base_builds() {
   rm -rf "$t"
 }
 
+test_doctor_vm_filters() {
+  local r
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    l=$' UUID   Name\n---\n'
+    vm_filters_defined "$l 1  dcvm-private"$'\n'" 2  dcvm-shared"$'\n'" 3  dcvm-mac"$'\n'" 4  dcvm-shared-arp" && echo all
+    vm_filters_defined "$l 1  dcvm-private"$'\n'" 3  dcvm-mac"$'\n'" 4  dcvm-shared-arp" || echo no-shared
+    vm_filters_defined "$l 1  dcvm-private"$'\n'" 2  dcvm-shared" || echo no-mac
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "all no-shared no-mac " ]; then
+    log_test "PASS" "doctor's isolation check needs each of dcvm's filters by its whole name (#208)"
+  else
+    log_test "FAIL" "doctor's isolation check needs each of dcvm's filters by its whole name (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+}
+
 test_doctor_report() {
   local out
   out=$(
@@ -6600,8 +6619,9 @@ if refs("dcvm-base") == ["clean-traffic", "dcvm-hairpin", "dcvm-mac"] and refs("
     ok.append("tree")
 p = rules("dcvm-private")
 # nftables nwfilter (libvirt on Arch, Fedora) filters the host's own frames too: the host must open connections.
+# ebiptables drops a VM's replies to connections others opened without the outbound ESTABLISHED rule.
 if ("accept", "in", None, '<all srcmacaddr="$DCVM_PEERS" />') in p and ("accept", "in", None, '<all srcmacaddr="$DCVM_GW_MAC" />') in p and p[-1][:3] == ("drop", "in", "false") and \
-        ("accept", "out", None, "<all />") in p:
+        ("accept", "out", None, "<all />") in p and ("accept", "out", None, '<all state="ESTABLISHED" />') in p:
     ok.append("private")
 # An inbound ESTABLISHED accept without a MAC kept a connection that slipped in while update-device re-instantiated the filter.
 if not [x for x in p if x[0] == "accept" and x[1] in ("in", "inout") and "srcmacaddr" not in x[3]]:
@@ -7905,12 +7925,15 @@ test_wait_gives_up_on_stopped_vm() {
     sleep() { exit 3; }
     (wait_for_vm web 600)
     echo "wait=$?"
+    # virsh failing once (libvirtd restarting) must not end the wait.
+    (get_vm_state() { echo not-found; } && wait_for_vm web 600)
+    echo "blip=$?"
     echo "create=$( (source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1 && get_vm_state() { echo "shut off"; } && sleep() { exit 3; } &&
       FLAG_WAIT=true FLAG_JSON=false VM_NAME=web && report_vm false) 2>&1 | grep -c 'web is shut off, so SSH cannot answer; start it with dcvm start web')"
     echo "iso=$( (source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1 && get_vm_state() { echo "shut off"; } && sleep() { exit 3; } &&
       WAIT=true JSON=false VM_NAME=web VM_CREATED=false && print_result) 2>&1 | grep -c 'web is shut off, so SSH cannot answer; start it with dcvm start web')"
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "wait=1 create=1 iso=1 " ]; then
+  if [ "$(tr '\n' ' ' <<<"$r")" = "wait=1 blip=3 create=1 iso=1 " ]; then
     log_test "PASS" "create --wait and create-iso --wait give up at once on a VM that is not running and say to start it (#215)"
   else
     log_test "FAIL" "create --wait and create-iso --wait give up at once on a VM that is not running and say to start it (#215)" "$(tr '\n' ' ' <<<"$r")"
@@ -8443,7 +8466,7 @@ test_backup_restore_base_checked() {
   sed -i '/^sha256=/d' "$rec"
   rm -rf "$t/storage/templates/builds"
   base "$t/bad.img" && r+="no-sha-accepted "
-  for a in "--base" "--base=" "--base -y" "--base=-y"; do
+  for a in "--base" "--base=" "--base -y" "--base=-y" "--base $t/missing.img"; do
     # shellcheck disable=SC2086 # one word or two
     (load_backup_sh_for_test "$t" && main restore vm1 latest $a) >/dev/null 2>&1
     [ $? = 2 ] || r+="accepted:$a "
@@ -9965,15 +9988,24 @@ real_lock = s.lock
 def racing(name):
     fd = real_lock(name)
     # The first create finishes while this one waits for the VM's lock.
-    if name in ("vm-race", "vm-race2"):
-        vm(name[3:], owner=4242 if name == "vm-race" else 1, spec="os=4")
+    if name in ("vm-race", "vm-race2", "vm-race3"):
+        vm(name[3:], owner=1 if name == "vm-race2" else 4242, spec="os=4")
     return fd
 s.lock = racing
+real_known, seen = s.domain_known, []
+def known(name):
+    # The owner's first create records itself while this one checks the name before any lock.
+    if name == "race3" and not seen:
+        seen.append(name)
+        vm("race3", state="creating")
+        return False
+    return real_known(name)
+s.domain_known = known
 def create(name):
     ctx = user()
     return code(s.execute, ctx, None, ["create"] + s.parse_create(ctx, [name, "-f"], False), {}, {}), ctx.get("retry")
-print("race", create("race"), create("race2"))
-s.lock = real_lock
+print("race", create("race"), create("race2"), create("race3"))
+s.lock, s.domain_known = real_lock, real_known
 print("admin-first", du(["create", "-c", "0", "a1x,b2x"]), du(["create-iso", "--iso", "fd:9", "a1x,b2x"]), du(["fix-lock", "--all", "--json"]),
       du(["backup", "delete", "--all", "--json"]), du(["create", "-k", "nginx,curl", "web"]))
 m, sl = os.openpty()
@@ -9997,10 +10029,20 @@ r, w = os.pipe()
 os.close(r)
 conn, peer = socket.socketpair()
 print("lost-output", real_run(user(), conn, ["-c", "echo hi"], {}, {"stdout": w, "stderr": null}),
-      real_run(user(), conn, ["-c", "echo hi"], {}, {"stdout": null, "stderr": null}))
+      real_run(user(), conn, ["-c", "echo hi"], {}, {"stdout": null, "stderr": null}),
+      real_run(user(), conn, ["-c", "echo hi"], {}, {"stdout": os.open("/dev/full", os.O_WRONLY), "stderr": null}))
+def absent(out):
+    a, b = socket.socketpair()
+    d = json.dumps({"v": 2, "argv": ["delete", "nosuch", "--yes", "--json"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+    a.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("3i", null, out, null))])
+    s.handle(b)
+    return json.loads(a.recv(65536)[4:])["exit"]
+r, w = os.pipe()
+os.close(r)
+print("absent", absent(w), absent(os.open("/dev/full", os.O_WRONLY)), absent(null))
 PY
   )
-  if [ "$out" = $'expired denied denied denied denied allowed allowed allowed allowed\nrestore-yes invalid-argument:True allowed allowed not-found:False allowed\nrace (\'allowed\', True) (\'exists\', False)\nadmin-first denied:False denied:False denied:False denied:False allowed\ncolour plain plain colour\nerror-field True\nlost-output 1 0' ]; then
+  if [ "$out" = $'expired denied denied denied denied allowed allowed allowed allowed\nrestore-yes invalid-argument:True allowed allowed not-found:False allowed\nrace (\'allowed\', True) (\'exists\', False) (\'allowed\', True)\nadmin-first denied:False denied:False denied:False denied:False allowed\ncolour plain plain colour\nerror-field True\nlost-output 141 0 1\nabsent 141 1 0' ]; then
     log_test "PASS" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)"
   else
     log_test "FAIL" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)" "$(tr '\n' '|' <<<"$out" | cut -c1-600)"
@@ -10384,6 +10426,7 @@ test_common_functions() {
   run_test_expect_fail "validate_username (capital letter, as the service refuses)" "validate_username 'Dev9'"
   run_test_expect_fail "validate_username (system account in the image)" "validate_username 'daemon'"
   run_test_expect_fail "validate_username (systemd account in the image)" "validate_username 'systemd-network'"
+  run_test_expect_fail "validate_username (an account dcvm's packages add)" "validate_username 'statd'"
   run_test "validate_password (valid 8char)" "validate_password 'password123'"
   run_test "validate_password (valid long)" "validate_password 'verylongpassword123'"
   run_test "validate_password (valid min 4char)" "validate_password 'abcd'"
@@ -10517,6 +10560,7 @@ test_common_functions() {
   test_iso_and_display_safety
   test_base_builds
   test_doctor_report
+  test_doctor_vm_filters
   test_doctor_lock_checks
   test_doctor_fix_guards
   test_reap_needs_libvirt
