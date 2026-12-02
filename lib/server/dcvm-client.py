@@ -52,8 +52,13 @@ def envelope(code, msg):
     emit(sys.stdout, json.dumps({"api": API, "error": {"code": code, "message": msg}}, separators=(",", ":")))
 
 
+def shown(msg):
+    # Messages echo arguments: no escape sequences reach the terminal (print_error's rule).
+    return re.sub("[\x00-\x1f\x7f]", "?", msg)
+
+
 def fail(msg, code="invalid-argument"):
-    emit(sys.stderr, "error: %s" % msg)
+    emit(sys.stderr, "error: %s" % shown(msg))
     if JSON:
         envelope(code, msg)
     sys.exit(EXIT[code])
@@ -326,6 +331,8 @@ def talk(data, files, conn):
         else:
             if files.rename and os.path.exists(files.rename[0]):
                 os.unlink(files.rename[0])
+            if JSON:
+                envelope("interrupted", "interrupted")
             os._exit(130)
 
     def on_term(sig, _frame):
@@ -334,6 +341,9 @@ def talk(data, files, conn):
     signal.signal(signal.SIGINT, on_int)
     signal.signal(signal.SIGTERM, on_term)
     signal.signal(signal.SIGHUP, on_term)
+    if EARLY_INT:
+        # Ctrl-C after main() last looked, before on_int took over: the command is sent, so cancel it.
+        on_int(signal.SIGINT, None)
     try:
         head = recv_exact(conn, 4)
         resp = json.loads(recv_exact(conn, struct.unpack(">I", head)[0]).decode())
@@ -347,7 +357,7 @@ def talk(data, files, conn):
         fail("the dcvm service is older than this dcvm client (it does not speak protocol %d); "
              "ask an admin to update it: sudo dcvm self-update" % PROTOCOL, "version-mismatch")
     if (rc == 70 or resp.get("show")) and resp.get("error"):
-        emit(sys.stderr, "error: %s" % resp["error"])
+        emit(sys.stderr, "error: %s" % shown(str(resp["error"])))
     code = resp.get("code") if resp.get("code") in EXIT else None
     if JSON and code:
         envelope(code, str(resp.get("error") or code))

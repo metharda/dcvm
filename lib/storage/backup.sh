@@ -1990,9 +1990,9 @@ main() {
   local VM_NAME="$2"
   local BACKUP_DATE="$3"
   if [[ ", $BACKUP_SUBCOMMANDS, " != *", $SUBCOMMAND, "* ]]; then
-    print_error "Unknown subcommand: $SUBCOMMAND"
+    print_error "Unknown subcommand: $SUBCOMMAND" invalid-argument
     echo "Valid subcommands: $BACKUP_SUBCOMMANDS"
-    exit 1
+    exit "$(error_status invalid-argument)"
   fi
 
   for cmd in virsh cp gzip gunzip wget qemu-img; do

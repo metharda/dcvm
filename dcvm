@@ -113,11 +113,20 @@ EOF
 
 # The command and its subcommands, as the server's SUBCOMMANDS walk names them.
 command_name() {
-  local name=$1
+  local name=$1 a subs
   shift
-  while [[ " network network:ports network:dhcp backup template mirror " == *" ${name// /:} "* && "${1:-}" =~ ^[a-z][a-z-]*$ ]]; do
-    name+=" $1"
-    shift
+  for a in "$@"; do
+    [ "$a" != --json ] || continue
+    case "$name" in
+    network) subs="show info status start stop restart leases bridge ip-forwarding ipfwd config ports dhcp vnc" ;;
+    "network ports") subs="setup show add remove rules apply clear test" ;;
+    "network dhcp") subs="show clear cleanup renew files" ;;
+    template | mirror) subs="list check best download status verify" ;;
+    backup) subs="create list delete restore export import ssh-setup troubleshoot" ;;
+    *) break ;;
+    esac
+    [[ " $subs " == *" $a "* ]] || break
+    name+=" $a"
   done
   echo "$name"
 }

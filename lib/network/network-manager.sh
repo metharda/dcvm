@@ -246,15 +246,15 @@ cmd_vnc() {
   local vm_name="${2:-}"
 
   if [ -z "$action" ] || [ -z "$vm_name" ] || [ $# -gt 2 ]; then
-    print_error "Usage: dcvm network vnc <enable|disable|status> <vm_name>"
-    exit 1
+    print_error "Usage: dcvm network vnc <enable|disable|status> <vm_name>" invalid-argument
+    exit "$(error_status invalid-argument)"
   fi
   case "$action" in
   enable | disable | status) ;;
   *)
-    print_error "Unknown action: $action"
+    print_error "Unknown action: $action" invalid-argument
     echo "Usage: dcvm network vnc <enable|disable|status> <vm_name>"
-    return 1
+    return "$(error_status invalid-argument)"
     ;;
   esac
 
@@ -446,9 +446,9 @@ main() {
     cmd_vnc "$@"
     ;;
   *)
-    print_error "Unknown network subcommand: $subcmd"
+    print_error "Unknown network subcommand: $subcmd" invalid-argument
     echo "Use: dcvm network help"
-    exit 1
+    exit "$(error_status invalid-argument)"
     ;;
   esac
 }

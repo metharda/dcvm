@@ -3283,10 +3283,27 @@ print(c.SOCKET)' "$client" 2>&1)" = /run/dcvm/dcvm.sock ] && r+="empty-socket "
   out=$(DCVM_PASSWORD=$(printf '%129s' x) run create x1x -f 2>&1)
   rc=$?
   [ "$rc" = 2 ] && grep -q 'DCVM_PASSWORD must be 4-128 characters' <<<"$out" && r+="env-password "
-  if [ "$r" = "full no-stderr empty-socket password env-password " ]; then
-    log_test "PASS" "client: a full stdout or closed stderr keeps the status, an empty DCVM_SOCKET is unset, passwords are 4-128 characters (#215)"
+  out=$(
+    timeout 30 python3 -I -S - "$client" "$t/hang.sock" <<'PY' 2>&1
+import os, signal, socket, subprocess, sys, time
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(sys.argv[2])
+srv.listen(1)
+p = subprocess.Popen([sys.executable, "-I", "-S", sys.argv[1], "list", "--json"], env=dict(os.environ, DCVM_SOCKET=sys.argv[2]),
+                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+conn = srv.accept()[0]
+conn.recv(65536)
+for _ in range(2):
+    time.sleep(0.5)
+    p.send_signal(signal.SIGINT)
+print(p.communicate(timeout=10)[0].decode().strip(), p.returncode)
+PY
+  )
+  [ "$out" = '{"api":1,"error":{"code":"interrupted","message":"interrupted"}} 130' ] && r+="second-int "
+  if [ "$r" = "full no-stderr empty-socket password env-password second-int " ]; then
+    log_test "PASS" "client: a full stdout or closed stderr keeps the status, an empty DCVM_SOCKET is unset, passwords are 4-128 characters, a second Ctrl-C under --json prints the interrupted error (#215)"
   else
-    log_test "FAIL" "client: a full stdout or closed stderr keeps the status, an empty DCVM_SOCKET is unset, passwords are 4-128 characters (#215)" "$r | $out"
+    log_test "FAIL" "client: a full stdout or closed stderr keeps the status, an empty DCVM_SOCKET is unset, passwords are 4-128 characters, a second Ctrl-C under --json prints the interrupted error (#215)" "$r | $out"
   fi
   rm -rf "$t"
 }
@@ -3791,16 +3808,44 @@ mine, theirs = socket.socketpair()
 resp = json.dumps({"v": 2, "exit": 0}).encode()
 theirs.sendall(struct.pack(">I", len(resp)) + resp)
 print(c.talk(b"{}", files, mine), sorted(os.listdir(out)))
+before = open(os.path.join(out, "vm1-20260101_120000.tar.gz"), "rb").read()
+newer = io.BytesIO()
+with tarfile.open(fileobj=newer, mode="w:gz") as tar:
+    for name, data in (("./manifest.txt", b"vm_name=vm1\nbackup_date=20260101_120000\n"), ("./vm1-disk-20260101_120000.qcow2", b"newer disk")):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(os.path.join(os.path.dirname(out), "srv.sock"))
+srv.listen(1)
+c.SOCKET = os.path.join(os.path.dirname(out), "srv.sock")
+if os.fork() == 0:
+    # The service's side: the package of the same backup again, written through the passed descriptor.
+    conn = srv.accept()[0]
+    _, anc, _, _ = conn.recvmsg(65536, socket.CMSG_SPACE(16 * 4))
+    fds = [fd for _, _, data in anc for fd in struct.unpack("%di" % (len(data) // 4), data)]
+    os.write(fds[-1], newer.getvalue())
+    conn.sendall(struct.pack(">I", len(resp)) + resp)
+    os._exit(0)
+try:
+    c.main(["backup", "export", "vm1", "latest", out])
+    rc = 0
+except SystemExit as e:
+    rc = e.code
+os.wait()
+again = open(os.path.join(out, "vm1-20260101_120000.tar.gz"), "rb").read()
+print("exists", rc == c.EXIT["exists"], again == before, sorted(os.listdir(out)))
 PY
     )
-    grep -qxF "['backup', 'export', 'vm1', 'latest', '--json'] None" <<<"$out" && grep -qxF "0 ['vm1-20260101_120000.tar.gz']" <<<"$out" && r+="client-names-by-id "
+    grep -qxF "['backup', 'export', 'vm1', 'latest', '--json'] None" <<<"$out" && grep -qxF "0 ['vm1-20260101_120000.tar.gz']" <<<"$out" &&
+      grep -qxF "exists True True ['vm1-20260101_120000.tar.gz']" <<<"$out" && r+="client-names-by-id "
   else
     r+="client-names-by-id "
   fi
   if [ "$r" = "bare-day-refused stable-id-shown manifest-first client-names-by-id " ]; then
-    log_test "PASS" "backup delete refuses a bare day with several backups (exit 2) and prints the stable id; a user's export of latest is named after the backup it holds, and --json is not taken as its folder (#243 #215)"
+    log_test "PASS" "backup delete refuses a bare day with several backups (exit 2) and prints the stable id; a user's export of latest is named after the backup it holds, and --json is not taken as its folder; a package of that backup already there is kept and the export exits 1 with no temp file left (#243 #215)"
   else
-    log_test "FAIL" "backup delete refuses a bare day with several backups (exit 2) and prints the stable id; a user's export of latest is named after the backup it holds, and --json is not taken as its folder (#243 #215)" "$r | $(tail -2 "$t/log" | tr '\n' ' ') | $(tr '\n' ' ' <<<"${out:-}" | cut -c1-300)"
+    log_test "FAIL" "backup delete refuses a bare day with several backups (exit 2) and prints the stable id; a user's export of latest is named after the backup it holds, and --json is not taken as its folder; a package of that backup already there is kept and the export exits 1 with no temp file left (#243 #215)" "$r | $(tail -2 "$t/log" | tr '\n' ' ') | $(tr '\n' ' ' <<<"${out:-}" | cut -c1-300)"
   fi
   rm -rf "$t"
 }
@@ -4099,7 +4144,8 @@ print(json.loads(s.recv(n))["exit"])' "$t/sock" "$@" 2>/dev/null | tail -1
   grep -q '"code":"denied"' <<<"$(ask delete --all --yes --json)" && grep -q "'fix-lock --all' needs a dcvm admin" <<<"$(ask fix-lock --all)" &&
     grep -q "'backup delete --all' needs a dcvm admin" <<<"$(ask backup delete --all --yes)" &&
     grep -q "'restore --base' needs a dcvm admin" <<<"$(ask backup restore web latest --base /etc/hostname)" &&
-    grep -q 'several VMs in one create need a dcvm admin' <<<"$(ask create a1x,b1x -f)" && r+="admin-forms "
+    grep -q 'several VMs in one create need a dcvm admin' <<<"$(ask create a1x,b1x -f)" &&
+    grep -q "'delete --all' needs a dcvm admin" <<<"$(ask delete -a --yes)" && r+="admin-forms "
   grep -q '"argv": \["backup", "restore", "web", "latest"\]' <<<"$(ask backup restore web "")" && r+="restore-empty "
   grep -q 'must look like 90m' <<<"$(ask ttl nosuchvm 2x --json)" && grep -q 'invalid VM name: ../evil' <<<"$(ask backup restore nosuch latest ../evil)" && r+="shape-first "
   # shellcheck disable=SC2046 # one argument per number
@@ -4254,11 +4300,30 @@ except BlockingIOError:
     sent = b""
 if rc == 130 and json.loads(out)["error"]["code"] == "interrupted" and not sent:
     print("client-early-int")
+answer(t + "/late.sock", {"v": 2, "exit": -15})
+c.SOCKET, c.JSON = t + "/late.sock", True
+rc, out, _ = captured(lambda: c.talk(b'{"v": 2}', c.Files(), c.connect()))
+if rc == 130 and json.loads(out)["error"]["code"] == "interrupted":
+    print("client-late-int")
+answer(t + "/esc.sock", {"v": 2, "exit": 2, "code": "invalid-argument", "error": "unexpected argument: \x1b]0;x\x07", "show": True})
+c.SOCKET, c.JSON = t + "/esc.sock", False
+rc, _, err = captured(lambda: c.talk(b'{"v": 2}', c.Files(), c.connect()))
+rc2, _, err2 = captured(lambda: c.fail("cannot open ISO \x1b[2J"))
+r, w = os.pipe()
+s.say(w, "unexpected argument: \x1b[2J\n")
+said = os.read(r, 4096)
+if rc == 2 and "argument: ?]0;x?" in err and rc2 == 2 and "ISO ?[2J" in err2 and b"\x1b" not in said and b"argument: ?[2J?" in said:
+    print("no-escapes")
+try:
+    s.decide_user({"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}, ["backup", "export", "nosuch", "bad", "fd:3"])
+except s.Denied as e:
+    if str(e) == "invalid backup id":
+        print("export-shape")
 PY
   )
-  for w in create-release signal-rc client-int client-int-code client-group client-nokey client-refused-key client-not-socket client-early-int; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  for w in create-release signal-rc client-int client-int-code client-group client-nokey client-refused-key client-not-socket client-early-int client-late-int no-escapes export-shape; do grep -qx "$w" <<<"$out" && r+="$w "; done
   echo "$out" >>"$t/answers"
-  local want="list create reserved graphics os-path foreign own yes-needed delete origin backup-prefix backup-delete restore-id restore-quota export-full export-fd secret-forms arg-order help-deny admin-forms restore-empty shape-first arg-limits env-user admin-only iso-fd quota password-rule iso-unreadable audit no-group admin env-admin admin-key admin-leftover create-release signal-rc client-int client-int-code client-group client-nokey client-refused-key client-not-socket client-early-int "
+  local want="list create reserved graphics os-path foreign own yes-needed delete origin backup-prefix backup-delete restore-id restore-quota export-full export-fd secret-forms arg-order help-deny admin-forms restore-empty shape-first arg-limits env-user admin-only iso-fd quota password-rule iso-unreadable audit no-group admin env-admin admin-key admin-leftover create-release signal-rc client-int client-int-code client-group client-nokey client-refused-key client-not-socket client-early-int client-late-int no-escapes export-shape "
   if [ "$r" = "$want" ]; then
     log_test "PASS" "socket server: roles, ownership, quotas, secrets, files and --yes enforced"
   else
@@ -8386,6 +8451,20 @@ test_group_help_and_json_names() {
   dm() { (eval "$(sed -n '/^command_name()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && route_command() { echo "ran $*"; } && main "$@") 2>/dev/null; }
   grep -qF '"message":"dcvm network ports show has no --json output"' <<<"$(dm network ports show --json)" || bad+="root ports name; "
   grep -qF '"message":"dcvm backup export has no --json output"' <<<"$(dm backup export web latest --json)" || bad+="root export name; "
+  grep -qF '"message":"dcvm network has no --json output"' <<<"$(dm network bogus --json)" &&
+    grep -qF '"message":"dcvm network ports show has no --json output"' <<<"$(dm network --json ports show)" || bad+="root walk is not the server's; "
+  for f in network-manager port-forward dhcp; do
+    # shellcheck disable=SC1090
+    (source "$SCRIPT_DIR/../network/$f.sh" && load_dcvm_config() { :; } && require_root() { :; } && check_dependencies() { :; } && main bogus) >/dev/null 2>&1
+    rc=$?
+    [ "$rc" = 2 ] || bad+="root $f bogus exits $rc; "
+  done
+  bash "$SCRIPT_DIR/../storage/backup.sh" bogus >/dev/null 2>&1 </dev/null
+  rc=$?
+  [ "$rc" = 2 ] || bad+="root backup bogus exits $rc; "
+  bash "$SCRIPT_DIR/mirror-manager.sh" bogus >/dev/null 2>&1 </dev/null
+  rc=$?
+  [ "$rc" = 2 ] || bad+="root template bogus exits $rc; "
   if command -v python3 >/dev/null 2>&1; then
     out=$(
       python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" <<'PY' 2>&1
@@ -8393,7 +8472,7 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location("srv", sys.argv[1])
 s = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(s)
-for argv in (["network", "ports", "show", "--json"], ["backup", "export", "web", "latest", "--json"], ["network", "vnc", "status", "web", "--json"]):
+for argv in (["network", "ports", "show", "--json"], ["backup", "export", "web", "latest", "--json"], ["network", "vnc", "status", "web", "--json"], ["network", "bogus", "--json"]):
     try:
         s.decide_user({"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}, argv)
         print("allowed")
@@ -8401,15 +8480,15 @@ for argv in (["network", "ports", "show", "--json"], ["backup", "export", "web",
         print(e)
 PY
     )
-    [ "$(tr '\n' '|' <<<"$out")" = "dcvm network ports show has no --json output|dcvm backup export has no --json output|dcvm network vnc has no --json output|" ] || bad+="server names: $out; "
+    [ "$(tr '\n' '|' <<<"$out")" = "dcvm network ports show has no --json output|dcvm backup export has no --json output|dcvm network vnc has no --json output|dcvm network has no --json output|" ] || bad+="server names: $out; "
   fi
   out=$(NO_COLOR=1 bash "$SCRIPT_DIR/mirror-manager.sh" status nosuchimg 2>&1)
   rc=$?
   [ "$rc" = 2 ] && grep -q 'Usage: dcvm template status' <<<"$out" || bad+="template status took an image ($rc); "
   if [ -z "$bad" ]; then
-    log_test "PASS" "bare groups and 'help' as a subcommand show the group's help (exit 0) without the socket; --json refusals name the subcommand for root and users; template status refuses an argument (#243)"
+    log_test "PASS" "bare groups and 'help' as a subcommand show the group's help (exit 0) without the socket; --json refusals name the subcommand alike for root and users; an unknown subcommand exits 2 for root as for users; template status refuses an argument (#243)"
   else
-    log_test "FAIL" "bare groups and 'help' as a subcommand show the group's help (exit 0) without the socket; --json refusals name the subcommand for root and users; template status refuses an argument (#243)" "$bad"
+    log_test "FAIL" "bare groups and 'help' as a subcommand show the group's help (exit 0) without the socket; --json refusals name the subcommand alike for root and users; an unknown subcommand exits 2 for root as for users; template status refuses an argument (#243)" "$bad"
   fi
   rm -rf "$t"
 }
@@ -9576,6 +9655,7 @@ test_exit_statuses_match_contract() {
   cv() { source "$SCRIPT_DIR/../core/create-vm.sh" && FORCE_MODE=true VM_OS=ubuntu24.04 MAX_VM_MEMORY=99999 MAX_VM_CPUS=99 && eval "$1"; }
   [ "$(st cv setup_user_account)$(st cv 'FLAG_PASSWORD=abc; setup_user_account')$(st cv 'FLAG_DISK_SIZE=5G; setup_vm_resources')" = 222 ] &&
     [ "$(st cv 'FLAG_DISK_SIZE=10G; setup_vm_resources')" = 0 ] && r+="create-args "
+  [ "$(st cv 'NETWORK_SUBNET=10.10.10 FLAG_STATIC_IP=10.10.11.5; setup_static_ip')$(st cv 'NETWORK_SUBNET=10.10.10 FLAG_STATIC_IP=10.10.10.1; setup_static_ip')$(st cv 'NETWORK_SUBNET=10.10.10 FLAG_STATIC_IP=10.10.10.255; setup_static_ip')$(st cv 'NETWORK_SUBNET=10.10.10 FLAG_STATIC_IP=10.10.10.05; setup_static_ip')" = 2222 ] && r+="static-ip "
   ci() { source "$SCRIPT_DIR/../core/custom-iso.sh" && NETWORK_SUBNET=10.10.10 DCVM_ERROR_FILE="$t/err" MEMORY=2048 CPUS=2 DISK_SIZE=20G STATIC_IP=$1 && validate_iso_options; }
   [ "$(st ci 10.10.11.5)" = 2 ] && grep -q 'not in subnet' "$t/err" && [ "$(st ci 10.10.10.255)" = 2 ] && grep -q broadcast "$t/err" &&
     [ "$(st ci 10.10.10.5)" = 0 ] && r+="iso-ip "
@@ -9650,7 +9730,7 @@ PY
   else
     r+="quota-order restore-order fds numbers malformed "
   fi
-  if [ "$r" = "connect status whoami version create-args iso-ip create-wired quota-77 quota-callers quota-order restore-order fds numbers malformed " ]; then
+  if [ "$r" = "connect status whoami version create-args static-ip iso-ip create-wired quota-77 quota-callers quota-order restore-order fds numbers malformed " ]; then
     log_test "PASS" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota (restores too), a wrong descriptor is invalid-argument, -m 0512 is -m 512, malformed requests are invalid-argument (#243)"
   else
     log_test "FAIL" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota (restores too), a wrong descriptor is invalid-argument, -m 0512 is -m 512, malformed requests are invalid-argument (#243)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"

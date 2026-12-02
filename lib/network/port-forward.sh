@@ -462,9 +462,9 @@ main() {
     ;;
   help | --help | -h) cmd_help ;;
   *)
-    print_error "Unknown command: $subcmd"
+    print_error "Unknown command: $subcmd" invalid-argument
     echo "Use: dcvm network ports help"
-    exit 1
+    exit "$(error_status invalid-argument)"
     ;;
   esac
 }

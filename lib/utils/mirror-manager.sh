@@ -977,9 +977,9 @@ EOF
     } | ui_help
     ;;
   *)
-    print_error "Unknown command: ${1:-}"
+    print_error "Unknown command: ${1:-}" invalid-argument
     echo "Use: dcvm template help"
-    exit 1
+    exit "$(error_status invalid-argument)"
     ;;
   esac
 }

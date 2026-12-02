@@ -607,6 +607,7 @@ compute_incremental_ip() {
 
 setup_static_ip() {
   if [ -n "$FLAG_STATIC_IP" ]; then
+    validate_ip_in_subnet "$FLAG_STATIC_IP" >&2 || exit "$(error_status invalid-argument)"
     claim_static_ip "$VM_NAME" "$FLAG_STATIC_IP" || exit 1
     [ "$FORCE_MODE" = true ] && print_info "Static IP: $FLAG_STATIC_IP" || print_success "Using static IP: $FLAG_STATIC_IP"
   elif [ "$FORCE_MODE" != true ]; then
