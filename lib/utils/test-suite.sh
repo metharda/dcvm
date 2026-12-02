@@ -5462,6 +5462,20 @@ test_vm_name_reserved() {
   fi
 }
 
+test_example_vm_names() {
+  local n bad="" names
+  names=$(grep -ohE 'dcvm (create|create-iso|delete|exec|ssh|info|ttl) [A-Za-z0-9_,-]+' "$SCRIPT_DIR/../agents.md" \
+    "$SCRIPT_DIR/../core/create-vm.sh" "$SCRIPT_DIR/../core/custom-iso.sh" | awk '{ gsub(",", "\n", $3); print $3 }')
+  for n in $names; do
+    [[ "$n" == -* ]] || validate_vm_name "$n" >/dev/null 2>&1 || bad+="$n "
+  done
+  if [ -n "$names" ] && [ -z "$bad" ]; then
+    log_test "PASS" "examples in dcvm help agents and create/create-iso --help use valid VM names (#245)"
+  else
+    log_test "FAIL" "examples in dcvm help agents and create/create-iso --help use valid VM names (#245)" "invalid: ${bad:-no examples found}"
+  fi
+}
+
 # shellcheck disable=SC2317 # stubs
 test_vm_ip_sources() {
   local out
@@ -9479,6 +9493,7 @@ test_common_functions() {
   test_ui_width_injection
   test_build_names_and_sums
   test_vm_name_reserved
+  test_example_vm_names
   test_vm_ip_sources
   test_network_trust
   test_delete_port_lock
