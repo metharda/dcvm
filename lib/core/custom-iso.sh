@@ -134,17 +134,14 @@ parse_args() {
       shift 2 || need_value "$1"
       ;;
     -k | --packages | --enable-root | --disable-root | --with-ssh-key | --without-ssh-key | -p | --password | -r | --root-password | --tailscale-authkey)
-      print_error "$1 does nothing with an ISO: the installer sets up the OS"
-      exit 1
+      die invalid-argument "$1 does nothing with an ISO: the installer sets up the OS"
       ;;
     -*)
-      print_error "Unknown option: $1 (dcvm create-iso --help)"
-      exit 1
+      die invalid-argument "Unknown option: $1 (dcvm create-iso --help)"
       ;;
     *)
       if [ -n "$VM_NAME" ]; then
-        print_error "One VM per ISO create (got $VM_NAME and $1)"
-        exit 1
+        die invalid-argument "One VM per ISO create (got $VM_NAME and $1)"
       fi
       VM_NAME="$1"
       shift
@@ -275,15 +272,13 @@ answer_if_exists() {
 prompt_iso_path() {
   if [ -z "$ISO_PATH" ]; then
     if [ "$(caller_role)" != root ]; then
-      print_error "Pass the ISO as a file: dcvm create-iso $VM_NAME --iso <file.iso>"
-      exit 1
+      die invalid-argument "Pass the ISO as a file: dcvm create-iso $VM_NAME --iso <file.iso>"
     fi
     echo ""
     read -p "Enter path to ISO file: " ISO_PATH || no_input
   fi
   if [ "$(caller_role)" != root ] && [ "$ISO_PATH" != "$DATACENTER_BASE/vms/$VM_NAME/installer.iso" ]; then
-    print_error "Pass the ISO as a file: dcvm create-iso $VM_NAME --iso <file.iso>"
-    exit 1
+    die invalid-argument "Pass the ISO as a file: dcvm create-iso $VM_NAME --iso <file.iso>"
   fi
   ISO_PATH="${ISO_PATH/#\~/$HOME}"
   if [ ! -f "$ISO_PATH" ]; then
@@ -427,38 +422,31 @@ create_vm_disk() {
 validate_iso_options() {
   GRAPHICS=${GRAPHICS:-vnc} BOOT_ORDER=${BOOT_ORDER:-hd,cdrom}
   case "$GRAPHICS" in none | vnc | spice) ;; *)
-    print_error "Graphics must be none, vnc or spice"
-    exit 1
+    die invalid-argument "Graphics must be none, vnc or spice"
     ;;
   esac
   case "$BOOT_ORDER" in cdrom,hd | hd,cdrom | cdrom | hd) ;; *)
-    print_error "Boot order must be cdrom,hd or hd,cdrom"
-    exit 1
+    die invalid-argument "Boot order must be cdrom,hd or hd,cdrom"
     ;;
   esac
   if [[ ! "$OS_VARIANT" =~ ^[A-Za-z0-9._-]{0,64}$ ]]; then
-    print_error "Invalid OS variant: $OS_VARIANT"
-    exit 1
+    die invalid-argument "Invalid OS variant: $OS_VARIANT"
   fi
   if [ -n "$STATIC_IP" ] && ! validate_ip_in_subnet "$STATIC_IP" >&2; then
     exit "$(error_status invalid-argument)"
   fi
   if [[ ! "$LOGIN_USER" =~ ^([a-z_][a-z0-9_-]{0,31})?$ ]]; then
-    print_error "Invalid username: $LOGIN_USER"
-    exit 1
+    die invalid-argument "Invalid username: $LOGIN_USER"
   fi
   DISK_SIZE=${DISK_SIZE^^}
   if [[ ! "$MEMORY" =~ ^[0-9]+$ ]] || [ "$MEMORY" -lt 512 ]; then
-    print_error "Memory must be at least 512 (MB)"
-    exit 1
+    die invalid-argument "Memory must be at least 512 (MB)"
   fi
   if [[ ! "$CPUS" =~ ^[1-9][0-9]{0,2}$ ]]; then
-    print_error "vCPUs must be a number from 1"
-    exit 1
+    die invalid-argument "vCPUs must be a number from 1"
   fi
   if [[ ! "$DISK_SIZE" =~ ^[1-9][0-9]*[GMT]$ ]]; then
-    print_error "Disk size must look like 20G"
-    exit 1
+    die invalid-argument "Disk size must look like 20G"
   fi
 }
 
@@ -596,16 +584,12 @@ main() {
   parse_args "$@"
   load_dcvm_config
   if [ -n "${TTL:-}" ] && ! TTL_SECONDS=$(ttl_seconds "$TTL"); then
-    print_error "--ttl must look like 90m, 2h or 3d (at most 3650d)"
-    exit 1
+    die invalid-argument "--ttl must look like 90m, 2h or 3d (at most 3650d)"
   fi
   [ "${DCVM_ORIGIN:-terminal}" = agent ] && [ ! -t 0 ] && FORCE_MODE=true
   [ "$JSON" = true ] && exec 3>&1 1>&2
 
-  if [ -z "$VM_NAME" ]; then
-    show_usage
-    exit 1
-  fi
+  [ -n "$VM_NAME" ] || die invalid-argument "VM name required. Usage: dcvm create-iso <name> --iso <file.iso> (dcvm create-iso --help)"
   validate_vm_name "$VM_NAME" || exit "$(error_status invalid-argument)"
 
   check_iso_dependencies

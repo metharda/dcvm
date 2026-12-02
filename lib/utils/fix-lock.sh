@@ -398,7 +398,7 @@ main() {
         print_error "fix-lock --all stops every dcvm VM: add --yes"
         exit 1
       }
-      confirm_action "Stop every dcvm VM and clear its locks?" || exit 1
+      confirm_action "Stop every dcvm VM and clear its locks?" || exit 130
     fi
 
     VM_LIST=$(virsh list --all --name 2>/dev/null | grep -v "^$" || true)

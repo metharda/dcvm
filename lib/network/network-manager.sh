@@ -231,7 +231,7 @@ stop_for_vnc_change() {
     print_error "$vm_name is running; stop it first (dcvm stop $vm_name; --force if it does not shut down)"
     return 1
   fi
-  confirm_action "$vm_name is running and has to stop for this. Stop it now?" || return 1
+  confirm_action "$vm_name is running and has to stop for this. Stop it now?" || return 130
   virsh shutdown "$vm_name" >/dev/null 2>&1 || true
   while virsh list | grep -q " $vm_name .*running" && [ $count -lt 30 ]; do
     sleep 2
@@ -274,7 +274,7 @@ cmd_vnc() {
       return 0
     fi
     echo ""
-    stop_for_vnc_change "$vm_name" || return 1
+    stop_for_vnc_change "$vm_name" || return
     tmp_xml="$(mktemp /tmp/remove-graphics-XXXXXX.xml)"
     # --security-info: a SPICE display that stays keeps its password.
     virsh dumpxml --security-info "$vm_name" >"$tmp_xml"
@@ -302,7 +302,7 @@ open(p, "w").write(s)' "$tmp_xml" && virsh define "$tmp_xml" >/dev/null 2>&1; th
       return 0
     fi
     echo ""
-    stop_for_vnc_change "$vm_name" || return 1
+    stop_for_vnc_change "$vm_name" || return
     local pw
     pw=$(vnc_password)
     local video_xml="<video><model type='virtio' heads='1' primary='yes'/></video>"
