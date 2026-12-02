@@ -131,9 +131,9 @@ reap_expired() {
     [ -f "$f" ] || continue
     vm=${f##*/}
     ttl_ended "$vm" || continue
-    # The server holds this lock while a user works on the VM; checked again under it, so a dcvm ttl renewal meanwhile wins.
+    # Waits past the service's 300 s TMOUT, so a looping user's next question can't take the lock first; checked again under it, so a dcvm ttl renewal meanwhile wins.
     exec {lockfd}>>"$locks/vm-$vm"
-    if flock -n "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) && DCVM_VM_LOCKS="$vm" "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
+    if flock -w 330 "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) && DCVM_VM_LOCKS="$vm" "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
       count=$((count + 1))
       log_to_file "/var/log/dcvm-reaper.log" "deleted $vm (ttl ended $(date -d "@$expires" -Is))" 2>/dev/null
     fi

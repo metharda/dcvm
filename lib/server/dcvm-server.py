@@ -418,7 +418,7 @@ def parse_create(ctx, args, iso_mode):
         elif opt in ("-u", "--username"):
             v, i = take_value(args, i, opt)
             if not USERNAME.match(v):
-                raise Denied("invalid --username", "invalid-argument")
+                raise Denied("--username: 3-32 characters, lowercase letters, digits, _ and -, starting with a letter or _", "invalid-argument")
             out += ["-u", v]
         elif opt in ("-k", "--packages") and not iso_mode:
             v, i = take_value(args, i, opt)

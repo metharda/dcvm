@@ -1315,16 +1315,20 @@ validate_username() {
   if [ -z "$username" ]; then
     return 1
   fi
-  if [[ ! "$username" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+  if [[ ! "$username" =~ ^[a-z0-9_-]+$ ]]; then
     return 1
   fi
-  if [[ ! "$username" =~ ^[a-zA-Z_] ]]; then
+  if [[ ! "$username" =~ ^[a-z_] ]]; then
     return 1
   fi
   if [ ${#username} -lt 3 ] || [ ${#username} -gt 32 ]; then
     return 1
   fi
   if [[ "$username" =~ ^(admin|administrator|sysadmin|user|guest)$ ]]; then
+    return 1
+  fi
+  # Accounts the cloud images already have: cloud-init leaves them without a login shell.
+  if [[ "$username" =~ ^(daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|gnats|nobody|sshd|messagebus|syslog|uuidd|tss|polkitd|dnsmasq|tcpdump|landscape|pollinate|lxd|usbmux|chrony|ftp|http|dbus|adm|halt|shutdown|operator|_apt|_rpc|_chrony|systemd-.*)$ ]]; then
     return 1
   fi
   return 0
@@ -2112,13 +2116,14 @@ no_input() {
 
 # The address's lock stays held until this run ends, past save_static_ip, so two creates can't both find it free.
 claim_static_ip() {
-  local vm="$1" ip="$2" locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
+  local vm="$1" ip="$2" locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}" rc=1
   locks=${locks:-/run/dcvm/locks}
   validate_ip_in_subnet "$ip" || return 1
   [ -z "${IP_LOCK_FD:-}" ] || exec {IP_LOCK_FD}>&-
   IP_LOCK_FD=""
   if ! { mkdir -p -m 700 "$locks" && exec {IP_LOCK_FD}>>"$locks/ip-$ip" && flock -n "$IP_LOCK_FD"; }; then
-    print_error "Another create is claiming $ip; try again once it is done"
+    print_error "Another create is claiming $ip; try again once it is done" busy
+    rc=$(error_status busy)
   elif ip_held_by_other_vm "$ip" "$vm"; then
     print_error "$ip is already used by another VM"
   else
@@ -2126,7 +2131,7 @@ claim_static_ip() {
   fi
   [ -z "${IP_LOCK_FD:-}" ] || exec {IP_LOCK_FD}>&-
   IP_LOCK_FD=""
-  return 1
+  return "$rc"
 }
 
 # Only once the VM is defined: a record left by a cancelled create would hold the address forever.
@@ -2264,6 +2269,8 @@ wait_for_vm() {
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
     # The service makes it when a caller without a terminal goes away.
     [ ! -e "${DCVM_CANCEL_FILE:-}" ] || return 1
+    # Nothing starts it meanwhile: a create retry holds the VM's lock while it waits.
+    case "$(get_vm_state "$vm")" in "shut off" | crashed | not-found) return 1 ;; esac
     ip=$(get_vm_ip "$vm")
     if valid_vm_ip "$ip" && timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/22"' _ "$ip" 2>/dev/null; then
       echo "$ip"

@@ -67,7 +67,7 @@ Usage: dcvm create <name>[,<name>...] [options]
 Options:
   -f, --force                    No questions: defaults for everything not given (needs -p)
   -p, --password <password>      Password of the VM user (4-128 characters)
-  -u, --username <name>          VM user (default: the OS name, e.g. ubuntu; root logs in as root)
+  -u, --username <name>          VM user, lowercase (default: the OS name, e.g. ubuntu; root logs in as root)
   -o, --os <1-9|file.iso>        OS (default 4, Ubuntu 24.04), or an installer ISO
   -m, --memory <MB>              Memory (default 2048)
   -c, --cpus <N>                 vCPUs (default 2)
@@ -81,7 +81,7 @@ Options:
   --with-ssh-key                 Add this host's SSH key (default)
   --without-ssh-key              Password login only
   --tailscale-authkey <key>      Install Tailscale and join the tailnet
-  --graphics <none|vnc|spice>    Display (default: none, VNC for OSes that need it)
+  --graphics <none|vnc|spice>    Display (default: none; VNC for Kali and Debian 13, which refuse none)
   --uefi                         UEFI firmware instead of BIOS
   --ttl <90m|2h|3d>              Delete the VM after this long
   --wait                         Return once SSH answers (up to 10 minutes, 30 for an ISO)
@@ -405,6 +405,10 @@ select_os() {
     fi
     ;;
   esac
+  # Without a video device their GRUB loops and the VM never boots.
+  if [ "${FLAG_GRAPHICS:-}" = none ] && os_requires_vnc "$VM_OS"; then
+    die invalid-argument "Kali and Debian 13 need a display: use --graphics vnc or spice, or leave --graphics out"
+  fi
   if [ ! -f "$TEMPLATE_FILE" ]; then
     mkdir -p "$DATACENTER_BASE/storage/templates"
     local tmpl_key
@@ -436,14 +440,7 @@ setup_user_account() {
   if [ -n "$FLAG_USERNAME" ]; then
     VM_USERNAME="$FLAG_USERNAME"
     if ! validate_username "$VM_USERNAME"; then
-      {
-        echo "Username requirements:"
-        echo "  - 3-32 characters long"
-        echo "  - Start with letter or underscore"
-        echo "  - Only letters, numbers, underscore, hyphen allowed"
-        echo "  - Not a reserved name: admin, administrator, sysadmin, user, guest"
-      } >&2
-      die invalid-argument "Invalid username: $VM_USERNAME (3-32 characters, starts with a letter or _, only letters, digits, _ and -, not admin, administrator, sysadmin, user or guest)"
+      die invalid-argument "Invalid username: $VM_USERNAME (3-32 characters, starts with a lowercase letter or _, only lowercase letters, digits, _ and -, not admin, administrator, sysadmin, user or guest, nor an account the image already has, such as daemon, www-data, nobody or sshd)"
     fi
     [ "$FORCE_MODE" = true ] && print_success "Username: $VM_USERNAME" || print_success "Username set to: $VM_USERNAME"
   elif [ "$FORCE_MODE" = true ]; then
@@ -608,7 +605,7 @@ compute_incremental_ip() {
 setup_static_ip() {
   if [ -n "$FLAG_STATIC_IP" ]; then
     validate_ip_in_subnet "$FLAG_STATIC_IP" >&2 || exit "$(error_status invalid-argument)"
-    claim_static_ip "$VM_NAME" "$FLAG_STATIC_IP" || exit 1
+    claim_static_ip "$VM_NAME" "$FLAG_STATIC_IP" || exit
     [ "$FORCE_MODE" = true ] && print_info "Static IP: $FLAG_STATIC_IP" || print_success "Using static IP: $FLAG_STATIC_IP"
   elif [ "$FORCE_MODE" != true ]; then
     interactive_prompt_static_ip
@@ -702,9 +699,9 @@ interactive_prompt_username() {
       print_error "Invalid username! Requirements:"
       cat <<-EOF
 			  - 3-32 characters long
-			  - Start with letter or underscore
-			  - Only letters, numbers, underscore, hyphen allowed
-			  - Not a reserved name: admin, administrator, sysadmin, user, guest
+			  - Start with a lowercase letter or underscore
+			  - Only lowercase letters, numbers, underscore, hyphen allowed
+			  - Not a reserved name (admin, administrator, sysadmin, user, guest) or an account the image already has (daemon, www-data, nobody, sshd...)
 			  - Examples: dbadmin, user1, my_user, test-vm, root
 			
 			EOF
@@ -1298,7 +1295,7 @@ runcmd:
   - chown $VM_USERNAME:$VM_USERNAME /mnt/shared
   - echo "${NETWORK_SUBNET:-10.10.10}.1:${DATACENTER_BASE}/nfs-share /mnt/shared nfs defaults,nofail,_netdev 0 0" >> /etc/fstab
   - mount -a || true
-  - mkdir -p $vm_home/{Documents,Downloads,Scripts}
+  - mkdir -p $vm_home/Documents $vm_home/Downloads $vm_home/Scripts
   - chown -R $VM_USERNAME:$VM_USERNAME $vm_home
 $(if [ -n "$EXTRA_PACKAGES_RUNCMD" ]; then echo "$EXTRA_PACKAGES_RUNCMD"; fi)
 $(if [ "$NGINX_REQUESTED" = true ]; then
@@ -1670,7 +1667,7 @@ EOF
 }
 
 report_vm() {
-  local vm_ip="" ready=null
+  local vm_ip="" ready=null state
   if [ "$FLAG_WAIT" = true ]; then
     if vm_ip=$(wait_for_vm "$VM_NAME" 600); then
       ready=true
@@ -1679,6 +1676,8 @@ report_vm() {
       ready=false WAIT_FAILED=true
       if [ -e "${DCVM_CANCEL_FILE:-}" ]; then
         ui_step warn "Ready" "Stopped waiting: the command was cancelled; the VM exists (dcvm info $VM_NAME)"
+      elif state=$(get_vm_state "$VM_NAME") && [ "$state" != running ]; then
+        ui_step warn "Ready" "$VM_NAME is $state, so SSH cannot answer; start it with dcvm start $VM_NAME"
       else
         ui_step warn "Ready" "SSH did not answer within 10 minutes; the VM exists (dcvm info $VM_NAME)"
       fi
@@ -1797,6 +1796,7 @@ main() {
       VM_USERNAME=$(registry_get "$VM_NAME" user) VNC_PW=$(vnc_password_of "$VM_NAME")
       ui_done ok "$VM_NAME already exists" "made earlier with the same options; nothing was changed"
       report_vm false
+      EXISTED=$((${EXISTED:-0} + 1))
       continue
     fi
     # qemu-img create would truncate a disk left in the folder.
@@ -1863,7 +1863,9 @@ main() {
     report_vm true
   done
 
-  if [ ${#VM_NAMES[@]} -gt 1 ]; then
+  if [ ${#VM_NAMES[@]} -gt 1 ] && [ "${EXISTED:-0}" -gt 0 ]; then
+    echo -e "${GREEN}${SYM_OK}${NC} $(plural $((${#VM_NAMES[@]} - EXISTED)) VM) created, $EXISTED already existed"
+  elif [ ${#VM_NAMES[@]} -gt 1 ]; then
     echo -e "${GREEN}${SYM_OK}${NC} All ${#VM_NAMES[@]} VMs created"
   fi
   [ "${WAIT_FAILED:-false}" = false ]

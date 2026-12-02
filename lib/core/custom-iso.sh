@@ -538,7 +538,7 @@ show_post_creation_info() {
 }
 
 print_result() {
-  local ip="" ready=null display=""
+  local ip="" ready=null display="" state
   if [ "$WAIT" = true ]; then
     if ip=$(wait_for_vm "$VM_NAME" 1800); then
       ready=true
@@ -547,6 +547,8 @@ print_result() {
       ready=false
       if [ -e "${DCVM_CANCEL_FILE:-}" ]; then
         ui_step warn "Ready" "Stopped waiting: the command was cancelled; the VM exists (dcvm info $VM_NAME)"
+      elif state=$(get_vm_state "$VM_NAME") && [ "$state" != running ]; then
+        ui_step warn "Ready" "$VM_NAME is $state, so SSH cannot answer; start it with dcvm start $VM_NAME"
       else
         ui_step warn "Ready" "SSH did not answer within 30 minutes; the VM exists (dcvm info $VM_NAME)"
       fi
@@ -613,7 +615,7 @@ main() {
   [ "$FORCE_MODE" = true ] || confirm_creation
   within_quota "$CPUS" "$MEMORY" "$(size_gb "$DISK_SIZE")" "$VM_NAME" || exit
   if [ -n "$STATIC_IP" ]; then
-    claim_static_ip "$VM_NAME" "$STATIC_IP" || exit 1
+    claim_static_ip "$VM_NAME" "$STATIC_IP" || exit
   fi
   STARTED=true
   trap undo_on_failure EXIT

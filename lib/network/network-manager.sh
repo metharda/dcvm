@@ -273,6 +273,15 @@ cmd_vnc() {
       echo ""
       return 0
     fi
+    # Their GRUB loops without a video device, which goes with the last display.
+    case "$(disk_backing "$(get_vm_disk_path "$vm_name")" | sed 's|.*/||')" in
+    debian-13-* | kali-*)
+      if ! virsh dumpxml "$vm_name" 2>/dev/null | grep -q "<graphics type=.spice."; then
+        print_error "Kali and Debian 13 do not boot without a display; $vm_name keeps VNC" invalid-argument
+        return "$(error_status invalid-argument)"
+      fi
+      ;;
+    esac
     echo ""
     stop_for_vnc_change "$vm_name" || return
     tmp_xml="$(mktemp /tmp/remove-graphics-XXXXXX.xml)"
@@ -297,7 +306,7 @@ open(p, "w").write(s)' "$tmp_xml" && virsh define "$tmp_xml" >/dev/null 2>&1; th
 
   enable)
     if [ "$has_vnc" -gt 0 ]; then
-      ui_done ok "VNC is already on for $vm_name" "$(virsh vncdisplay "$vm_name" 2>/dev/null || echo "display assigned on start")"
+      ui_done ok "VNC is already on for $vm_name" "$(virsh vncdisplay "$vm_name" 2>/dev/null | grep . || echo "display assigned on start")"
       echo ""
       return 0
     fi
@@ -359,7 +368,7 @@ Usage: dcvm network vnc <action> <vm>
 
 Actions:
   enable    Add VNC (the VM must be off; with a terminal it offers to stop it)
-  disable   Remove VNC and free its port (the VM must be off)
+  disable   Remove VNC and free its port (the VM must be off; not Kali or Debian 13)
   status    VNC display, port and password, and how to tunnel to it
 
 Examples:
