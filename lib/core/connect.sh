@@ -49,9 +49,14 @@ print(i.get("ip") or "-", i.get("user") or "-", "dcvm-%s-%s" % (i.get("name"), i
 }
 
 ssh_opts() {
+  local k
   mkdir -p -m 700 "$HOME/.ssh"
   printf '%s\n' -o "HostKeyAlias=$VM_ALIAS" -o "UserKnownHostsFile=$HOME/.ssh/dcvm_known_hosts" \
     -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR -o ConnectTimeout=10
+  # create sends a key from $HOME/.ssh (read_key in dcvm-client.py), but ssh looks in the passwd home.
+  for k in id_ed25519 id_ecdsa id_rsa; do
+    [ ! -f "$HOME/.ssh/$k" ] || printf '%s\n' -o "IdentityFile=$HOME/.ssh/$k"
+  done
 }
 
 main() {

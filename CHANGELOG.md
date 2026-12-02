@@ -119,6 +119,14 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - The client takes the passwords a VM takes (4-128 characters on one line) and says so; before, it allowed 1-4096, and a too short password at the quota was refused as over quota (#243)
 - The client: a `DCVM_SOCKET` that isn't a socket gets `service-unavailable` (70) instead of being blamed on the `dcvm` group, and an empty one means the default socket; Ctrl-C while dcvm starts exits 130 without a traceback, a refusal that arrives after Ctrl-C keeps its own exit status, and an interrupted `--json` command prints an `interrupted` error; a full or closed stdout or stderr no longer ends in a traceback or exit 120 (#243)
 - More than 64 arguments, an argument over 4096 characters or one that isn't UTF-8 get a message that names the problem instead of "malformed request" (#215)
+- Once a VM's TTL has ended, the service refuses a user's or admin's command that would take the VM's lock (anything but `ttl`, `delete` and `info`) with `denied` (77), so repeating an unanswered question, such as an in-place `backup restore`, can no longer keep the VM from the reaper (#206)
+- An in-place `backup restore` without a terminal needs `--yes`, as `delete` does: without it, a user gets `invalid-argument` (exit 2) naming `--yes` instead of exit 1 "No answer" (#243)
+- The same `create` of the same VM started twice at once by its owner: the second now returns the VM with `"created": false` (exit 0), or `exists-different` for another spec, instead of `exists` (#215)
+- A user's `create` of several VMs, `fix-lock --all` and `backup delete --all` get `denied` (77) before their options or `--json` are checked (#243)
+- The client: Ctrl-C in its first moments exits 130 (with the `interrupted` error under `--json`) instead of a traceback, and also works while it waits for another create to finish making your SSH key; a FIFO in `~/.ssh` no longer hangs it; a `DCVM_SOCKET` behind a folder you can't open, or too long a path, gets a message that says so (70) instead of blaming the `dcvm` group or printing "None"; `--json` error messages show control characters as `?` (#243)
+- The service's refusal lines follow `NO_COLOR` and `TERM=dumb`, and the error it hands the client shows control characters as `?` (#215)
+- A command run through the dcvm socket whose output can't be written (stdout closed or full) exits 1 instead of 0 (#243)
+- `dcvm ssh`, `exec` and `cp` use the SSH keys in `$HOME/.ssh`, where `create` took your key from, also when `$HOME` is not your home in the passwd database (#215)
 
 ### Security
 
