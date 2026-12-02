@@ -99,7 +99,7 @@ sequenceDiagram
 1. **Validation.** VM names (3-64 characters of letters, digits, `_`, `-`; not all digits
    or shaped like a UUID, which virsh would read as another VM's ID or UUID),
    usernames, passwords, `-k` package names and `--ip` are checked before
-   anything is written. A comma-separated name list (`web,db,cache`, root and admins
+   anything is written. A comma-separated name list (`web,api,cache`, root and admins
    only) creates several VMs in force mode, with incrementing static IPs if `--ip` is given.
 2. **Template.** Each OS choice maps to one cloud image under
    `$DATACENTER_BASE/storage/templates`. If it is missing,
@@ -139,7 +139,7 @@ flowchart LR
     client([SSH / HTTP client]) -->|host:2221, host:8081| ipt[iptables<br/>PREROUTING DNAT<br/>FORWARD ACCEPT]
     ipt --> br[virbr-dc 10.10.10.1<br/>dnsmasq DHCP .10-.200]
     br --> vm1[web 10.10.10.50:22,80]
-    br --> vm2[db 10.10.10.x:22,80]
+    br --> vm2[api 10.10.10.x:22,80]
     vm1 -->|NAT masquerade| internet((Internet))
 ```
 

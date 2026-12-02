@@ -99,7 +99,7 @@ Packages: nginx, apache2, mysql-server, postgresql, php, nodejs, docker.io, tail
 
 Examples:
   dcvm create web -f -p "\$VM_PASSWORD"
-  dcvm create db -f -p "\$VM_PASSWORD" -m 4096 -c 4 -k mysql-server
+  dcvm create mysql -f -p "\$VM_PASSWORD" -m 4096 -c 4 -k mysql-server
   dcvm create ctf -f -p "\$VM_PASSWORD" -o 1 --ip 10.10.10.50
   dcvm create node1,node2,node3 -f -p "\$VM_PASSWORD"
   dcvm create lab

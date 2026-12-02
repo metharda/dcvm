@@ -130,7 +130,7 @@ Backup IDs are `dd.mm.yyyy[-N]`, `<vm>-dd.mm.yyyy-N`, `YYYYMMDD_HHMMSS` or
 | `user add <user> [--admin]`, `user remove <user>`, `user list` | | admin |
 | `owner <vm> <user>` | | admin |
 | `reap` | | admin |
-| `uninstall` | | root |
+| `uninstall` | | admin |
 
 ## JSON output
 
@@ -173,7 +173,9 @@ its result, and exits with the status for its code:
 The one exception: `create --wait --json` whose VM was made but didn't answer
 SSH prints its normal object with `"ready": false` and exits 1. Interrupted
 while waiting (Ctrl-C), it prints that same object and exits 130: the VM
-exists, and the object says how to reach it. The message is
+exists, and the object says how to reach it. A create of several VMs in one
+command (root and admins) that fails after making some prints their objects
+and exits with the failure's status, without an error object. The message is
 for people and may change; branch on the code.
 
 ## Errors
@@ -189,13 +191,14 @@ for people and may change; branch on the code.
 | 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
 | 75 | Busy: another command holds the VM, a host-wide lock (such as the port mappings) was held for over 30 seconds, or you have too many commands running; try again (`busy`) |
 | 77 | Refused: not allowed, not in the `dcvm` group, or over a quota (`denied`, `quota-exceeded`) |
-| 130 | Interrupted (Ctrl-C), or a question answered no or left unanswered for 5 minutes, such as an in-place `backup restore`, `delete --all` or `backup delete` declined (`interrupted`) |
+| 130 | Interrupted (Ctrl-C), or a question answered no, such as an in-place `backup restore`, `delete --all` or `backup delete` declined, or left unanswered for 5 minutes in a command run through the dcvm socket (root's own questions wait) (`interrupted`) |
 | 128+N | Killed by signal N (143 for SIGTERM, 129 for SIGHUP) |
 
 `dcvm exec` and `dcvm ssh <vm> -- <command>` exit with the remote command's
 status (so 126 and 127 mean the remote shell couldn't run or find it), or 255
-when SSH itself failed. Every other status from dcvm means one of the rows
-above.
+when SSH itself failed. `dcvm cp` exits with scp's own status once it has
+found the VM: any non-zero status, often 255, means the copy failed. Every
+other status from dcvm means one of the rows above.
 
 ### Error codes
 
@@ -313,7 +316,7 @@ version that not every supported host has:
 | `$DATACENTER_BASE/port-mappings.txt` | `VM_NAME VM_IP SSH_PORT HTTP_PORT`, one line per VM |
 | `$DATACENTER_BASE/backups/<vm>-YYYYMMDD_HHMMSS/` | One backup: `<vm>-disk-<date>.qcow2[.gz]`, `<vm>-config-<date>.xml`, the base build's record, `owner` (UID) |
 | `$DATACENTER_BASE/backups/exports/` | `backup export` archives (`<vm>-<id>.tar.gz` with `manifest.txt`) |
-| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `spec` and `spec_secret` (see [Retries](#retries)) |
+| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `shared` (`1` or `0`), `spec` and `spec_secret` (see [Retries](#retries)); other keys, such as `source` and `autostart`, are internal |
 | `/var/lib/dcvm/backups/` | Versions `self-update` replaced, for `--revert` |
 | `/run/dcvm/dcvm.sock` | The socket (group `dcvm`, mode 0660) |
 | `/var/log/dcvm/audit.log` | One JSON line per socket request (format not stable) |

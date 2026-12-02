@@ -250,8 +250,7 @@ interactive_prompt_static_ip() {
   done
 }
 
-# The ISO by its size: the service passes the size of the caller's file when it doesn't stage it again.
-# Size, not contents: two ISOs of the same size match; hash them if that ever matters.
+# The ISO by size, not contents: the service passes only the size when it doesn't stage the file again.
 iso_spec() {
   local disk=${DISK_SIZE:-20G}
   printf 'iso=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s graphics=%s boot=%s os_variant=%s copy_iso=%s uefi=%s ttl=%s shared=%s' \

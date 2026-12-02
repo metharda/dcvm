@@ -38,7 +38,6 @@ print_error() {
 
 DCVM_API=1
 
-# The exit status of each error code; both are stable in 1.x (docs/compatibility.md).
 error_status() {
   case "$1" in
   invalid-argument) echo 2 ;;
@@ -1663,7 +1662,6 @@ within_quota() {
   return $rc
 }
 
-# The server's per-VM lock, unless the server already holds it for this request.
 lock_vm_name() {
   [[ " ${DCVM_VM_LOCKS:-} " != *" $1 "* ]] || return 0
   local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
@@ -1773,8 +1771,7 @@ ACTION=="add", SUBSYSTEM=="net", KERNEL=="${BRIDGE_NAME:-virbr-dc}", RUN+="/bin/
 EOF
 }
 
-# Loading br_netfilter turns iptables on for every bridge, which a FORWARD DROP host (ufw, firewalld) then drops:
-# only dcvm's bridge gets it, and the globals go back off only when it was this script that loaded the module.
+# Loading br_netfilter turns iptables on for every bridge, which a FORWARD DROP host (ufw, firewalld) then drops.
 bridge_hook_script() {
   cat <<EOF
 #!/bin/sh
@@ -2146,8 +2143,7 @@ release_forward_ip() {
   return 0
 }
 
-# dnsmasq keys leases on the client-id a guest makes up, so one guest could take many addresses.
-# Saved config only (libvirt 5.6+): it applies at the network's next start, as a restart cuts every VM off.
+# A guest could take many addresses with made-up client-ids; saved config only, as a network restart cuts every VM off.
 network_ignore_clid() {
   local net="${1:-${NETWORK_NAME:-datacenter-net}}" xml tmp rc=0
   xml=$(virsh net-dumpxml --inactive -- "$net" 2>/dev/null) || return 1

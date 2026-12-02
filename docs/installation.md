@@ -396,8 +396,9 @@ For issues and questions:
 
 ## Upgrading to 1.0
 
-`sudo dcvm self-update` from any 0.9 release does the following once 1.0's
-files are in place. It needs no reboot and no `systemctl reload libvirtd`: a
+`sudo dcvm self-update` from 0.9.10 or later does the following once 1.0's
+files are in place (from 0.9.9 or older, see
+[Updating from 0.9.9 or older](#updating-from-099-or-older)). It needs no reboot and no `systemctl reload libvirtd`: a
 udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
 
 - **Packages for VM isolation.** Hosts set up by 0.9 often lack them. It
@@ -406,7 +407,15 @@ udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
   with `libvirt` and `iptables`. If that fails it says so, and until they are
   installed `create`, `create-iso` and `backup restore` refuse with
   `unsupported`, since a new VM would have no network. Install them, then run
-  `sudo dcvm doctor --fix`.
+  `sudo dcvm doctor --fix`. It also installs `lsof`, which `fix-lock` needs.
+- **Network filters.** Every existing VM, running ones included, is put under
+  its owner's network filter without a restart. A running guest on DHCP has
+  its link cut for about 5 seconds so that it asks for its lease again. A VM
+  whose guest set its address by hand (an ISO install without `--ip`) loses
+  its network; see
+  [Networking › Isolation between owners](networking.md#isolation-between-owners)
+  for how to record its address. Update outside working hours if you have such
+  VMs.
 - **Protected VMs keep living.** Under 0.9 the reaper never deleted a
   protected VM; under 1.0 it deletes it when its TTL ends. So the update
   removes the expiry of every protected VM and prints `kept <vm>` for each.
@@ -417,6 +426,8 @@ udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
 - **Port forward rules.** 0.9.10 and older forwarded every connection to the
   forwarded ports, routed ones too. When the host still has such rules, the
   update replaces them with the current ones (`dcvm network ports apply`).
+  Each forwarded VM's address also gets a DHCP reservation, so dnsmasq can't
+  lease it to another VM.
 - **dhcp-ignore-clid.** The dcvm network gets it from its next start (a
   reboot), and only with dnsmasq 2.81 or later; with an older dnsmasq the
   update warns and leaves the network as it was.
@@ -444,6 +455,16 @@ sudo mv /var/lib/dcvm/vms/123 /var/lib/dcvm/vms/web123
 sudo mv /srv/datacenter/config/network/123.conf /srv/datacenter/config/network/web123.conf   # if it has a static IP; set VM_NAME inside
 sudo dcvm doctor --fix                  # puts the owner filter on it
 sudo dcvm start web123
+```
+
+### Updating from 0.9.9 or older
+
+The `self-update` of 0.9.9 and older only replaces the files and runs a short
+`dcvm doctor`; it never runs the steps above. Run them once by hand after the
+update:
+
+```bash
+sudo /usr/local/lib/dcvm/installation/post-update.sh 0.9.9
 ```
 
 ### Updating from 0.9.10

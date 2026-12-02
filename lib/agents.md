@@ -6,10 +6,10 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
 
 ## Test something in a fresh VM
 
-    dcvm create t1 -o 4 --ttl 2h --wait --json     # stdout: {"api","name","state","ip","user","expires","ready","display_password","created"}
-    dcvm cp ./project t1:/home/ubuntu/project
-    dcvm exec t1 -- 'cd project && make test'      # exits with the command's status
-    dcvm delete t1 --yes
+    dcvm create vm1 -o 4 --ttl 2h --wait --json     # stdout: {"api","name","state","ip","user","expires","ready","display_password","created"}
+    dcvm cp ./project vm1:/home/ubuntu/project
+    dcvm exec vm1 -- 'cd project && make test'      # exits with the command's status
+    dcvm delete vm1 --yes
 
 - Set the password in `DCVM_PASSWORD`; `-p` works too, but other users can see
   it in `ps`. Without a terminal dcvm never asks questions: a missing value is
@@ -18,7 +18,7 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   log in then, but packages from `-k` may still be installing. This waits for
   them and fails only if cloud-init itself failed:
 
-      dcvm exec t1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'
+      dcvm exec vm1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'
 
   `cloud-init status --wait` exits 2 when it finished with warnings
   ("degraded", as on every Debian 13 VM), so don't treat 2 as a failure. If
@@ -26,8 +26,8 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   the VM still exists.
 - `--ttl` deletes the VM by itself (`90m`, `2h`, `3d`), so a crashed run leaves
   nothing behind. The reaper runs every 5 minutes and deletes protected VMs
-  too. `dcvm ttl t1 2h` renews it from now, `dcvm ttl t1 off` removes it (unless
-  an admin set `max_ttl`), `dcvm ttl t1 --json` shows `{"name","expires"}`.
+  too. `dcvm ttl vm1 2h` renews it from now, `dcvm ttl vm1 off` removes it (unless
+  an admin set `max_ttl`), `dcvm ttl vm1 --json` shows `{"name","expires"}`.
 - `dcvm exec`, `dcvm ssh` and `dcvm cp` use your own SSH key (`~/.ssh`); dcvm
   creates one if you have none. `exec` joins its arguments into one remote
   command line, so quote it as one string. `cp` of a folder into a folder
@@ -45,7 +45,7 @@ or `-u`. Packages on first boot: `-k nginx,docker.io`.
 
 ## Your own image (ISO)
 
-    dcvm create-iso r1 --iso ./runner.iso -u runner --uefi --ttl 4h --wait --json
+    dcvm create-iso runner1 --iso ./runner.iso -u runner --uefi --ttl 4h --wait --json
 
 The ISO must install itself (an unattended or autoinstall ISO) and set up
 SSH with your public key for the user you name with `-u`; dcvm doesn't
@@ -57,7 +57,7 @@ to 30 minutes for SSH. The JSON adds `"display"` (e.g. `vnc://127.0.0.1:1`) and
 ## Read state as JSON
 
     dcvm list --json          # [{"api","name","owner","state","ip","vcpus","memory_mb"}]
-    dcvm info t1 --json       # adds "user", "protected", "expires", "created", "shared"
+    dcvm info vm1 --json      # adds "user", "protected", "expires", "created", "shared"
     dcvm whoami --json
     dcvm version --json       # {"api","version","extensions"}: check "extensions" for a feature
 
@@ -98,7 +98,7 @@ them):
 Retrying after a lost answer is safe. The same `create` again returns your
 VM with `"created": false` (exit 0) instead of making a second one; the name
 taken by another VM fails with `exists`, your own VM made with other options
-or another password with `exists-different`. `dcvm delete t1 --yes --json` of
+or another password with `exists-different`. `dcvm delete vm1 --yes --json` of
 a VM that is already gone prints `"deleted": false` and exits 0.
 
 ## Limits
