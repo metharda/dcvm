@@ -62,6 +62,8 @@ Nothing is deprecated in 1.0.
 ## Commands and flags
 
 Every command takes `-h`/`--help`, which shows its help and runs nothing.
+`--help` always prints human-readable help on stdout and exits 0, even with
+`--json`.
 Users in the `dcvm` group may run the commands marked *user* on their own VMs
 ([Users and agents](users.md#what-a-user-can-do)); everything else needs root
 or a dcvm admin.
@@ -196,9 +198,9 @@ for people and may change; branch on the code.
 
 `dcvm exec` and `dcvm ssh <vm> -- <command>` exit with the remote command's
 status (so 126 and 127 mean the remote shell couldn't run or find it), or 255
-when SSH itself failed. `dcvm cp` exits with scp's own status once it has
-found the VM: any non-zero status, often 255, means the copy failed. Every
-other status from dcvm means one of the rows above.
+when SSH itself failed. `dcvm cp` exits 1 (`failed`) when scp fails, or
+128+N when scp is killed by signal N. Every other status from dcvm means one
+of the rows above.
 
 ### Error codes
 
