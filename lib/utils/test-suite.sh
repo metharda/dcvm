@@ -6564,8 +6564,14 @@ test_vm_filter_definitions() {
     # define_vm_filters has a local t of its own.
     defs="$t"
     # shellcheck disable=SC2317 # called by define_vm_filters
-    virsh() { [ "$1" = nwfilter-define ] && cp "$2" "$defs/$(sed -n "s/^<filter name='\([^']*\)'.*/\1/p" "$2").xml"; }
+    virsh() {
+      [ "$1" != nwfilter-dumpxml ] || return 1
+      [ "$1" = nwfilter-define ] && n=$(sed -n "s/^<filter name='\([^']*\)'.*/\1/p" "$2") && cp "$2" "$defs/$n.xml" && echo "$n" >>"$defs/order"
+    }
     define_vm_filters && echo defined
+    # libvirt can't instantiate dcvm-private while a filter it refers to is missing.
+    [ "$(grep -n -x -e dcvm-shared-arp -e dcvm-private "$t/order" | cut -d: -f2 | tr '\n' ' ')" = "dcvm-shared-arp dcvm-private " ] && echo shared-arp-first
+    rm -f "$t/order"
     python3 -I -S - "$t" <<'PY'
 import os, sys, xml.etree.ElementTree as ET
 d = sys.argv[1]
@@ -6573,25 +6579,40 @@ f = {n[:-4]: ET.parse(os.path.join(d, n)).getroot() for n in os.listdir(d)}
 refs = lambda n: [r.get("filter") for r in f[n].findall("filterref")]
 rules = lambda n: [(r.get("action"), r.get("direction"), r.get("statematch"), ET.tostring(r[0]).decode().strip() if len(r) else "") for r in f[n].findall("rule")]
 ok = []
-if sorted(f) == ["dcvm-base", "dcvm-hairpin", "dcvm-new", "dcvm-private", "dcvm-private-arp", "dcvm-shared"] and \
-        len({e.findtext("uuid") for e in f.values()}) == 6:
-    ok.append("six")
-if refs("dcvm-base") == ["clean-traffic", "dcvm-hairpin"] and refs("dcvm-shared") == ["dcvm-base"] and \
-        refs("dcvm-private") == ["dcvm-base", "dcvm-private-arp"] and not f["dcvm-shared"].findall("rule"):
+if sorted(f) == ["dcvm-base", "dcvm-hairpin", "dcvm-mac", "dcvm-new", "dcvm-private", "dcvm-private-arp", "dcvm-shared", "dcvm-shared-arp"] and \
+        len({e.findtext("uuid") for e in f.values()}) == 8:
+    ok.append("eight")
+if refs("dcvm-base") == ["clean-traffic", "dcvm-hairpin", "dcvm-mac"] and refs("dcvm-shared") == ["dcvm-base"] and \
+        refs("dcvm-private") == ["dcvm-base", "dcvm-shared-arp", "dcvm-private-arp"] and not f["dcvm-shared"].findall("rule"):
     ok.append("tree")
 p = rules("dcvm-private")
 # nftables nwfilter (libvirt on Arch, Fedora) filters the host's own frames too: the host must open connections.
 if ("accept", "in", None, '<all srcmacaddr="$DCVM_PEERS" />') in p and ("accept", "in", None, '<all srcmacaddr="$DCVM_GW_MAC" />') in p and p[-1][:3] == ("drop", "in", "false") and \
-        ("accept", "out", None, "<all />") in p and not [x for x in p if x[0] == "accept" and x[1] in ("in", "inout") and "srcmacaddr" not in x[3] and "state=" not in x[3]]:
+        ("accept", "out", None, "<all />") in p:
     ok.append("private")
+# An inbound ESTABLISHED accept without a MAC kept a connection that slipped in while update-device re-instantiated the filter.
+if not [x for x in p if x[0] == "accept" and x[1] in ("in", "inout") and "srcmacaddr" not in x[3]]:
+    ok.append("established")
 # ICMP errors are RELATED whatever sent them: only the host (the internet's errors too) and the owner's VMs.
-if ("accept", "inout", None, '<all state="ESTABLISHED" />') in p and ("accept", "in", None, '<all srcmacaddr="$DCVM_GW_MAC" state="RELATED" />') in p and \
+if ("accept", "in", None, '<all srcmacaddr="$DCVM_GW_MAC" state="RELATED" />') in p and \
         not [x for x in p if "RELATED" in x[3] and "srcmacaddr" not in x[3]]:
     ok.append("related")
 a = rules("dcvm-private-arp")
 if f["dcvm-private-arp"].get("chain").startswith("arp-") and a[-1][:2] == ("drop", "in") and \
-        '<arp srcmacaddr="$DCVM_ARP" />' in [x[3] for x in a] and '<arp srcmacaddr="$DCVM_GW_MAC" />' in [x[3] for x in a]:
+        '<arp srcmacaddr="$DCVM_PEERS" />' in [x[3] for x in a] and '<arp srcmacaddr="$DCVM_GW_MAC" />' in [x[3] for x in a] and \
+        not [x for x in a if "DCVM_ARP" in x[3]]:
     ok.append("arp")
+# A share redefines only dcvm-shared-arp, whose chain runs before dcvm-private-arp's drop.
+sa = f["dcvm-shared-arp"]
+if sa.get("chain").startswith("arp-") and len(sa.get("chain")) <= 12 and \
+        int(sa.get("priority")) < int(f["dcvm-private-arp"].get("priority")) and not rules("dcvm-shared-arp"):
+    ok.append("shared-arp")
+# A frame flooded to every port (its FDB entry aged out) passes only to the VM it is for, before any chain accepts it.
+m = rules("dcvm-mac")
+if f["dcvm-mac"].get("chain").startswith("mac-") and int(f["dcvm-mac"].get("priority")) < -710 and \
+        m[0] == ("return", "in", None, '<mac dstmacaddr="$MAC" />') and m[-1] == ("drop", "in", None, "") and \
+        m[1] == ("return", "in", None, '<mac dstmacaddr="01:00:00:00:00:00" dstmacmask="01:00:00:00:00:00" />'):
+    ok.append("dst-mac")
 h = rules("dcvm-hairpin")
 if h[0][0] == "return" and "dstipaddr=\"$DHCPSERVER\"" in h[0][3] and h[1][0] == "drop" and "dstmacaddr=\"$DCVM_GW_MAC\"" in h[1][3] and \
         int(f["dcvm-hairpin"].get("priority")) < -650 and rules("dcvm-new") == [("drop", "inout", None, "")]:
@@ -6599,10 +6620,17 @@ if h[0][0] == "return" and "dstipaddr=\"$DHCPSERVER\"" in h[0][3] and h[1][0] ==
 print(" ".join(ok))
 PY
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "defined six tree private related arp hairpin " ]; then
-    log_test "PASS" "dcvm's nwfilters: clean-traffic for all, private VMs accept new and related traffic only from their owner's MACs (related also from the host), ARP likewise, no hairpin through the host, quarantine drops all (#208, #234)"
+  # The shared VMs' MACs that refresh_vm_filters put in dcvm-shared-arp stay.
+  r+=" $(
+    defs="$t"
+    # shellcheck disable=SC2317 # called by define_vm_filters
+    virsh() { [ "$1" = nwfilter-dumpxml ] || ! grep -q "name='dcvm-shared-arp'" "$2" || : >"$defs/redefined"; }
+    define_vm_filters && [ ! -e "$t/redefined" ] && echo arp-kept
+  )"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "defined shared-arp-first eight tree private established related arp shared-arp dst-mac hairpin arp-kept " ]; then
+    log_test "PASS" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, ARP likewise plus shared VMs' from a filter of its own, no hairpin through the host, quarantine drops all (#208, #234)"
   else
-    log_test "FAIL" "dcvm's nwfilters: clean-traffic for all, private VMs accept new and related traffic only from their owner's MACs (related also from the host), ARP likewise, no hairpin through the host, quarantine drops all (#208, #234)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, ARP likewise plus shared VMs' from a filter of its own, no hairpin through the host, quarantine drops all (#208, #234)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -6621,7 +6649,9 @@ test_nic_filter_updates() {
   grep -q 'name="DCVM_PEERS" value="52:54:00:00:00:a1"' <<<"$out" && ! grep -qE '"DCVM_PEERS" value="52:54:00:00:00:(b1|51|d0)"' <<<"$out" && r+="own-only "
   # a2's MAC is also on root's r2: it reaches neither owner's VMs.
   ! grep -q '00:a2' <<<"$out" && r+="dup-dropped "
-  grep -q '"DCVM_ARP" value="52:54:00:00:00:51"' <<<"$out" && ! grep -q '"DCVM_ARP" value="52:54:00:00:00:b1"' <<<"$out" && r+="arp-shared "
+  # update-device tears a NIC's filter down before the new one is up: a share must not change other VMs' parameters.
+  ! grep -q DCVM_ARP <<<"$out" && [ "$(nic_filter_updates a1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "${table/1002 1 /1002 0 }" <<<"$xml")" = "$out" ] && r+="share-unchanged "
+  [ "$(shared_macs <<<"${table}x1 1003 1 52:54:00:00:00:a1"$'\n')" = 52:54:00:00:00:51 ] && r+="shared-macs "
   grep -q '"CTRL_IP_LEARNING" value="dhcp"' <<<"$out" && grep -q '"DHCPSERVER" value="10.10.10.1"' <<<"$out" &&
     grep -q '"DCVM_GW_MAC" value="52:54:00:aa:bb:cc"' <<<"$out" && grep -q '"DCVM_SUBNET" value="10.10.10.0"' <<<"$out" && r+="learning "
   out=$(nic_filter_updates a1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 10.10.10.50 "$table" <<<"$xml")
@@ -6633,10 +6663,10 @@ test_nic_filter_updates() {
   grep -q 'filter="dcvm-shared"' <<<"$out" && ! grep -q DCVM_PEERS <<<"$out" && [[ "$out" == "1 52:54:00:00:00:51 <interface"* ]] && r+="shared "
   out=$(nic_filter_updates r2 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" <<<"<domain><devices><interface type='network'><mac address='52:54:00:00:00:a2'/><source network='datacenter-net'/></interface></devices></domain>")
   grep -q '"DCVM_PEERS" value="52:54:00:00:00:d0"' <<<"$out" && ! grep -q 'value="52:54:00:00:00:a2"' <<<"$out" && r+="root-group "
-  if [ "$r" = "one-nic own-only dup-dropped arp-shared learning static unchanged shared root-group " ]; then
-    log_test "PASS" "NIC filters: an owner's MACs as peers, shared VMs answer ARP, a static IP pinned, otherwise DHCP learning; an unchanged NIC is left alone (#208)"
+  if [ "$r" = "one-nic own-only dup-dropped share-unchanged shared-macs learning static unchanged shared root-group " ]; then
+    log_test "PASS" "NIC filters: an owner's MACs as peers, a share leaves other VMs' NICs alone, a static IP pinned, otherwise DHCP learning; an unchanged NIC is left alone (#208)"
   else
-    log_test "FAIL" "NIC filters: an owner's MACs as peers, shared VMs answer ARP, a static IP pinned, otherwise DHCP learning; an unchanged NIC is left alone (#208)" "$r"
+    log_test "FAIL" "NIC filters: an owner's MACs as peers, a share leaves other VMs' NICs alone, a static IP pinned, otherwise DHCP learning; an unchanged NIC is left alone (#208)" "$r"
   fi
 }
 
@@ -6676,9 +6706,13 @@ test_refresh_vm_filters() {
         [ -z "${FAIL_UPDATE:-}" ]
         ;;
       domif-setlink) echo "$3 $4 $5" >>"$t/links" ;;
+      nwfilter-dumpxml) [ "$2" = dcvm-shared-arp ] && cat "$t/arp.xml" 2>/dev/null ;;
+      nwfilter-define) cp "$2" "$t/arp.xml" && echo "$2" >>"$t/defines" ;;
       esac
     }
     refresh_vm_filters && echo ok
+    # A share redefines one filter, which libvirt swaps in without a gap; unchanged, it is left alone.
+    grep -q "<arp srcmacaddr='52:54:00:00:00:b1'/>" "$t/arp.xml" && [ "$(grep -c srcmacaddr "$t/arp.xml")" = 1 ] && echo shared-arp
     ls "$t" | grep '^upd-' | tr '\n' ' '
     echo
     grep -q '"DCVM_PEERS" value="52:54:00:00:00:a2"' "$t/upd-a1--live" && grep -q '"DCVM_GW_MAC" value="52:54:00:aa:bb:cc"' "$t/upd-a1--config" && echo a1-peers
@@ -6689,9 +6723,10 @@ test_refresh_vm_filters() {
     FAIL_UPDATE=1
     refresh_vm_filters || echo failed
     ls "$t/state/run/locks/nic-filters" >/dev/null && echo locked
+    [ "$(grep -c . "$t/defines")" = 1 ] && echo arp-unchanged
   )
   # b1 fails too in the second run, but it is "gone" (dominfo fails): only a1 and a2 count.
-  if [ "$(tr '\n' ' ' <<<"$r")" = "ok upd-a1--config upd-a1--live upd-a2--config upd-b1--config  a1-peers a2-static b1-shared a1-relinked failed locked " ]; then
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok shared-arp upd-a1--config upd-a1--live upd-a2--config upd-b1--config  a1-peers a2-static b1-shared a1-relinked failed locked arp-unchanged " ]; then
     log_test "PASS" "refresh_vm_filters updates saved and running NICs of every dcvm VM under one lock, makes a running DHCP guest ask again, and fails when libvirt refuses an existing VM (#208)"
   else
     log_test "FAIL" "refresh_vm_filters updates saved and running NICs of every dcvm VM under one lock, makes a running DHCP guest ask again, and fails when libvirt refuses an existing VM (#208)" "$(tr '\n' ' ' <<<"$r")"
@@ -7002,7 +7037,7 @@ test_pre_revert_filters() {
     echo
     ! grep -q filterref "$t"/upd-* && grep -q 'address="52:54:00:00:00:a1"' "$t/upd-a1--live" && grep -q 'network="datacenter-net"' "$t/upd-b1--config" &&
       [ "$(cat "$t"/upd-* | grep -c .)" = 3 ] && ! grep -q 'network="other"' "$t"/upd-* && echo stripped
-    [ "$(tr '\n' ' ' <"$t/undef")" = "dcvm-private dcvm-shared dcvm-base dcvm-private-arp dcvm-hairpin dcvm-new " ] && echo undefined
+    [ "$(tr '\n' ' ' <"$t/undef")" = "dcvm-private dcvm-shared dcvm-base dcvm-shared-arp dcvm-private-arp dcvm-mac dcvm-hairpin dcvm-new " ] && echo undefined
     rm -f "$t"/upd-* "$t/undef"
     FAIL=1 remove_vm_filters || echo failed
     [ ! -e "$t/undef" ] && echo filters-kept

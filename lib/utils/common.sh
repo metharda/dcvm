@@ -1695,6 +1695,7 @@ ip_held_by_other_vm() {
 }
 
 # Fixed UUIDs: libvirt refuses a filter redefined under its name with a new one.
+# No inbound ESTABLISHED rule: libvirt's reverse of the out rule takes replies to the VM's own connections only (ctdir).
 define_vm_filters() {
   local t f rc=0
   t=$(mktemp -d) || return 1
@@ -1718,7 +1719,17 @@ define_vm_filters() {
     <arp srcmacaddr='$DCVM_GW_MAC'/>
   </rule>
   <rule action='return' direction='in' priority='200'>
-    <arp srcmacaddr='$DCVM_ARP'/>
+    <arp srcmacaddr='$DCVM_PEERS'/>
+  </rule>
+  <rule action='drop' direction='in' priority='1000'/>
+</filter>
+<filter name='dcvm-mac' chain='mac-dcvm' priority='-790'>
+  <uuid>b8cff931-550b-44b3-8889-c90746d15703</uuid>
+  <rule action='return' direction='in' priority='100'>
+    <mac dstmacaddr='$MAC'/>
+  </rule>
+  <rule action='return' direction='in' priority='200'>
+    <mac dstmacaddr='01:00:00:00:00:00' dstmacmask='01:00:00:00:00:00'/>
   </rule>
   <rule action='drop' direction='in' priority='1000'/>
 </filter>
@@ -1726,16 +1737,15 @@ define_vm_filters() {
   <uuid>e05d2736-511b-43ba-86a3-3523ccff23a2</uuid>
   <filterref filter='clean-traffic'/>
   <filterref filter='dcvm-hairpin'/>
+  <filterref filter='dcvm-mac'/>
 </filter>
 <filter name='dcvm-private' chain='root'>
   <uuid>09556b8a-fa38-4ade-801c-f3b4aa028350</uuid>
   <filterref filter='dcvm-base'/>
+  <filterref filter='dcvm-shared-arp'/>
   <filterref filter='dcvm-private-arp'/>
   <rule action='accept' direction='out' priority='100'>
     <all/>
-  </rule>
-  <rule action='accept' direction='inout' priority='200'>
-    <all state='ESTABLISHED'/>
   </rule>
   <rule action='accept' direction='in' priority='250'>
     <all srcmacaddr='$DCVM_GW_MAC' state='RELATED'/>
@@ -1755,11 +1765,29 @@ define_vm_filters() {
   <filterref filter='dcvm-base'/>
 </filter>
 XML
+  # Defined once, before dcvm-private refers to it: its rules are the shared VMs' MACs, which refresh_vm_filters keeps.
+  virsh nwfilter-dumpxml dcvm-shared-arp >/dev/null 2>&1 || shared_arp_filter </dev/null >"$t/0.xml"
   for f in "$t"/*.xml; do
     virsh nwfilter-define "$f" >/dev/null 2>&1 || rc=1
   done
   rm -rf "$t"
   return $rc
+}
+
+# Shared VMs' MACs from refresh_vm_filters' table on stdin, without one that VMs of two owners carry.
+shared_macs() {
+  awk '!seen[$4, $2]++ { n[$4]++ } $3 == 1 { s[$4] = 1 } END { for (m in s) if (n[m] == 1) print m }' | grep -xE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | sort
+}
+
+# A share redefines this filter, which libvirt swaps in without a gap; update-device would tear every private VM's filter down first.
+shared_arp_filter() {
+  local m
+  echo "<filter name='dcvm-shared-arp' chain='arp-share' priority='-506'>"
+  echo "  <uuid>1e9503d9-18d3-4c9f-8494-8faa72cc446a</uuid>"
+  while read -r m; do
+    [ -z "$m" ] || printf "  <rule action='accept' direction='in' priority='100'>\n    <arp srcmacaddr='%s'/>\n  </rule>\n" "$m"
+  done
+  echo "</filter>"
 }
 
 DCVM_NET_HOOK=/etc/libvirt/hooks/network
@@ -1843,9 +1871,8 @@ if not mine:
     sys.exit(0)
 uid, shared = mine[0][1], mine[0][2] == "1"
 peers = sorted({r[3] for r in rows if r[1] == uid} - dup)
-arp = sorted((set(peers) | {r[3] for r in rows if r[2] == "1"}) - dup)
 # An empty list leaves the filter unresolvable; the broadcast address is never a frame source.
-peers, arp = peers or ["ff:ff:ff:ff:ff:ff"], arp or ["ff:ff:ff:ff:ff:ff"]
+peers = peers or ["ff:ff:ff:ff:ff:ff"]
 first = True
 for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
     src = nic.find("source")
@@ -1856,7 +1883,7 @@ for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
     first = False
     name = "dcvm-shared" if shared else "dcvm-private"
     if not shared:
-        params += [("DCVM_PEERS", m) for m in peers] + [("DCVM_ARP", m) for m in arp]
+        params += [("DCVM_PEERS", m) for m in peers]
     old = nic.find("filterref")
     mac = (nic.find("mac").get("address") if nic.find("mac") is not None else "").lower()
     # DHCP learning sees only new leases: a running guest from before the filter must ask again.
@@ -1891,7 +1918,7 @@ warn_failed_filters() {
 # Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
-  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}"
+  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}" want cur
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
@@ -1934,6 +1961,11 @@ refresh_vm_filters() {
     done
   done <<<"$vms"
   tmp=$(mktemp) || rc=1
+  want=$(shared_macs <<<"$table")
+  if [ "$rc" -eq 0 ] && { ! cur=$(virsh nwfilter-dumpxml dcvm-shared-arp 2>/dev/null) ||
+    [ "$(sed -n "s/.*srcmacaddr=['\"]\([^'\"]*\)['\"].*/\1/p" <<<"$cur" | tr 'A-F' 'a-f' | sort)" != "$want" ]; }; then
+    shared_arp_filter <<<"$want" >"$tmp" && virsh nwfilter-define "$tmp" >/dev/null 2>&1 || rc=1
+  fi
   while read -r vm name; do
     [ -n "$vm" ] && [ -n "$tmp" ] || continue
     ip=$(sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "${DATACENTER_BASE:-/srv/datacenter}/config/network/$name.conf" 2>/dev/null | head -1)
@@ -2020,7 +2052,7 @@ setup_vm_isolation() {
 # Referencing filters first: libvirt keeps a filter another one uses.
 undefine_vm_filters() {
   local f
-  for f in dcvm-private dcvm-shared dcvm-base dcvm-private-arp dcvm-hairpin dcvm-new; do
+  for f in dcvm-private dcvm-shared dcvm-base dcvm-shared-arp dcvm-private-arp dcvm-mac dcvm-hairpin dcvm-new; do
     virsh nwfilter-undefine "$f" >/dev/null 2>&1 || true
   done
 }
