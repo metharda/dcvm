@@ -46,7 +46,7 @@ show_version() {
     return
   fi
   echo "dcvm - a VM manager"
-  echo "Version: 0.9.13"
+  echo "Version: 1.0.0"
   echo "https://github.com/metharda/dcvm"
 }
 

@@ -12,6 +12,10 @@ history, so the commit or PR is listed for each release.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-02
+
+The 1.x stability promise starts here: command names, flags, `--json` fields, exit codes, JSON error codes, config keys, the on-disk layout and the socket protocol only change additively until 2.0 ([docs/compatibility.md](docs/compatibility.md)). Upgrading from 0.9.x: see "Upgrading to 1.0" in [docs/installation.md](docs/installation.md).
+
 ### Added
 
 - `dcvm ttl <vm> <90m|2h|3d>` renews a VM's expiry from now, `dcvm ttl <vm> off` removes it and `dcvm ttl <vm>` shows it (`--json` too); users can do this on their own VMs (#206)
@@ -1201,7 +1205,8 @@ after the `v0.5.2` tag, so they are listed under 0.7.1.
 
 - Modular `bin/` + `lib/` layout and project documentation (#12, de6400d).
 
-[Unreleased]: https://github.com/metharda/dcvm/compare/v0.9.13...HEAD
+[Unreleased]: https://github.com/metharda/dcvm/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/metharda/dcvm/compare/v0.9.13...v1.0.0
 [0.9.13]: https://github.com/metharda/dcvm/compare/v0.9.12...v0.9.13
 [0.9.12]: https://github.com/metharda/dcvm/compare/v0.9.11...v0.9.12
 [0.9.11]: https://github.com/metharda/dcvm/compare/v0.9.10...v0.9.11
