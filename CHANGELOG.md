@@ -65,6 +65,8 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - `backup delete <vm> dd.mm.yyyy` refuses with exit 2 (`invalid-argument`) when that day has more than one backup, instead of deleting one of them; name it as `dd.mm.yyyy-N` or `YYYYMMDD_HHMMSS` (#243)
 - A bare `dcvm backup`, `dcvm network ports`, `dcvm network dhcp` or `dcvm network vnc`, and `help` as a group's subcommand (`dcvm network ports help`), show that group's help and exit 0 for every role, as `dcvm template` does; before, users got exit 2 or 77 (#243)
 - `template status` with an argument exits 2 (`invalid-argument`) instead of ignoring it; one image's mirrors are `template list <image>` (#243)
+- Admin usage errors exit 2 (`invalid-argument`) instead of 1 or a normal run: `doctor` with an unknown option or `--only` area, `template download`, `check` or `best` without an image, `backup` subcommands without a VM, `network ip-forwarding` with a value other than on, off or show, `network status`, `leases` or `show` with extra arguments, `storage` with any argument, `user list` with extra arguments, and `reap` with any argument (it no longer runs); `doctor --vm` of a VM that doesn't exist exits 1 (`not-found`) instead of reporting no problems (#243)
+- `backup restore --base` with an empty value or one starting with `-` exits 2 (`invalid-argument`); a relative path is read from your own folder, not the dcvm service's (#243)
 - A `--json` refusal names the subcommand (`dcvm network ports show has no --json output`), the same way for root and users, and a user's `backup export ... --json` gets it too instead of `--json is not a folder` (#243)
 - An unknown subcommand of `network`, `network ports`, `network dhcp`, `network vnc`, `backup` or `template`, and `network vnc` without a VM, exit 2 (`invalid-argument`) for root too, as for users, instead of 1 (#243)
 - `DCVM_VERBOSE` and `NO_COLOR` work for users and admins too, not only for root; `SSH_PORT_START` and `HTTP_PORT_START` for admins (a number from 1024 to 65000; users always get the default port ranges) (#243)
@@ -119,6 +121,10 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - The client takes the passwords a VM takes (4-128 characters on one line) and says so; before, it allowed 1-4096, and a too short password at the quota was refused as over quota (#243)
 - The client: a `DCVM_SOCKET` that isn't a socket gets `service-unavailable` (70) instead of being blamed on the `dcvm` group, and an empty one means the default socket; Ctrl-C while dcvm starts exits 130 without a traceback, a refusal that arrives after Ctrl-C keeps its own exit status, and an interrupted `--json` command prints an `interrupted` error; a full or closed stdout or stderr no longer ends in a traceback or exit 120 (#243)
 - More than 64 arguments, an argument over 4096 characters or one that isn't UTF-8 get a message that names the problem instead of "malformed request" (#215)
+- `fix-lock` and `backup troubleshoot` no longer crash with a Python traceback on VMs whose definition has an `ns0:` prefix (VMs created with VNC or SPICE), and new VNC and SPICE VMs keep libvirt's `libosinfo:` prefix (#215)
+- `backup restore --base` refuses a file whose sha256 differs from the build the backup records, instead of restoring a VM that doesn't boot; backups that record no build still take any file (#215)
+- `backup list` shows each backup's stable ID (`YYYYMMDD_HHMMSS`) in place of the time it was taken, so the ID that errors and `delete` refer to is there to copy (#215)
+- An interactive `backup delete` that picks the same number twice counts it once (#215)
 
 ### Security
 
@@ -141,6 +147,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - `dcvm uninstall` removes every log that names users' VMs and backups, also `/var/log/dcvm-backup.log` and `dcvm-reaper.log` (#244)
 - A user's `create` or restore no longer fails with an error naming another user's VM when that VM's record changes while the quota is read (#244)
 - Error messages of the dcvm service and client show control characters as `?`, as root's own errors already did, so an argument can't put escape sequences on a user's terminal (#215)
+- `backup restore --base` puts a root-owned copy of the file into the shared builds folder instead of a hard link to it, so the admin who gave it can't change a build other VMs use afterwards (#215)
 
 ## [0.9.13] - 2026-11-25
 

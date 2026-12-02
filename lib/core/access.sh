@@ -204,6 +204,7 @@ manage_users() {
     ui_done ok "$name can no longer use dcvm" "$(plural "$n" VM) of theirs moved to root; dcvm owner <vm> <user> hands them to someone else"
     ;;
   list)
+    [ $# -le 1 ] || die invalid-argument "Usage: dcvm user list"
     {
       printf 'USER\tROLE\tVMS\n'
       for member in $(getent group "$DCVM_USER_GROUP" "$DCVM_ADMIN_GROUP" | cut -d: -f4 | tr ',' '\n' | sort -u); do
@@ -293,6 +294,7 @@ main() {
     vm_ttl "${args[0]}" "${args[1]:-}" "$json"
     ;;
   reap)
+    [ $# -eq 0 ] || die invalid-argument "Usage: dcvm reap"
     require_admin
     reap_expired
     ;;

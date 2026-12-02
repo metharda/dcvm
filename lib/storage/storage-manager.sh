@@ -94,6 +94,7 @@ main() {
     echo "Usage: dcvm storage     Disk usage inside each running VM over SSH; over the threshold, old logs move to a root-only folder on the host (admins)"
     exit 0
   fi
+  [ $# -le 1 ] || die invalid-argument "Usage: dcvm storage (dcvm storage --help)"
   load_dcvm_config
   log_to_file "$LOG_FILE" "Starting storage management check"
   ui_title "Disk usage" "root file system of each running VM, over SSH"

@@ -605,12 +605,13 @@ main() {
       show_help
       return 0
       ;;
-    *)
-      print_error "Unknown option: $1 (dcvm doctor --help)"
-      return 1
-      ;;
+    *) die invalid-argument "Unknown option: $1 (dcvm doctor --help)" ;;
     esac
     shift
+  done
+  local area
+  for area in ${ONLY//,/ }; do
+    [[ ",host,network,vms,backups,storage,builds," == *",$area,"* ]] || die invalid-argument "Unknown area: $area (host, network, vms, backups, storage, builds)"
   done
   load_dcvm_config
   require_root
@@ -619,24 +620,20 @@ main() {
     echo -e "  ${DIM}If this keeps failing, an admin can check the host: dcvm doctor${NC}"
     return 0
   fi
+  # A typo'd name would otherwise match no VM and report a healthy host; a libvirt that is down is doctor's to report.
+  if [ -n "$VM_FILTER" ] && virsh list --all --name >/dev/null 2>&1 && ! check_vm_exists "$VM_FILTER"; then
+    die not-found "VM '$VM_FILTER' does not exist"
+  fi
 
-  local area
   if $SUMMARY; then
-    for area in ${ONLY//,/ }; do declare -F "check_$area" >/dev/null && "check_$area"; done >/dev/null 2>&1
+    for area in ${ONLY//,/ }; do "check_$area"; done >/dev/null 2>&1
     [ "$PROBLEMS" -eq 0 ] || echo -e "${YELLOW}${SYM_WARN}${NC} $(plural "$PROBLEMS" problem) found  ${DIM}dcvm doctor shows them${NC}"
     [ "$PROBLEMS" -eq 0 ]
     return
   fi
 
   $QUIET || ui_title "Doctor" "${ONLY//,/, }$($FIX && echo " ${SYM_DOT} fixing")"
-  for area in ${ONLY//,/ }; do
-    if declare -F "check_$area" >/dev/null; then
-      "check_$area"
-    else
-      print_error "Unknown area: $area (host, network, vms, backups, storage, builds)"
-      return 1
-    fi
-  done
+  for area in ${ONLY//,/ }; do "check_$area"; done
 
   if [ "$PROBLEMS" -eq 0 ]; then
     $QUIET || ui_done ok "No problems found"
