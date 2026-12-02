@@ -171,11 +171,7 @@ parse_arguments() {
       FLAG_GRAPHICS="$2"
       case "$FLAG_GRAPHICS" in
       none | vnc | spice | vnc,* | spice,*) ;;
-      *)
-        echo "Error: Invalid graphics mode '$FLAG_GRAPHICS'." >&2
-        echo "Supported values: none, vnc, vnc,listen=..., spice, spice,listen=..." >&2
-        exit 1
-        ;;
+      *) die invalid-argument "Invalid graphics mode '$FLAG_GRAPHICS' (none, vnc, vnc,listen=..., spice, spice,listen=...)" ;;
       esac
       shift 2 || need_value "$1"
       ;;
@@ -207,18 +203,13 @@ parse_arguments() {
       show_usage
       exit 0
       ;;
-    -*)
-      echo "Unknown option: $1 (dcvm create --help)" >&2
-      exit 1
-      ;;
+    -*) die invalid-argument "Unknown option: $1 (dcvm create --help)" ;;
     *)
       [ -z "$VM_NAME" ] && {
         VM_NAME="$1"
         shift
       } || {
-        echo "Error: Unexpected argument '$1'" >&2
-        echo "If you want to install packages, use: -k <package1,package2,...>" >&2
-        exit 1
+        die invalid-argument "Unexpected argument '$1' (packages go in -k <package1,package2,...>)"
       }
       ;;
     esac
@@ -276,12 +267,10 @@ iso_handoff_check() {
     "$([ "${PASSWORD_GIVEN:-false}" = true ] && echo -p)" \
     "$([ "$FLAG_ENABLE_ROOT" = y ] && echo --enable-root)"; do
     [ -z "$opt" ] && continue
-    print_error "$opt does nothing with an ISO: the installer sets up the OS"
-    exit 1
+    die invalid-argument "$opt does nothing with an ISO: the installer sets up the OS"
   done
   if [ "${#VM_NAMES[@]}" -gt 1 ]; then
-    print_error "One VM per ISO create"
-    exit 1
+    die invalid-argument "One VM per ISO create"
   fi
 }
 
@@ -382,8 +371,7 @@ select_os() {
 
     if is_iso_choice "$VM_OS_CHOICE"; then
       if [ "$(caller_role)" != root ] && [ "$VM_OS_CHOICE" != "$DATACENTER_BASE/vms/$VM_NAME/installer.iso" ]; then
-        print_error "Pass the ISO as a file instead: dcvm create $VM_NAME -o <file.iso>"
-        exit 1
+        die invalid-argument "Pass the ISO as a file instead: dcvm create $VM_NAME -o <file.iso>"
       fi
       print_info "Detected ISO file - switching to custom ISO installation mode..."
       local force_flag=()
@@ -408,8 +396,7 @@ select_os() {
       exit $?
     fi
     if [ "$FORCE_MODE" = true ] || [ -n "$FLAG_OS" ]; then
-      print_error "Invalid OS selection: $VM_OS_CHOICE. Must be 1-9 or path to ISO file."
-      exit 1
+      die invalid-argument "Invalid OS selection: $VM_OS_CHOICE. Must be 1-9 or path to ISO file."
     else
       echo "Invalid selection! Please enter 1-9 or full path to an ISO file."
       echo ""
@@ -449,13 +436,14 @@ setup_user_account() {
   if [ -n "$FLAG_USERNAME" ]; then
     VM_USERNAME="$FLAG_USERNAME"
     if ! validate_username "$VM_USERNAME"; then
-      print_error "Invalid username: $VM_USERNAME"
-      print_error "Username requirements:"
-      echo "  - 3-32 characters long"
-      echo "  - Start with letter or underscore"
-      echo "  - Only letters, numbers, underscore, hyphen allowed"
-      echo "  - Not a reserved name: admin, administrator, sysadmin, user, guest"
-      exit 1
+      {
+        echo "Username requirements:"
+        echo "  - 3-32 characters long"
+        echo "  - Start with letter or underscore"
+        echo "  - Only letters, numbers, underscore, hyphen allowed"
+        echo "  - Not a reserved name: admin, administrator, sysadmin, user, guest"
+      } >&2
+      die invalid-argument "Invalid username: $VM_USERNAME (3-32 characters, starts with a letter or _, only letters, digits, _ and -, not admin, administrator, sysadmin, user or guest)"
     fi
     [ "$FORCE_MODE" = true ] && print_success "Username: $VM_USERNAME" || print_success "Username set to: $VM_USERNAME"
   elif [ "$FORCE_MODE" = true ]; then
@@ -490,16 +478,14 @@ setup_root_access() {
   local root_flag="$FLAG_ENABLE_ROOT"
   if [ "$FLAG_DISABLE_ROOT" = true ]; then
     if [ "$VM_USERNAME" = "root" ] || [ -n "$FLAG_ENABLE_ROOT" ]; then
-      print_error "--disable-root can't be combined with username root, --enable-root or --root-password"
-      exit 1
+      die invalid-argument "--disable-root can't be combined with username root, --enable-root or --root-password"
     fi
     root_flag="n"
   fi
 
   if [ "$VM_USERNAME" = "root" ]; then
     if [ -n "$FLAG_ROOT_PASSWORD" ] && [ "$FLAG_ROOT_PASSWORD" != "$VM_PASSWORD" ]; then
-      print_error "Username is root: use only -p for root's password (--root-password differs)"
-      exit 1
+      die invalid-argument "Username is root: use only -p for root's password (--root-password differs)"
     fi
     ENABLE_ROOT="y"
     ROOT_PASSWORD="$VM_PASSWORD"
@@ -650,8 +636,7 @@ valid_tailscale_authkey() { [[ "$1" =~ ^tskey-[A-Za-z0-9_-]+$ ]]; }
 setup_tailscale() {
   TAILSCALE_AUTHKEY=""
   if [ -n "$FLAG_TAILSCALE_AUTHKEY" ] && ! valid_tailscale_authkey "$FLAG_TAILSCALE_AUTHKEY"; then
-    print_error "Invalid Tailscale auth key: it must look like tskey-auth-..."
-    exit 1
+    die invalid-argument "Invalid Tailscale auth key: it must look like tskey-auth-..."
   fi
   if [ -n "$FLAG_TAILSCALE_AUTHKEY" ] && ! wants_tailscale; then
     if [ -n "$ADDITIONAL_PACKAGES" ]; then
@@ -989,21 +974,17 @@ setup_vm_resources() {
     VM_CPUS="${FLAG_CPUS:-$DEFAULT_CPUS}"
     VM_DISK_SIZE="${FLAG_DISK_SIZE:-$(get_default_disk_size)}"
     [[ ! "$VM_MEMORY" =~ ^[0-9]+$ ]] && {
-      print_error "Memory must be a number"
-      exit 1
+      die invalid-argument "Memory must be a number"
     }
     [ "$VM_MEMORY" -lt 512 ] && {
-      print_error "Memory must be at least 512MB"
-      exit 1
+      die invalid-argument "Memory must be at least 512MB"
     }
     [ "$VM_MEMORY" -gt "$MAX_VM_MEMORY" ] && print_warning "Warning: Requested ${VM_MEMORY}MB exceeds recommended ${MAX_VM_MEMORY}MB"
     [[ ! "$VM_CPUS" =~ ^[0-9]+$ ]] && {
-      print_error "CPU count must be a number"
-      exit 1
+      die invalid-argument "CPU count must be a number"
     }
     [ "$VM_CPUS" -lt 1 ] && {
-      print_error "CPU count must be at least 1"
-      exit 1
+      die invalid-argument "CPU count must be at least 1"
     }
     [ "$VM_CPUS" -gt "$MAX_VM_CPUS" ] && print_warning "Warning: Requested ${VM_CPUS} CPUs exceeds recommended ${MAX_VM_CPUS}"
     validate_disk_size "$VM_DISK_SIZE" || exit "$(error_status invalid-argument)"
@@ -1011,12 +992,10 @@ setup_vm_resources() {
     if [ -n "$FLAG_MEMORY" ]; then
       VM_MEMORY="$FLAG_MEMORY"
       [[ ! "$VM_MEMORY" =~ ^[0-9]+$ ]] && {
-        print_error "Memory must be a number"
-        exit 1
+        die invalid-argument "Memory must be a number"
       }
       [ "$VM_MEMORY" -lt 512 ] && {
-        print_error "Memory must be at least 512MB"
-        exit 1
+        die invalid-argument "Memory must be at least 512MB"
       }
       [ "$VM_MEMORY" -gt "$MAX_VM_MEMORY" ] && print_warning "Warning: Requested ${VM_MEMORY}MB exceeds recommended ${MAX_VM_MEMORY}MB"
     else
@@ -1025,12 +1004,10 @@ setup_vm_resources() {
     if [ -n "$FLAG_CPUS" ]; then
       VM_CPUS="$FLAG_CPUS"
       [[ ! "$VM_CPUS" =~ ^[0-9]+$ ]] && {
-        print_error "CPU count must be a number"
-        exit 1
+        die invalid-argument "CPU count must be a number"
       }
       [ "$VM_CPUS" -lt 1 ] && {
-        print_error "CPU count must be at least 1"
-        exit 1
+        die invalid-argument "CPU count must be at least 1"
       }
       [ "$VM_CPUS" -gt "$MAX_VM_CPUS" ] && print_warning "Warning: Requested ${VM_CPUS} CPUs exceeds recommended ${MAX_VM_CPUS}"
     else
@@ -1723,8 +1700,8 @@ main() {
     exit 0
   fi
   if [ $# -lt 1 ]; then
-    show_usage
-    exit 1
+    show_usage >&2
+    exit "$(error_status invalid-argument)"
   fi
   load_dcvm_config
 
@@ -1753,8 +1730,7 @@ main() {
   fi
   [ -n "${DCVM_SECRET_TAILSCALE_AUTHKEY:-}" ] && FLAG_TAILSCALE_AUTHKEY="$DCVM_SECRET_TAILSCALE_AUTHKEY"
   if [ -n "$FLAG_TTL" ] && ! TTL_SECONDS=$(ttl_seconds "$FLAG_TTL"); then
-    print_error "--ttl must look like 90m, 2h or 3d (at most 3650d)"
-    exit 1
+    die invalid-argument "--ttl must look like 90m, 2h or 3d (at most 3650d)"
   fi
   if [ "${DCVM_ORIGIN:-terminal}" = agent ] && [ ! -t 0 ] && [ "$FORCE_MODE" != true ]; then
     FORCE_MODE=true
@@ -1767,8 +1743,7 @@ main() {
   fi
 
   if [ -z "$VM_NAME" ]; then
-    print_error "VM name required. Usage: dcvm create <vm_name> [options]"
-    exit 1
+    die invalid-argument "VM name required. Usage: dcvm create <vm_name> [options]"
   fi
 
   if ! validate_vm_name_list "$VM_NAME"; then
@@ -1776,11 +1751,10 @@ main() {
   fi
 
   if [ -n "$ADDITIONAL_PACKAGES" ] && ! validate_package_list "$ADDITIONAL_PACKAGES"; then
-    exit 1
+    exit "$(error_status invalid-argument)"
   fi
   if web_servers_clash; then
-    print_error "-k nginx and apache2 both need port 80; choose one of them"
-    exit 1
+    die invalid-argument "-k nginx and apache2 both need port 80; choose one of them"
   fi
 
   IFS=',' read -ra VM_NAMES <<<"$VM_NAME"
@@ -1807,9 +1781,7 @@ main() {
   get_host_info
 
   if [ ${#VM_NAMES[@]} -gt 1 ] && [ "$FORCE_MODE" != true ]; then
-    print_error "Multiple VMs require force mode (-f) with password (-p)"
-    echo "Example: dcvm create vm1,vm2,vm3 -f -p mypassword"
-    exit 1
+    die invalid-argument "Multiple VMs require force mode (-f) with password (-p), e.g. dcvm create vm1,vm2,vm3 -f -p mypassword"
   fi
 
   for i in "${!VM_NAMES[@]}"; do

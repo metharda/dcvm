@@ -30,7 +30,8 @@ print_info() { [ "$UI_QUIET" = true ] || echo -e "${BLUE}${SYM_INFO}${NC} $1"; }
 print_success() { [ "$UI_QUIET" = true ] || echo -e "${GREEN}${SYM_OK}${NC} $1"; }
 print_warning() { echo -e "${YELLOW}${SYM_WARN}${NC} $1" >&2; }
 print_error() {
-  echo -e "${RED}${SYM_FAIL} error:${NC} $1" >&2
+  # Messages echo arguments and guest data: no escape sequences reach the terminal.
+  printf '%b %s\n' "${RED}${SYM_FAIL} error:${NC}" "${1//[[:cntrl:]]/?}" >&2
   # json_run reports the last error (and the code die gave it) in the --json envelope.
   [ -z "${DCVM_ERROR_FILE:-}" ] || { printf '%s\n%s\n' "${2:-}" "$1" >"$DCVM_ERROR_FILE"; } 2>/dev/null || :
 }
@@ -1633,8 +1634,8 @@ within_quota() {
   # A leading zero would make bash read octal: "08" is an error, "01000" is 512.
   cpus=$((10#$cpus)) mem=$((10#$mem)) disk=$((10#$disk))
   if ! { mkdir -p "$locks" && exec {lockfd}>>"$locks/global" && flock -w 30 "$lockfd"; }; then
-    print_error "Could not lock the quota check; try again"
-    return 1
+    print_error "Another command holds dcvm's quota lock; try again in a moment" busy
+    return "$(error_status busy)"
   fi
   files=("$(dirname "$(registry_file x)")"/*)
   [ -e "${files[0]}" ] || files=()
@@ -2064,10 +2065,7 @@ no_args() {
   exit 1
 }
 
-need_value() {
-  print_error "$1 needs a value"
-  exit 1
-}
+need_value() { die invalid-argument "$1 needs a value"; }
 
 # read exits above 128 when TMOUT, which the service sets while it holds a VM's lock, runs out.
 no_answer_in_time() {
@@ -2502,7 +2500,7 @@ check_ping() {
 require_confirmation() {
   local message="$1"
   print_warning "$message"
-  confirm_action "Are you sure?" || exit 1
+  confirm_action "Are you sure?" || exit 130
 }
 
 validate_memory_size() {

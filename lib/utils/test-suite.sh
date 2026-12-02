@@ -8360,11 +8360,11 @@ test_uninstall_leftovers() {
     require_confirmation "x" >/dev/null 2>&1
     echo "unreached"
   ) >/dev/null
-  [ $? = 1 ] && r+="cancel "
+  [ $? = 130 ] && r+="cancel "
   if [ "$r" = "removed cancel " ]; then
-    log_test "PASS" "uninstall removes limits, audit and storage logs and dcvm's state; a cancel exits 1 (#199)"
+    log_test "PASS" "uninstall removes limits, audit and storage logs and dcvm's state; a cancel exits 130 (#199, #243)"
   else
-    log_test "FAIL" "uninstall removes limits, audit and storage logs and dcvm's state; a cancel exits 1 (#199)" "$r"
+    log_test "FAIL" "uninstall removes limits, audit and storage logs and dcvm's state; a cancel exits 130 (#199, #243)" "$r"
   fi
 }
 
@@ -9340,6 +9340,72 @@ PY
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC1091,SC2016 # stubs; globals are read by the sourced scripts; code is matched literally
+test_local_usage_errors_and_declines() {
+  local t r="" out rc d="$SCRIPT_DIR/.."
+  t=$(mktemp -d)
+  mkdir -p "$t/a/b" "$t/bin" "$t/state/vms"
+  st() {
+    ("$@") >/dev/null 2>&1 </dev/null
+    echo $?
+  }
+  cv() { source "$d/core/create-vm.sh" && FORCE_MODE=true VM_OS=ubuntu24.04 MAX_VM_MEMORY=99999 MAX_VM_CPUS=99 && eval "$1"; }
+  [ "$(st cv 'parse_arguments --bogus')$(st cv 'parse_arguments a b')$(st cv 'parse_arguments --graphics x')$(st cv 'parse_arguments --ttl')" = 2222 ] && r+="create-parse "
+  [ "$(st cv 'VM_NAMES=(a); ADDITIONAL_PACKAGES=nginx; iso_handoff_check')$(st cv 'VM_NAMES=(a b); iso_handoff_check')" = 22 ] &&
+    [ "$(st cv 'FLAG_DISABLE_ROOT=true FLAG_ENABLE_ROOT=y VM_USERNAME=u; setup_root_access')$(st cv 'VM_USERNAME=root VM_PASSWORD=a FLAG_ROOT_PASSWORD=b; setup_root_access')" = 22 ] &&
+    [ "$(st cv 'FLAG_MEMORY=abc; setup_vm_resources')$(st cv 'FLAG_CPUS=0; setup_vm_resources')$(st cv 'FLAG_TAILSCALE_AUTHKEY=bad; setup_tailscale')" = 222 ] && r+="create-checks "
+  out=$(json_run cv 'exec 1>&2; FLAG_USERNAME=admin FLAG_PASSWORD=x; setup_user_account' 2>/dev/null)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q '"code":"invalid-argument","message":"Invalid username: admin (.*not admin' <<<"$out" && r+="username-json "
+  cm() {
+    source "$d/core/create-vm.sh" && eval "$(sed -n '/^main()/,/^}/p' "$d/core/create-vm.sh" | sed '/dcvm-install.conf ] &&/,/^  }/d')" && load_dcvm_config() { :; } &&
+      check_dependencies() { :; } && get_host_info() { :; } && check_vm_exists() { return 1; } && main "$@"
+  }
+  [ "$(st cm --ttl 2x web -f)$(st cm -f --json)$(st cm web -f -k nginx,apache2)$(st cm web -f -k 'a;b')$(st cm a,b)$(st cm)" = 222222 ] && r+="create-main "
+  ci() { source "$d/core/custom-iso.sh" && load_dcvm_config() { :; } && eval "$1"; }
+  [ "$(st ci 'parse_args a -k x')$(st ci 'parse_args a b')$(st ci 'parse_args --bogus')$(st ci 'parse_args a -m')$(st ci 'main a --ttl 2x')$(st ci 'main --json')" = 222222 ] &&
+    [ "$(st ci 'GRAPHICS=x MEMORY=2048 CPUS=2 DISK_SIZE=20G; validate_iso_options')$(st ci 'MEMORY=2048 CPUS=0 DISK_SIZE=20G; validate_iso_options')" = 22 ] && r+="create-iso "
+  acc() {
+    eval "$(sed -n '/^require_admin()/,/^}/p; /^manage_users()/,/^}/p; /^main()/,/^}/p' "$d/core/access.sh")" && load_dcvm_config() { :; } &&
+      show_info() { echo "info $1 $2"; } && set_protected() { echo "protect $1 $2"; } && set_owner() { echo "owner $1 $2"; } && main "$@"
+  }
+  [ "$(acc info --json web 2>&1)|$(acc info web 2>&1)|$(acc unprotect web 2>&1)|$(acc owner web bob 2>&1)" = "info web --json|info web |protect web 0|owner web bob" ] &&
+    [ "$(st acc info a b)$(st acc info --json)$(st acc protect)$(st acc share a b)$(st acc owner a)$(st acc user bogus)$(st acc user add)$(st acc user remove)" = 22222222 ] && r+="access "
+  vmm() { source "$d/core/vm-manager.sh" && load_dcvm_config() { :; } && main "$@"; }
+  [ "$(st vmm bogus)" = 2 ] && r+="vm-manager "
+  (DCVM_STATE_DIR="$t/state" DCVM_CALLER_UID=1001 DCVM_QUOTA_LIMITS="8 16384 200" DCVM_ERROR_FILE="$t/qerr" && flock() { return 1; } && within_quota 1 512 1 q1) >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 75 ] && [ "$(head -1 "$t/qerr")" = busy ] && r+="quota-busy "
+  printf '#!/bin/bash\necho %s\n' "'{\"name\":\"t1\",\"state\":\"running\",\"ip\":\"10.0.0.5\",\"user\":\"u\",\"created\":1}'" >"$t/dcvm"
+  printf '#!/bin/bash\nexit "$(cat "%s/scp-rc")"\n' "$t" >"$t/bin/scp"
+  printf '#!/bin/bash\n: >"%s/ssh-ran"\n' "$t" >"$t/bin/ssh"
+  chmod +x "$t/dcvm" "$t/bin/scp" "$t/bin/ssh"
+  conn() { eval "$(sed -n '/^resolve_vm()/,/^}/p; /^ssh_opts()/,/^}/p; /^main()/,/^}/p' "$d/core/connect.sh")" && SCRIPT_DIR="$t/a/b" HOME="$t" PATH="$t/bin:$PATH" && main "$@"; }
+  [ "$(st conn exec t1 -- '')$(st conn exec t1 -- '  ' '')" = 22 ] && [ ! -e "$t/ssh-ran" ] && r+="exec-blank "
+  echo 255 >"$t/scp-rc"
+  out=$(st conn cp x t1:/tmp/)
+  echo 0 >"$t/scp-rc"
+  [ "$out$(st conn cp x t1:/tmp/)" = 10 ] && r+="cp-status "
+  out=$(print_error $'a\e[2Jb \\033c' 2>&1)
+  [[ "$out" == *'a?[2Jb \033c' ]] && r+="error-escapes "
+  (require_confirmation "x") <<<n >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 130 ] && grep -qF 'Stop it now?" || return 130' "$d/network/network-manager.sh" &&
+    [ "$(grep -c 'stop_for_vnc_change "$vm_name" || return$' "$d/network/network-manager.sh")" = 2 ] &&
+    grep -qF 'clear its locks?" || exit 130' "$d/utils/fix-lock.sh" && grep -qF 'confirm_action "$1" || return 130' "$d/network/dhcp.sh" &&
+    [ "$(grep -c 'confirm_release ".*" || return$' "$d/network/dhcp.sh")" = 2 ] && r+="declines "
+  out=$("$d/../dcvm" version --help 2>&1)
+  rc=$?
+  [ "$rc" = 0 ] && grep -q '^Usage: dcvm version' <<<"$out" && [ "$(st "$d/../dcvm" version -h --json)" = 0 ] && r+="version-help "
+  [ "$(st "$d/../dcvm" help)$(st "$d/../dcvm" help agents)$(st "$d/../dcvm" help nosuchtopic)$(st "$d/../dcvm" help agents extra)" = 0022 ] && r+="help-topics "
+  if [ "$r" = "create-parse create-checks username-json create-main create-iso access vm-manager quota-busy exec-blank cp-status error-escapes declines version-help help-topics " ]; then
+    log_test "PASS" "root's and admins' usage errors exit 2 like users', info takes --json anywhere, the quota lock timing out is busy, a declined question is 130, exec refuses a blank command, cp maps scp's status, errors print no escapes, help topics and version --help (#243)"
+  else
+    log_test "FAIL" "root's and admins' usage errors exit 2 like users', info takes --json anywhere, the quota lock timing out is busy, a declined question is 130, exec refuses a blank command, cp maps scp's status, errors print no escapes, help topics and version --help (#243)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 test_common_functions() {
   echo ""
   log_test "INFO" "═══ COMMON.SH FUNCTION TESTS ═══"
@@ -9526,6 +9592,7 @@ test_common_functions() {
   test_json_contract
   test_json_only_where_supported
   test_exit_statuses_match_contract
+  test_local_usage_errors_and_declines
   test_client_key_once
   test_client_json_compact
   test_idempotent_create_delete

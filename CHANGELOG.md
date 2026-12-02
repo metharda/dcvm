@@ -52,6 +52,12 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - A user's `backup restore <vm> <id> <new-name>` to a taken name gets `exists` also at their VM quota, instead of `quota-exceeded` (#243)
 - `backup export` to a file not opened for writing, or `backup import` of one not opened for reading, gets `invalid-argument` (exit 2) instead of `denied` (77) (#243)
 - Answering no to an in-place `backup restore`, `delete --all` or `backup delete` ends it with exit 130 (`interrupted`) instead of 0, as docs/compatibility.md says for a question answered no (#243)
+- Root's and admins' usage errors in `create`, `create-iso`, `info`, `protect`, `unprotect`, `share`, `unshare`, `owner` and `user` exit 2 (`invalid-argument`) as users' already did: an unknown option, a missing or extra argument, an option without its value, a bad `--ttl`, `-m`, `-c`, `-d`, `-k`, `--graphics` or Tailscale key, nginx with apache2, a reserved username (its JSON error says what a username needs), `--disable-root` with root login, and cloud-init options with an ISO (#243)
+- Answering no in `network vnc enable` or `disable`, `fix-lock --all`, `network dhcp clear --all`, `network dhcp renew` and `uninstall` ends it with exit 130 (`interrupted`) (#243)
+- A create, create-iso or restore that waits over 30 seconds for dcvm's quota lock exits 75 (`busy`), so it can be retried (#243)
+- `dcvm exec` with an empty or blank command exits 2 instead of opening a login shell, and `dcvm cp` exits 1 when scp fails instead of passing on scp's own status (255) (#243)
+- `dcvm help` with a topic other than `agents`, or more arguments, exits 2; `dcvm version --help` shows its usage (#243)
+- `dcvm info` takes `--json` before or after the VM name and refuses more than one name, for root and admins too (#243)
 
 ### Fixed
 
@@ -90,6 +96,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - The installer installs `lsof`, which `dcvm fix-lock` (and restore's lock recovery) needs, and `dcvm doctor` reports it missing (#242)
 - A user's `create -m 0512` or `-c 01` and its retry with `-m 512` or `-c 1` ask for the same VM, instead of the retry getting `exists-different` (#243)
 - Malformed requests to the dcvm service (a NUL byte in an argument, a field of the wrong type, text that isn't valid Unicode, an ISO file not opened for reading) get `invalid-argument` (exit 2) instead of `internal` (70) (#243)
+- Error messages show control characters from arguments as `?`, so a VM name with terminal escape sequences can't clear or rewrite your terminal (#215)
 
 ### Security
 

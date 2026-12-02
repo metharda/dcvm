@@ -11,6 +11,7 @@ Usage:
   dcvm ssh <vm> [-- <command>]      Log in, or run a command with a terminal
   dcvm exec <vm> -- <command>       Run a command without a terminal; exits with its status
   dcvm cp <src> <dst>               Copy files; write the VM side as <vm>:<path>
+                                    (a local name with a colon needs ./ in front: ./a:b.txt)
 
 Examples:
   dcvm ssh web
@@ -76,7 +77,9 @@ main() {
     esac
     shift
     [ "${1:-}" = -- ] && shift
-    if [ "$cmd" = exec ] && [ $# -eq 0 ]; then
+    local command="$*"
+    # A blank command would make ssh open a login shell.
+    if [ "$cmd" = exec ] && [ -z "${command//[[:space:]]/}" ]; then
       die invalid-argument "Usage: dcvm exec <vm> -- <command>"
     fi
     resolve_vm "$vm"
@@ -111,7 +114,11 @@ main() {
     fi
     [ -n "$vm" ] || die invalid-argument "One side must be <vm>:<path>"
     mapfile -t opts < <(ssh_opts)
-    exec scp -r -q "${opts[@]}" -o BatchMode=yes -- "$src" "$dst"
+    scp -r -q "${opts[@]}" -o BatchMode=yes -- "$src" "$dst" && return 0
+    local rc=$?
+    # scp's own statuses (255 for most errors) are not dcvm's; only a signal's 128+N passes through.
+    [ "$rc" -gt 128 ] && [ "$rc" -lt 255 ] && return "$rc"
+    die failed "dcvm cp could not copy (scp exit status $rc); scp's message above says why"
     ;;
   *) usage ;;
   esac

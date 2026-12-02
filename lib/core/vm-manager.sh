@@ -363,11 +363,7 @@ main() {
       exit 1
     fi
     ;;
-  *)
-    print_error "Unknown command: $1"
-    echo "Run 'dcvm help' for the list of commands"
-    exit 1
-    ;;
+  *) die invalid-argument "Unknown command: $1 (dcvm help lists the commands)" ;;
   esac
 }
 

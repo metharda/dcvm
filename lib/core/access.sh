@@ -171,8 +171,9 @@ manage_users() {
   local action="${1:-list}" name="${2:-}" member uid n
   case "$action" in
   add)
-    [ -n "$name" ] && uid=$(id -u "$name" 2>/dev/null) || {
-      print_error "No such user: ${name:-<user>}"
+    [ -n "$name" ] || die invalid-argument "Usage: dcvm user add <user> [--admin]"
+    uid=$(id -u "$name" 2>/dev/null) || {
+      print_error "No such user: $name"
       return 1
     }
     ensure_dcvm_groups || return 1
@@ -191,10 +192,7 @@ manage_users() {
     fi
     ;;
   remove)
-    [ -n "$name" ] || {
-      print_error "Usage: dcvm user remove <user>"
-      return 1
-    }
+    [ -n "$name" ] || die invalid-argument "Usage: dcvm user remove <user>"
     member=false
     gpasswd -d "$name" "$DCVM_ADMIN_GROUP" >/dev/null 2>&1 && member=true
     gpasswd -d "$name" "$DCVM_USER_GROUP" >/dev/null 2>&1 && member=true
@@ -218,10 +216,7 @@ manage_users() {
       done
     } | ui_table
     ;;
-  *)
-    print_error "Usage: dcvm user add <user> [--admin] | remove <user> | list"
-    return 1
-    ;;
+  *) die invalid-argument "Usage: dcvm user add <user> [--admin] | remove <user> | list" ;;
   esac
 }
 
@@ -273,13 +268,22 @@ main() {
     show_whoami "$@"
     ;;
   info)
-    [ -n "${1:-}" ] || die invalid-argument "Usage: dcvm info <vm> [--json]"
-    show_info "$@"
+    local a args=() json=""
+    for a in "$@"; do
+      if [ "$a" = --json ]; then json=--json; else args+=("$a"); fi
+    done
+    [ ${#args[@]} -eq 1 ] || die invalid-argument "Usage: dcvm info <vm> [--json]"
+    show_info "${args[0]}" "$json"
     ;;
-  protect) set_protected "${1:?Usage: dcvm protect <vm>}" 1 ;;
-  unprotect) set_protected "${1:?Usage: dcvm unprotect <vm>}" 0 ;;
-  share) set_shared "${1:?Usage: dcvm share <vm>}" 1 ;;
-  unshare) set_shared "${1:?Usage: dcvm unshare <vm>}" 0 ;;
+  protect | unprotect | share | unshare)
+    [ $# -eq 1 ] || die invalid-argument "Usage: dcvm $cmd <vm>"
+    case "$cmd" in
+    protect) set_protected "$1" 1 ;;
+    unprotect) set_protected "$1" 0 ;;
+    share) set_shared "$1" 1 ;;
+    unshare) set_shared "$1" 0 ;;
+    esac
+    ;;
   ttl)
     local a args=() json=""
     for a in "$@"; do
@@ -295,7 +299,10 @@ main() {
     reap_expired
     ;;
   user) manage_users "$@" ;;
-  owner) set_owner "${1:?Usage: dcvm owner <vm> <user>}" "${2:?Usage: dcvm owner <vm> <user>}" ;;
+  owner)
+    [ $# -eq 2 ] || die invalid-argument "Usage: dcvm owner <vm> <user>"
+    set_owner "$1" "$2"
+    ;;
   esac
 }
 
