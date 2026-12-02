@@ -496,7 +496,12 @@ def decide_user(ctx, argv):
     plain = [a for a in args if a != "--json"]
     # Any other command would run and answer in text, which a --json caller can't read.
     if json_flag and cmd in COMMANDS and cmd not in ("create", "create-iso", "list", "info", "delete", "ttl", "whoami"):
-        raise Denied("dcvm %s has no --json output" % cmd, "invalid-argument")
+        name = cmd
+        for a in plain:
+            if a not in SUBCOMMANDS.get(name, ()):
+                break
+            name += " " + a
+        raise Denied("dcvm %s has no --json output" % name, "invalid-argument")
 
     if cmd in ("list",) and not plain:
         return argv

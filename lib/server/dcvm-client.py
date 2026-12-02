@@ -10,6 +10,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 
 SOCKET = os.environ.get("DCVM_SOCKET", "/run/dcvm/dcvm.sock")
 PROTOCOL = 2
@@ -132,7 +133,7 @@ def attach_files(argv, files):
         k = 1 if cmd == "import" else 2
         if len(out) > k:
             out[k] = open_input(files, out[k], "archive")
-    elif out[:2] == ["backup", "export"] and len(out) - out.count("--full") >= 3:
+    elif out[:2] == ["backup", "export"] and "--json" not in out and len(out) - out.count("--full") >= 3:
         full = ["--full"] if "--full" in out else []
         rest = [a for a in out[2:] if a != "--full"]
         dest = "."
@@ -145,17 +146,30 @@ def attach_files(argv, files):
         label = rest[1] if len(rest) > 1 else "latest"
         if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_-]{2,63}\Z", vm) or not re.match(r"^[0-9A-Za-z._:-]{1,64}\Z", label) or label.startswith("fd:"):
             fail("usage: dcvm backup export <vm> [id|latest] [folder] [--full]")
-        name = os.path.join(os.path.expanduser(dest), "%s-%s.tar.gz" % (vm, label.replace(":", "")))
-        if os.path.exists(name):
+        prefix = os.path.join(os.path.expanduser(dest), vm + "-")
+        name = "%s%s.tar.gz" % (prefix, label.replace(":", ""))
+        if re.match(r"^[0-9]{8}_[0-9]{6}\Z", label) and os.path.exists(name):
             fail("%s already exists" % name, "exists")
         tmp = name + ".part"
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except OSError as e:
             fail("cannot create %s: %s" % (tmp, e.strerror), "failed")
-        files.rename = (tmp, name)
+        files.rename = (tmp, name, prefix)
         out = out[:2] + rest + [files.add(fd)] + full
     return out
+
+
+def backup_id(path):
+    try:
+        with tarfile.open(path, "r|gz") as tar:
+            m = tar.next()
+            if m is not None and m.name in ("./manifest.txt", "manifest.txt") and m.isfile() and m.size < 65536:
+                found = re.search(r"^backup_date=([0-9]{8}_[0-9]{6})$", tar.extractfile(m).read().decode("utf-8", "replace"), re.M)
+                return found.group(1) if found else None
+    except (OSError, EOFError, tarfile.TarError):
+        pass
+    return None
 
 
 def public_key():
@@ -307,8 +321,14 @@ def talk(data, files, conn):
     if JSON and code:
         envelope(code, str(resp.get("error") or code))
     if files.rename:
-        tmp, name = files.rename
+        tmp, name, prefix = files.rename
         if rc == 0 and os.path.getsize(tmp) > 0:
+            # The module resolves latest and dd.mm.yyyy[-N]; the package is named after the backup it holds.
+            bid = backup_id(tmp)
+            if bid:
+                name = "%s%s.tar.gz" % (prefix, bid)
+            if os.path.exists(name):
+                fail("%s already exists; delete it or export to another folder" % name, "exists")
             os.replace(tmp, name)
             print("dcvm: exported to %s" % name, file=sys.stderr)
     if interrupts[0] and rc != 0:

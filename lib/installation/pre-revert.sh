@@ -35,9 +35,13 @@ for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
 remove_vm_filters() {
   local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}" vms vm flag xml nic tmp lockfd rc=0
   locks=${locks:-/run/dcvm/locks}
-  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 60 "$lockfd" || return 1
+  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" || return 1
   # By UUID: virsh may read a 0.9 name as another domain's ID or UUID.
-  vms=$(virsh list --all --uuid 2>/dev/null) && tmp=$(mktemp) || return 1
+  flock -w 60 "$lockfd" && vms=$(virsh list --all --uuid 2>/dev/null) && tmp=$(mktemp) || {
+    # Left open, the lock would block setup_vm_isolation's own flock on nic-filters in this process.
+    exec {lockfd}>&-
+    return 1
+  }
   while read -r vm; do
     [ -n "$vm" ] || continue
     for flag in --config --live; do

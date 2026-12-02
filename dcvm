@@ -22,6 +22,11 @@ DCVM_HELP=false
 case "${1:-}" in
 "" | help | -h | --help | version | -v | --version | ssh | exec | cp) ;;
 *)
+  # A bare group, or help as its subcommand, shows the group's help for every role, as dcvm template does.
+  case "$*" in
+  backup | "backup help" | "network help" | "network ports" | "network ports help" | "network dhcp" | "network dhcp help" | \
+    "network vnc" | "network vnc help" | "template help" | "mirror help") set -- "$@" --help ;;
+  esac
   if wants_help "${@:2}"; then
     DCVM_HELP=true
     case "$1:${2:-}" in
@@ -104,6 +109,17 @@ Examples:
 
 Docs: https://github.com/metharda/dcvm
 EOF
+}
+
+# The command and its subcommands, as the server's SUBCOMMANDS walk names them.
+command_name() {
+  local name=$1
+  shift
+  while [[ " network network:ports network:dhcp backup template mirror " == *" ${name// /:} "* && "${1:-}" =~ ^[a-z][a-z-]*$ ]]; do
+    name+=" $1"
+    shift
+  done
+  echo "$name"
 }
 
 route_command() {
@@ -193,7 +209,7 @@ main() {
     case "$command" in
     create | create-iso | delete | info | list | ttl | whoami | version | -v | --version) json_run route_command "$command" "$@" ;;
     # Any other command would run and answer in text, which a --json caller can't read.
-    *) json_run die invalid-argument "dcvm $command has no --json output" ;;
+    *) json_run die invalid-argument "dcvm $(command_name "$command" "$@") has no --json output" ;;
     esac
     exit
   done

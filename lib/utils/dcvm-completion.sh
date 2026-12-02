@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 _dcvm_commands() {
-  echo "create create-iso delete list status info start stop restart console ssh exec cp protect unprotect share unshare ttl network backup restore template storage doctor fix-lock user owner whoami reap self-update uninstall version help"
+  echo "create create-iso delete list status info start stop restart console ssh exec cp protect unprotect share unshare ttl network backup restore template storage doctor fix-lock user owner whoami reap self-update update uninstall version -v help"
 }
 
 # dcvm's own VMs, as the caller may see them (other libvirt domains and other users' VMs are left out).
@@ -10,8 +10,11 @@ _dcvm_vm_list() {
   dcvm list --json 2>/dev/null | grep -o '"name":"[^"]*"' | cut -d'"' -f4
 }
 
+# Root and dcvm-admin act on every VM; the server lets users act only on their own.
+_dcvm_admin() { [ "$EUID" -eq 0 ] || [[ " $(id -nG 2>/dev/null) " == *" dcvm-admin "* ]]; }
+
 _dcvm_dhcp_subs() { echo "show clear cleanup renew files help"; }
-_dcvm_ports_subs() { echo "setup show rules apply clear test help"; }
+_dcvm_ports_subs() { echo "setup show add remove rules apply clear test help"; }
 
 _dcvm_backup_subs() {
   echo "create restore list delete export import ssh-setup troubleshoot help"
@@ -108,8 +111,12 @@ _dcvm_completion() {
     ;;
 
   delete | start | stop | restart | console)
-    if [[ "$cmd" == delete && "$cur" == -* ]]; then
-      COMPREPLY=($(compgen -W "--yes --json --all" -- "$cur"))
+    if [[ "$cur" == -* ]]; then
+      case "$cmd" in
+      delete) COMPREPLY=($(compgen -W "--yes --json $(_dcvm_admin && echo --all)" -- "$cur")) ;;
+      start | restart) COMPREPLY=($(compgen -W "--all" -- "$cur")) ;;
+      stop) COMPREPLY=($(compgen -W "--all --force" -- "$cur")) ;;
+      esac
     elif [[ ${COMP_CWORD} -ge 2 ]]; then
       local already_selected=""
       local i
@@ -171,7 +178,7 @@ _dcvm_completion() {
 
   network)
     if [[ ${COMP_CWORD} -eq 2 ]]; then
-      COMPREPLY=($(compgen -W "show info status start stop restart leases bridge ip-forwarding config ports dhcp help" -- "$cur"))
+      COMPREPLY=($(compgen -W "show info status start stop restart leases bridge ip-forwarding config ports dhcp vnc help" -- "$cur"))
     else
       local sub1="${COMP_WORDS[2]}"
       case "$sub1" in
@@ -193,9 +200,14 @@ _dcvm_completion() {
           COMPREPLY=($(compgen -W "$(_dcvm_ports_subs)" -- "$cur"))
         else
           case "${COMP_WORDS[3]}" in
-          setup | add | remove | apply | clear) COMPREPLY=($(compgen -W "--dry-run" -- "$cur")) ;;
+          add | remove) COMPREPLY=($(compgen -W "$([[ ${COMP_CWORD} -eq 4 ]] && _dcvm_vm_list) --dry-run" -- "$cur")) ;;
+          setup | apply | clear) COMPREPLY=($(compgen -W "--dry-run" -- "$cur")) ;;
           esac
         fi
+        ;;
+      vnc)
+        [[ ${COMP_CWORD} -eq 3 ]] && COMPREPLY=($(compgen -W "enable disable status help" -- "$cur"))
+        [[ ${COMP_CWORD} -eq 4 ]] && COMPREPLY=($(compgen -W "$(_dcvm_vm_list)" -- "$cur"))
         ;;
       dhcp)
         if [[ ${COMP_CWORD} -eq 3 ]]; then
@@ -204,7 +216,10 @@ _dcvm_completion() {
           local sub2="${COMP_WORDS[3]}"
           case "$sub2" in
           clear)
-            if [[ ${COMP_CWORD} -eq 4 ]]; then
+            # Lease MACs name other users' VMs; dhcp is an admin command.
+            if ! _dcvm_admin; then
+              COMPREPLY=()
+            elif [[ ${COMP_CWORD} -eq 4 ]]; then
               COMPREPLY=($(compgen -W "$(_dcvm_vm_list) $(_dcvm_lease_macs) --dry-run" -- "$cur"))
             else
               COMPREPLY=($(compgen -W "--dry-run" -- "$cur"))

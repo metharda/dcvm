@@ -887,6 +887,7 @@ main() {
     fi
     ;;
   status)
+    [ $# -le 1 ] || die invalid-argument "Usage: dcvm template status (one image's mirrors: dcvm template list $target)"
     ui_title "Images" "$TEMPLATE_DIR"
     local rows="" missing="" size vsize corrupt=0
     for img in $SUPPORTED_IMAGES; do

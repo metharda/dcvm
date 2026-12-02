@@ -276,10 +276,13 @@ show_vm_table() {
 
 show_enhanced_status() {
   show_vm_table
-  if virsh net-list 2>/dev/null | grep -q " $NETWORK_NAME .*active"; then
-    ui_step ok "Network" "$NETWORK_NAME active, ${NETWORK_SUBNET:-10.10.10}.0/24, bridge $BRIDGE_NAME"
-  else
-    ui_step fail "Network" "$NETWORK_NAME is not active (dcvm network start)"
+  # Users see only their own VMs and forwards; the host's network is an admin's view.
+  if [ "$(caller_role)" != user ]; then
+    if virsh net-list 2>/dev/null | grep -q " $NETWORK_NAME .*active"; then
+      ui_step ok "Network" "$NETWORK_NAME active, ${NETWORK_SUBNET:-10.10.10}.0/24, bridge $BRIDGE_NAME"
+    else
+      ui_step fail "Network" "$NETWORK_NAME is not active (dcvm network start)"
+    fi
   fi
   local n
   n=$(read_port_mappings 2>/dev/null | while read -r vm _; do vm_visible "$vm" && echo "$vm"; done | grep -c . || true)
@@ -298,7 +301,7 @@ dcvm list | status | start | stop | restart | console
 
 Usage:
   dcvm list [--json]          VMs with state, IP, vCPU and memory (and owner, for admins)
-  dcvm status                 The same, plus the network and port forwards
+  dcvm status                 The same, plus port forwards (and the network, for admins)
   dcvm start <vm> | --all     Start one VM, or every dcvm VM (yours, without root)
   dcvm stop <vm> | --all      Shut down one VM, or every dcvm VM
   dcvm stop <vm> --force      Power off a VM whose guest ignores the shutdown request
@@ -356,6 +359,7 @@ main() {
       "shut off") print_error "$2 is shut off; start it first: dcvm start $2" && exit 1 ;;
       *) print_error "$2 is $(get_vm_state "$2"), not running (dcvm info $2)" && exit 1 ;;
       esac
+      [ -t 0 ] || { print_error "dcvm console needs a terminal (without one: dcvm exec $2 <command>)" && exit 1; }
       echo -e "${DIM}Connected to $2's serial console. Exit with Ctrl+]${NC}"
       exec virsh console "$2"
     else
