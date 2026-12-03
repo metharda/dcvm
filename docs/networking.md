@@ -93,7 +93,8 @@ choice: the next update of the filters (anyone's `create`, `share` or
 `restore`, running the command again, or `sudo dcvm doctor --fix`) applies
 it. When only other VMs' filters fail, the command succeeds with a warning
 (admins see those VMs' names). While libvirt swaps a running VM's filter,
-that VM's network link is down, for under a second.
+that VM's network link is down, for under a second; a link that was already
+down (cut by an admin or by `dhcp renew`) stays down.
 
 **Requirements.** libvirt's nwfilter driver with its standard filters
 (`clean-traffic`; package `libvirt-daemon-config-nwfilter` on Debian, Ubuntu
@@ -270,7 +271,7 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
 - **libvirt's firewall backend:** dcvm's forwards are iptables rules. Where
   libvirt uses nftables for its networks (the default on Fedora and Arch),
   it rejects forwarded connections to VMs in its own table, and no iptables
-  rule can let them through. The installer therefore sets
+  rule can let them through. The installer and `self-update` therefore set
   `firewall_backend = "iptables"` in `/etc/libvirt/network.conf`, as libvirt
   already does on Debian and Ubuntu. If that setting is lost (for example by
   a libvirt upgrade), `ports test` and `dcvm doctor` say so.

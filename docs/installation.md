@@ -410,7 +410,9 @@ udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
   installs `ebtables` (Debian, Ubuntu) or `libvirt-daemon-config-nwfilter`
   and `iptables-nft` (Fedora) with `apt-get` or `dnf`; on Arch Linux they come
   with `libvirt` and `iptables`. It installs `nftables` everywhere, for
-  dcvm's own tables. If that fails it says so, and until they are
+  dcvm's own tables, after setting `firewall_backend = "iptables"` in
+  `/etc/libvirt/network.conf` (the installer does so since 0.9.10), so that
+  libvirt 10.4 and later keep port forwards working. If that fails it says so, and until they are
   installed `create`, `create-iso` and `backup restore` refuse with
   `unsupported`, since a new VM would have no network. Install them, then run
   `sudo dcvm doctor --fix`. It also installs `lsof`, which `fix-lock` needs.

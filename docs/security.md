@@ -340,7 +340,8 @@ another VM either: frames to the host's MAC for another address in the
 subnet are dropped.
 dcvm also loads two nftables tables of its own: `inet dcvm` says who may
 open connections to whom, matched on the VMs' MACs (a VM's own owner's VMs
-and the shared VMs; replies only from shared VMs), and `bridge dcvm` drops
+and the shared VMs; of other owners' VMs, only shared ones can answer a
+connection; no VM can answer another's DHCP), and `bridge dcvm` drops
 every other kind of Ethernet traffic between VMs, and frames between VMs
 that carry the host's MAC. libvirt never rewrites them, so the moments in
 which libvirt rebuilds a VM's filter (it takes the old one off before the
@@ -350,7 +351,9 @@ shows which VMs share an owner). The udev rule loads that file again each
 time the bridge is created, before the bridge hands its traffic to iptables,
 and a drop-in for `nftables.service` loads it again after that service
 flushed the ruleset. A running VM's network link is down while libvirt
-changes its filter, as in between the VM could send with any address.
+changes its filter, as in between the VM could send with any address; a
+link that was already down stays down, and a refresh that is interrupted
+brings back up the links it cut.
 
 **Upgrading.** `dcvm self-update` to 1.0 (and the installer) defines the
 filters and puts every existing VM under one; running VMs get it at once,
@@ -359,7 +362,10 @@ asks for its lease again and libvirt learns its address). `sudo dcvm doctor` rep
 `--fix` applies it. If libvirt's `clean-traffic` filter or `ebtables` is
 missing, the update changes no VM and names the packages to install.
 `self-update` also installs `nftables`, writes `/etc/dcvm/isolation.nft` and
-the `nftables.service` drop-in, and adds `firewall_backend = "iptables"` to
+the `nftables.service` drop-in, sets `firewall_backend = "iptables"` in
+`/etc/libvirt/network.conf` as the installer does (with `nft` installed,
+libvirt 10.4 and later would otherwise move its network to nftables and
+reject port forwards), and adds `firewall_backend = "iptables"` to
 `/etc/libvirt/nwfilter.conf` where libvirt ships that file with the setting
 commented out; a backend the admin set there stays, and `dcvm doctor`
 reports libvirt filtering VMs with nftables, which dcvm's filters are not
@@ -405,8 +411,10 @@ other again.
   backup) reach neither owner's other VMs.
 - Within one owner nothing is filtered between VMs except spoofing.
 - While libvirt rebuilds a VM's filter, another owner's VM can still send
-  one-way IPv4 broadcast or multicast datagrams into a private VM; no
-  connection can open.
+  one-way IPv4 broadcast or multicast datagrams (not DHCP offers) into a
+  private VM. It can't open a connection to the private VM, but a
+  forged broadcast answer (mDNS, for example) could lead the private VM to
+  connect to a shared VM itself.
 - `systemctl stop nftables` and `nft flush ruleset` remove dcvm's tables
   (and, on hosts with iptables-nft, libvirt's own rules) until
   `sudo dcvm doctor --fix` and a libvirt restart. A start, restart or reload

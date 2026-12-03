@@ -331,6 +331,7 @@ version that not every supported host has:
 | `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `shared` (`1` or `0`), `spec` and `spec_secret` (see [Retries](#retries)); other keys, such as `source` and `autostart`, are internal |
 | `/var/lib/dcvm/backups/` | Versions `self-update` replaced, for `--revert` |
 | `/etc/dcvm/isolation.nft` | dcvm's nftables tables (`inet dcvm`, `bridge dcvm`) as last loaded, root's only (mode 0600); contents not stable |
+| `/etc/dcvm/isolation.nft.failed` | The last batch nft refused, root's only (mode 0600), removed once a batch loads; contents not stable |
 | `/etc/systemd/system/nftables.service.d/dcvm.conf` | Drop-in that loads `/etc/dcvm/isolation.nft` again when `nftables.service` starts or reloads |
 | `/run/dcvm/dcvm.sock` | The socket (group `dcvm`, mode 0660) |
 | `/var/log/dcvm/audit.log` | One JSON line per socket request (format not stable) |
