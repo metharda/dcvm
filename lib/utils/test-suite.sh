@@ -6641,10 +6641,14 @@ if sa.get("chain").startswith("arp-") and len(sa.get("chain")) <= 12 and \
         int(sa.get("priority")) < int(f["dcvm-private-arp"].get("priority")) and not rules("dcvm-shared-arp"):
     ok.append("shared-arp")
 # A frame flooded to every port (its FDB entry aged out) passes only to the VM it is for, before any chain accepts it.
+# libvirt refuses a MAC mask that isn't ones then zeros, as a netmask.
 m = rules("dcvm-mac")
 if f["dcvm-mac"].get("chain").startswith("mac-") and int(f["dcvm-mac"].get("priority")) < -710 and \
         m[0] == ("return", "in", None, '<mac dstmacaddr="$MAC" />') and m[-1] == ("drop", "in", None, "") and \
-        m[1] == ("return", "in", None, '<mac dstmacaddr="01:00:00:00:00:00" dstmacmask="01:00:00:00:00:00" />'):
+        m[1:4] == [("return", "in", None, '<mac dstmacaddr="ff:ff:ff:ff:ff:ff" />'),
+                   ("return", "in", None, '<mac dstmacaddr="01:00:5e:00:00:00" dstmacmask="ff:ff:ff:80:00:00" />'),
+                   ("return", "in", None, '<mac dstmacaddr="33:33:00:00:00:00" dstmacmask="ff:ff:00:00:00:00" />')] and \
+        all("01" not in bin(int(e.get("dstmacmask").replace(":", ""), 16))[2:].zfill(48) for e in f["dcvm-mac"].iter("mac") if e.get("dstmacmask")):
     ok.append("dst-mac")
 h = rules("dcvm-hairpin")
 if h[0][0] == "return" and "dstipaddr=\"$DHCPSERVER\"" in h[0][3] and h[1][0] == "drop" and "dstmacaddr=\"$DCVM_GW_MAC\"" in h[1][3] and \

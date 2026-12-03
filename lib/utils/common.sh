@@ -1733,7 +1733,13 @@ define_vm_filters() {
     <mac dstmacaddr='$MAC'/>
   </rule>
   <rule action='return' direction='in' priority='200'>
-    <mac dstmacaddr='01:00:00:00:00:00' dstmacmask='01:00:00:00:00:00'/>
+    <mac dstmacaddr='ff:ff:ff:ff:ff:ff'/>
+  </rule>
+  <rule action='return' direction='in' priority='210'>
+    <mac dstmacaddr='01:00:5e:00:00:00' dstmacmask='ff:ff:ff:80:00:00'/>
+  </rule>
+  <rule action='return' direction='in' priority='220'>
+    <mac dstmacaddr='33:33:00:00:00:00' dstmacmask='ff:ff:00:00:00:00'/>
   </rule>
   <rule action='drop' direction='in' priority='1000'/>
 </filter>
