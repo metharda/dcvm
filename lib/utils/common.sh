@@ -1997,6 +1997,7 @@ nic_filter_updates() {
 import re, sys, xml.etree.ElementTree as ET
 vm, net, gw, gwmac, subnet, ip, table = sys.argv[1:8]
 live = sys.argv[8:9] == ["live"]
+listed = sys.argv[9:10] not in ([], ["?"])
 leased = {}
 for line in (sys.argv[9] if len(sys.argv) > 9 else "").splitlines():
     if len(line.split()) == 2:
@@ -2027,7 +2028,8 @@ for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
     ours = old is not None and (old.get("filter") or "").startswith("dcvm-")
     pinned = vm_ip({p.get("name"): p.get("value") or "" for p in old.findall("parameter")}.get("IP", "")) if ours else ""
     lease = vm_ip(next(iter(leased[mac]))) if len(leased.get(mac, ())) == 1 and mac not in dup else ""
-    seed = (lease or pinned) if pinned else ("" if ours else lease)
+    # A pin outliving its lease would let the VM claim an address dnsmasq hands to another VM; only a failed listing keeps it.
+    seed = (lease or ("" if listed else pinned)) if pinned else ("" if ours else lease)
     params = [("DHCPSERVER", gw), ("DCVM_GW_MAC", gwmac), ("DCVM_SUBNET", subnet + ".0")]
     if first and ip:
         params.append(("IP", ip))
@@ -2135,7 +2137,7 @@ refresh_vm_filters() {
   [ "$rc" -ne 0 ] || { [ -z "$failed" ] && vm_isolation_ruleset "${gwmac,,}" <<<"$table" | load_vm_isolation_table; } || nftfail=1
   # Only refresh, under this lock, cuts ports off: one a killed run left cut has no network until here.
   nft flush set bridge dcvm cut 2>/dev/null
-  leases=$(virsh net-dhcp-leases "$net" 2>/dev/null | awk 'NR > 2 && $4 == "ipv4" { sub(/\/.*/, "", $5); print tolower($3), $5 }')
+  leases=$(virsh net-dhcp-leases "$net" 2>/dev/null) && leases=$(awk 'NR > 2 && $4 == "ipv4" { sub(/\/.*/, "", $5); print tolower($3), $5 }' <<<"$leases") || leases="?"
   if [ "$rc" -eq 0 ] && { ! cur=$(virsh nwfilter-dumpxml dcvm-shared-arp 2>/dev/null) ||
     [ "$(sed -n "s/.*srcmacaddr=['\"]\([^'\"]*\)['\"].*/\1/p" <<<"$cur" | tr 'A-F' 'a-f' | sort)" != "$want" ]; }; then
     shared_arp_filter <<<"$want" >"$tmp" && virsh nwfilter-define "$tmp" >/dev/null 2>&1 || rc=1

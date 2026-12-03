@@ -63,7 +63,7 @@ fi
 # when no other user can write to it, and the install stops otherwise; anything
 # else (the one-liner, a downloaded copy in /tmp) installs from the repository.
 checkout_root() {
-  local real root d owner mode bad uid=0
+  local real root d owner mode bad hint uid=0
   [[ "${SUDO_UID:-}" =~ ^[0-9]+$ ]] && uid=$SUDO_UID
   [ -f "${1:-}" ] || return 1
   real=$(readlink -f -- "$1") || return 1
@@ -80,7 +80,12 @@ checkout_root() {
   done
   # This script is the checkout's: with another version's files fetched instead, it would fail halfway.
   if [ -n "$bad" ]; then
-    echo "error: not installing from ${root:-/}: other users can write to it (${bad}); $([[ "$bad/" == "${root:-}/"* ]] && echo "chmod -R go-w ${root:-/}" || echo "move it to a folder only root or you can write to"), then run it again" >&2
+    owner=$(stat -c %u -- "$bad" 2>/dev/null)
+    hint="chmod -R go-w ${root:-/}"
+    [[ "$bad/" == "${root:-}/"* ]] || hint="move it to a folder only root or you can write to"
+    # Run as root without sudo (su -, doas), uid is 0 and the cloning user's own files count as another user's.
+    [[ "$hint" != chmod* ]] || [ "$owner" = 0 ] || [ "$owner" = "$uid" ] || hint="it belongs to uid $owner: run it with sudo as that user, or chown -R root: ${root:-/}"
+    echo "error: not installing from ${root:-/}: other users can write to it (${bad}); $hint, then run it again" >&2
     return 2
   fi
   echo "${root:-/}"

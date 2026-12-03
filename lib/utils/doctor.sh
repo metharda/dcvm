@@ -249,7 +249,7 @@ check_network() {
     report warn "DHCP leases" "$(plural "$stale" "stale lease") (MAC of no VM): --fix releases them"
   fi
 
-  local filters bare="" missing gaps=0
+  local filters bare="" missing gaps=0 cut=""
   filters=$(virsh nwfilter-list 2>/dev/null)
   while read -r vm; do
     [ -n "$vm" ] && [ -n "$(vm_network_macs "$vm" "$NETWORK_NAME")" ] || continue
@@ -257,12 +257,13 @@ check_network() {
   done < <(virsh list --all --name 2>/dev/null)
   missing=$(isolation_missing)
   nwfilter_on_nftables || gaps=$(libvirt_rule_gaps)
+  ! ports_left_cut || cut=1
   if [ -n "$missing" ]; then
     report fail "VM isolation" "needs libvirt's clean-traffic filter and ebtables: install $missing, then dcvm doctor --fix"
   elif $FIX && fix_vm_isolation; then
     # Always re-derived with --fix: a filter can be there with parameters from before a change.
     report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
-  elif [ -z "$bare" ] && [ "$gaps" = 0 ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables; then
+  elif [ -z "$bare" ] && [ "$gaps" = 0 ] && [ -z "$cut" ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
   elif nwfilter_on_nftables && nwfilter_pinned; then
     report fail "VM isolation" "libvirt still filters VMs with nftables, though $DCVM_NWFILTER_CONF says iptables: --fix restarts libvirt and deletes the tables it leaves behind (nft delete table bridge libvirt_nwfilter_ethernet; nft delete table inet libvirt_nwfilter_inet)"
@@ -273,6 +274,8 @@ check_network() {
     report fail "VM isolation" "no owner filter on $bare: other users' VMs can reach them: --fix sets it up"
   elif [ "$gaps" != 0 ]; then
     report fail "VM isolation" "libvirt's filter rules are missing on $(plural "$gaps" VM) (nftables.service or nft flush ruleset removed them): --fix restarts libvirt"
+  elif [ -n "$cut" ]; then
+    report fail "VM isolation" "VMs' ports left cut off by an interrupted filter change have no network: --fix lets them through again"
   elif ! command_exists nft; then
     report fail "VM isolation" "dcvm's nftables tables need nft: install $(package_for nft), then dcvm doctor --fix"
   elif ! vm_isolation_table_ok; then
@@ -288,6 +291,12 @@ vm_isolation_table_ok() {
     nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && nft list chain bridge dcvm forward 2>/dev/null | grep -qw drop
 }
 
+# Only refresh_vm_filters, under this lock, cuts ports off: one killed midway leaves its VM without network.
+ports_left_cut() {
+  local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
+  nft list set bridge dcvm cut 2>/dev/null | grep -q 'elements = ' && flock -n "${locks:-/run/dcvm/locks}/nic-filters" true 2>/dev/null
+}
+
 # dcvm's filters are made for libvirt's iptables backend; once nwfilter.conf says iptables, libvirt's tables without elements are only left behind.
 nwfilter_on_nftables() {
   nwfilter_nft_tables | awk -v p="$(nwfilter_pinned && echo 1)" '$3 > 0 || !p { f = 1 } END { exit !f }'
@@ -295,13 +304,14 @@ nwfilter_on_nftables() {
 
 # nftables.service's flush ruleset also takes libvirt's own rules (ebtables-nft, iptables-nft); only a libvirt restart puts them back.
 libvirt_rule_gaps() {
-  local eb fwd vm tap n=0
+  local eb fwd vm tap f n=0
   eb=$(ebtables -t nat -L 2>/dev/null)
   fwd=$(iptables -w -S FORWARD 2>/dev/null)
   while read -r vm; do
-    [ -n "$vm" ] && virsh dumpxml -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || continue
+    [ -n "$vm" ] && f=$(virsh dumpxml -- "$vm" 2>/dev/null | grep -oE "<filterref filter=['\"]dcvm-(private|shared)['\"]") || continue
     for tap in $(virsh domiflist -- "$vm" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
-      grep -qxF -- '-A FORWARD -j libvirt-out' <<<"$fwd" && grep -qE "^Bridge chain: libvirt-[IO]-$tap," <<<"$eb" || {
+      # libvirt adds its iptables chains only for a filter with iptables rules, and dcvm-shared has none.
+      { [[ "$f" != *private* ]] || grep -qxF -- '-A FORWARD -j libvirt-out' <<<"$fwd"; } && grep -qE "^Bridge chain: libvirt-[IO]-$tap," <<<"$eb" || {
         n=$((n + 1))
         break
       }
