@@ -6417,7 +6417,12 @@ test_doctor_vm_filters() {
       enable_ip_forwarding() { :; }
       setup_vm_isolation() { :; }
       vm_network_macs() { echo 52:54:00:00:00:01; }
-      virsh() { case "$1" in net-info) printf 'Active: yes\nAutostart: yes\n' ;; list) echo v1 ;; esac; }
+      virsh() {
+        case "$1" in
+        net-info) printf 'Active: yes\nAutostart: yes\n' ;;
+        list) echo v1 ;;
+        esac
+      }
       vm_isolation | grep -q 'nwfilter.conf' && echo fix-backend-not-bare
     )
     # nft 1.1 lists named priorities and counters; 0.9.3 numbers.
