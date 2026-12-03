@@ -100,7 +100,10 @@ sudo bash lib/installation/install-dcvm.sh
 It installs this checkout only when no other user can change it: the
 checkout and every folder above it must belong to root or to you (the
 `sudo` caller) and not be writable by group or others, and so must every
-file in it. Otherwise it prints a warning and installs from GitHub instead.
+file in it. Otherwise it stops and says what to change (`chmod -R go-w`
+on the checkout, or moving it out of a folder others can write to), rather
+than run with files from another version. A checkout cloned with `umask 002`
+needs that `chmod`.
 
 ### 4. Follow the Installation Wizard
 
@@ -354,7 +357,8 @@ dcvm self-update --check
 
 Every file comes from the same commit. If GitHub has an older version than
 the installed one, `dcvm self-update` changes nothing; `--force` installs it
-anyway, and `--revert` goes back to a version saved on this host.
+anyway (to a 0.9 version it first undoes 1.0's network setup, as `--revert`
+does), and `--revert` goes back to a version saved on this host.
 
 ### aria2 (0.9.8)
 
@@ -417,8 +421,11 @@ udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
   `unsupported`, since a new VM would have no network. Install them, then run
   `sudo dcvm doctor --fix`. It also installs `lsof`, which `fix-lock` needs.
 - **Network filters.** Every existing VM, running ones included, is put under
-  its owner's network filter without a restart. A running guest on DHCP has
-  its link cut for about 5 seconds so that it asks for its lease again. A VM
+  its owner's network filter without a restart. A running guest on DHCP
+  keeps the address the host leased it until its next start; only one with
+  no known lease has its link cut for about 5 seconds so that it asks for
+  one. Where libvirt filtered VMs with nftables (Arch Linux), the update
+  moves it back to iptables and restarts it. A VM
   whose guest set its address by hand (an ISO install without `--ip`) loses
   its network; see
   [Networking › Isolation between owners](networking.md#isolation-between-owners)

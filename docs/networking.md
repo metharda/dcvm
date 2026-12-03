@@ -93,8 +93,11 @@ choice: the next update of the filters (anyone's `create`, `share` or
 `restore`, running the command again, or `sudo dcvm doctor --fix`) applies
 it. When only other VMs' filters fail, the command succeeds with a warning
 (admins see those VMs' names). While libvirt swaps a running VM's filter,
-that VM's network link is down, for under a second; a link that was already
-down (cut by an admin or by `dhcp renew`) stays down.
+dcvm's `bridge dcvm` table drops that VM's traffic, for the few seconds
+libvirt needs (5 to 7 seconds on libvirt 11); the guest keeps its link and
+its DHCP lease. Without dcvm's tables its network link is down instead; a
+link that was already down (cut by an admin or by `dhcp renew`) stays
+down.
 
 **Requirements.** libvirt's nwfilter driver with its standard filters
 (`clean-traffic`; package `libvirt-daemon-config-nwfilter` on Debian, Ubuntu
@@ -135,9 +138,12 @@ If the nwfilter package or `ebtables` is missing, the installer,
 packages to install.
 
 **Upgrading from 0.9.** `dcvm self-update` puts every existing VM under its
-filter, running VMs included, without a restart; a running guest on DHCP
-has its link cut for 5 seconds so that it asks for its lease again, which is
-how libvirt learns its address. A VM whose guest set its
+filter, running VMs included, without a restart. A running guest on DHCP
+keeps the address the host leased it: its filter gets that address until
+the VM's next start, so libvirt needn't learn it. Only a guest with no known
+lease has its link cut for 5 seconds so that it asks for one (a guest whose
+DHCP client ignores that, such as ifupdown's dhclient on Debian 11, has no
+network until its lease renews or it restarts). A VM whose guest set its
 address by hand (not from `--ip`) loses its network then. Either switch the
 guest to DHCP, or record the address it uses (outside the DHCP range,
 `.2`-`.9` or `.201`-`.254`) and re-apply the filters:
