@@ -141,6 +141,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - `backup restore --base` refuses a file whose sha256 differs from the build the backup records, instead of restoring a VM that doesn't boot; backups that record no build still take any file (#215)
 - `backup list` shows each backup's stable ID (`YYYYMMDD_HHMMSS`) in place of the time it was taken, so the ID that errors and `delete` refer to is there to copy (#215)
 - An interactive `backup delete` that picks the same number twice counts it once (#215)
+- Port forwards: the check for libvirt's nftables backend looked in the wrong table family and never matched (#208)
 
 ### Security
 

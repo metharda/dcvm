@@ -1572,7 +1572,7 @@ check_port_forward() {
 
 # libvirt's nftables backend (no firewall_backend = "iptables", or reset by an upgrade) rejects every forwarded connection to the bridge.
 libvirt_nft_rejects_forwards() {
-  command_exists nft && nft list table inet libvirt_network 2>/dev/null | grep -qF "\"${BRIDGE_NAME:-virbr-dc}\""
+  command_exists nft && nft list table ip libvirt_network 2>/dev/null | grep -qF "\"${BRIDGE_NAME:-virbr-dc}\""
 }
 
 # Name characters only: a name becomes a path, and "../" would leave the folder.

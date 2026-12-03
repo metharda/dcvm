@@ -4892,8 +4892,10 @@ STUB
   grep -qE 'any +10\.10\.10\.9:22' <<<"$out" && ! grep -qE '2222 +10\.10\.10\.9' <<<"$out" && r+="rules-paired "
   out=$(source "$pf" && get_port_mappings_file() { echo "$t/map"; } && vm_visible() { return 1; } && cmd_show 2>&1)
   grep -q 'No saved port mappings' <<<"$out" && ! grep -q 'HTTP PORT' <<<"$out" && r+="show-none "
-  (BRIDGE_NAME=virbr-dc && nft() { printf 'table inet libvirt_network {\n\toifname "virbr-dc" counter reject\n}\n'; } && libvirt_nft_rejects_forwards) &&
-    ! (BRIDGE_NAME=virbr-other && nft() { printf 'table inet libvirt_network {\n\toifname "virbr-dc" counter reject\n}\n'; } && libvirt_nft_rejects_forwards) && r+="nft-backend "
+  # libvirt creates only ip and ip6 libvirt_network tables.
+  libvirt_table() { [ "$*" != "list table ip libvirt_network" ] || printf 'table ip libvirt_network {\n\toifname "virbr-dc" counter reject\n}\n'; }
+  (BRIDGE_NAME=virbr-dc && nft() { libvirt_table "$@"; } && libvirt_nft_rejects_forwards) &&
+    ! (BRIDGE_NAME=virbr-other && nft() { libvirt_table "$@"; } && libvirt_nft_rejects_forwards) && r+="nft-backend "
   if [ "$r" = "rules-paired show-none nft-backend " ]; then
     log_test "PASS" "ports rules pairs each port with its own rule, ports show says none to users without forwards, libvirt's nftables rules are detected (#88)"
   else
