@@ -92,7 +92,8 @@ filter can't be updated, `share` and `unshare` fail (exit 1) but keep the
 choice: the next update of the filters (anyone's `create`, `share` or
 `restore`, running the command again, or `sudo dcvm doctor --fix`) applies
 it. When only other VMs' filters fail, the command succeeds with a warning
-(admins see those VMs' names).
+(admins see those VMs' names). While libvirt swaps a running VM's filter,
+that VM's network link is down, for under a second.
 
 **Requirements.** libvirt's nwfilter driver with its standard filters
 (`clean-traffic`; package `libvirt-daemon-config-nwfilter` on Debian, Ubuntu
@@ -117,10 +118,17 @@ libvirt checks only the host-wide switch, so its journal may say "To enable
 iptables filtering for the VM do 'echo 1 >
 /proc/sys/net/bridge/bridge-nf-call-iptables'": that is expected, and don't
 follow it, as it sends every bridge of the host through iptables.
-`br_netfilter` is deprecated upstream; dcvm's isolation needs it until
-libvirt can filter with nftables.
-`self-update --revert` to 0.9 and `uninstall` remove the rule and the script
-and set the bridge's flag back to 0.
+`br_netfilter` is deprecated upstream, but dcvm's own `inet dcvm` table also
+sees traffic between VMs only through it, and libvirt's filters stay on
+their iptables backend (`firewall_backend = "iptables"` in
+`/etc/libvirt/nwfilter.conf` where libvirt ships that file with the setting
+commented out). The tables need the `nftables` package; without it create
+and restore refuse new VMs.
+`self-update --revert` to 0.9 and `uninstall` remove the rule and the script,
+delete dcvm's nftables tables with their file
+`/etc/dcvm/isolation.nft` and the drop-in
+`/etc/systemd/system/nftables.service.d/dcvm.conf`, and set the bridge's flag
+back to 0.
 If the nwfilter package or `ebtables` is missing, the installer,
 `self-update` and `doctor --fix` leave every VM as it is and name the
 packages to install.

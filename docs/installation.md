@@ -127,7 +127,7 @@ The installer will:
 1. Install the packages with `apt` (Debian, Ubuntu and derivatives),
    `pacman` (Arch and derivatives) or `dnf` (Fedora): QEMU/KVM, libvirt, virt-install,
    genisoimage/cdrtools, libguestfs and its tools, NFS utilities, `jq`, dnsmasq tools,
-   iptables and ebtables (VM isolation), `aria2` (fast image downloads),
+   iptables, ebtables and nftables (VM isolation), `aria2` (fast image downloads),
    Python 3 (the socket for users without root), `lsof` (`dcvm fix-lock`). On Debian 11 and Ubuntu 20.04
    it first prints that the host is end of life (see
    [End-of-life hosts](#end-of-life-hosts))
@@ -142,7 +142,12 @@ The installer will:
    owner's VMs apart and stop a VM from using another address, and a udev
    rule (`/etc/udev/rules.d/90-dcvm-bridge.rules`) that turns on bridge
    netfilter for dcvm's bridge only, so other bridges on the host are left
-   as they were ([Networking](networking.md))
+   as they were, and dcvm's nftables tables (`/etc/dcvm/isolation.nft`,
+   loaded again by the udev rule and, through the drop-in
+   `/etc/systemd/system/nftables.service.d/dcvm.conf`, by `nftables.service`).
+   Where libvirt ships `/etc/libvirt/nwfilter.conf` with `firewall_backend`
+   commented out, it adds `firewall_backend = "iptables"` there
+   ([Networking](networking.md))
 10. Offer tab completion and the NFS share
 11. Start stopped VMs on the dcvm network (other VMs on the host are left alone)
 12. Install `datacenter-storage.timer`, which runs `dcvm storage-cleanup` and a
@@ -285,17 +290,17 @@ Manually install dependencies:
 sudo apt update
 sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients \
     bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc \
-    libguestfs-tools jq dnsmasq-utils iptables ebtables aria2 python3 ovmf lsof
+    libguestfs-tools jq dnsmasq-utils iptables ebtables nftables aria2 python3 ovmf lsof
 
 # Arch Linux (iptables provides ebtables)
 sudo pacman -S qemu-full libvirt virt-install wget curl nfs-utils cdrtools dnsmasq \
-    iptables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf lsof
+    iptables nftables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf lsof
 
 # Fedora
 sudo dnf install qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network \
     libvirt-daemon-config-nwfilter libvirt-client bridge-utils virt-install wget curl \
     nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils \
-    iptables-nft aria2 xz python3 edk2-ovmf lsof
+    iptables-nft nftables aria2 xz python3 edk2-ovmf lsof
 ```
 
 ## Uninstallation
@@ -318,7 +323,7 @@ sudo bash /usr/local/lib/dcvm/installation/uninstall-dcvm.sh
 > - **Permanently delete every DCVM VM** (all VMs attached to the dcvm network, `datacenter-net` by default), including their disks and storage (`virsh undefine --remove-all-storage`). Disk volumes the domain references are removed wherever they live on the host.
 > - **Remove the entire `DATACENTER_BASE` directory** (`rm -rf "$DATACENTER_BASE"`), which includes **all VM backups** stored in `$DATACENTER_BASE/backups`. It is left alone if it has no `vms/` and `storage/` folders or is a system folder such as `/`, `/var` or `/home`.
 > - Remove the dcvm network, port-forwarding rules, DHCP leases, the NFS share's line in `/etc/exports`, the `dcvm` command/libraries, and `/etc/dcvm-install.conf`.
-> - Stop and remove dcvm's services (`datacenter-storage.timer`, `dcvm-boot.service`, `dcvm.socket` and `dcvm-reaper.timer`), delete the `dcvm` and `dcvm-admin` groups, undefine dcvm's network filters (`dcvm-*`) and remove the udev rule that turns on bridge netfilter for dcvm's bridge.
+> - Stop and remove dcvm's services (`datacenter-storage.timer`, `dcvm-boot.service`, `dcvm.socket` and `dcvm-reaper.timer`), delete the `dcvm` and `dcvm-admin` groups, undefine dcvm's network filters (`dcvm-*`), delete dcvm's nftables tables (`inet dcvm`, `bridge dcvm`) and the `nftables.service` drop-in, and remove the udev rule that turns on bridge netfilter for dcvm's bridge.
 > - Delete `/etc/dcvm` (user limits), `/var/log/dcvm` (the audit log), `/var/log/datacenter-startup.log` and `/var/log/datacenter-storage.log`, and `/var/lib/dcvm` unless it kept a VM.
 > - Leave the NFS server enabled (it may serve other exports) and IP forwarding on until the next boot (its `/etc/sysctl.d/90-dcvm.conf` is removed).
 > - A VM it could not delete keeps its owner record, and the storage pools it removes are only those inside the dcvm data folder.
@@ -404,7 +409,8 @@ udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
 - **Packages for VM isolation.** Hosts set up by 0.9 often lack them. It
   installs `ebtables` (Debian, Ubuntu) or `libvirt-daemon-config-nwfilter`
   and `iptables-nft` (Fedora) with `apt-get` or `dnf`; on Arch Linux they come
-  with `libvirt` and `iptables`. If that fails it says so, and until they are
+  with `libvirt` and `iptables`. It installs `nftables` everywhere, for
+  dcvm's own tables. If that fails it says so, and until they are
   installed `create`, `create-iso` and `backup restore` refuse with
   `unsupported`, since a new VM would have no network. Install them, then run
   `sudo dcvm doctor --fix`. It also installs `lsof`, which `fix-lock` needs.
@@ -482,8 +488,10 @@ dcvm info <vm> --json   # a protected VM shows "expires":null
 
 ### Reverting to 0.9.10 or 0.9.11
 
-`sudo dcvm self-update --revert` takes dcvm's network filters off every VM
-before the old version comes back. Backups made under 1.0 still name the
+`sudo dcvm self-update --revert` deletes dcvm's nftables tables and takes
+dcvm's network filters off every VM before the old version comes back (it
+stops if the tables can't be deleted). `firewall_backend = "iptables"` stays
+in `/etc/libvirt/nwfilter.conf`, as in `network.conf`. Backups made under 1.0 still name the
 filter in their saved configuration, and 0.9.10 and 0.9.11 restore it as is,
 so a VM restored from such a backup won't start: remove its `<filterref>`
 line with `sudo virsh edit <vm>` before starting it. 0.9.12 and later drop it

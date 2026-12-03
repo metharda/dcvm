@@ -338,16 +338,36 @@ from the host and its owner's VMs: a VM of another owner can't forge an
 error about the VM's connections. A guest can't route through the host to
 another VM either: frames to the host's MAC for another address in the
 subnet are dropped.
+dcvm also loads two nftables tables of its own: `inet dcvm` says who may
+open connections to whom, matched on the VMs' MACs (a VM's own owner's VMs
+and the shared VMs; replies only from shared VMs), and `bridge dcvm` drops
+every other kind of Ethernet traffic between VMs, and frames between VMs
+that carry the host's MAC. libvirt never rewrites them, so the moments in
+which libvirt rebuilds a VM's filter (it takes the old one off before the
+new one is on) leave no gap. dcvm loads both tables as one batch, before it
+changes any libvirt filter, from `/etc/dcvm/isolation.nft` (root's only: it
+shows which VMs share an owner). The udev rule loads that file again each
+time the bridge is created, before the bridge hands its traffic to iptables,
+and a drop-in for `nftables.service` loads it again after that service
+flushed the ruleset. A running VM's network link is down while libvirt
+changes its filter, as in between the VM could send with any address.
 
 **Upgrading.** `dcvm self-update` to 1.0 (and the installer) defines the
 filters and puts every existing VM under one; running VMs get it at once,
 without a restart (a guest on DHCP has its link cut for 5 seconds, so it
 asks for its lease again and libvirt learns its address). `sudo dcvm doctor` reports a VM without one, and
 `--fix` applies it. If libvirt's `clean-traffic` filter or `ebtables` is
-missing, the update changes no VM and names the packages to install. Older
-versions never update the filters, so `dcvm self-update --revert` takes them
-off every VM, removes them and dcvm's udev rule first: after a revert to
-0.9 VMs of different owners reach each other again.
+missing, the update changes no VM and names the packages to install.
+`self-update` also installs `nftables`, writes `/etc/dcvm/isolation.nft` and
+the `nftables.service` drop-in, and adds `firewall_backend = "iptables"` to
+`/etc/libvirt/nwfilter.conf` where libvirt ships that file with the setting
+commented out; a backend the admin set there stays, and `dcvm doctor`
+reports libvirt filtering VMs with nftables, which dcvm's filters are not
+made for. Older versions never update the filters, so
+`dcvm self-update --revert` deletes dcvm's nftables tables, takes the
+filters off every VM, removes them, the tables' file, the drop-in and dcvm's
+udev rule first: after a revert to 0.9 VMs of different owners reach each
+other again.
 
 **Limits.**
 
@@ -384,6 +404,16 @@ off every VM, removes them and dcvm's udev rule first: after a revert to
 - Two VMs of different owners with the same MAC (possible with an imported
   backup) reach neither owner's other VMs.
 - Within one owner nothing is filtered between VMs except spoofing.
+- While libvirt rebuilds a VM's filter, another owner's VM can still send
+  one-way IPv4 broadcast or multicast datagrams into a private VM; no
+  connection can open.
+- `systemctl stop nftables` and `nft flush ruleset` remove dcvm's tables
+  (and, on hosts with iptables-nft, libvirt's own rules) until
+  `sudo dcvm doctor --fix` and a libvirt restart. A start, restart or reload
+  of `nftables.service` puts dcvm's tables back.
+- A running VM's link drops for under a second whenever its filter changes:
+  when it is shared or unshared or changes owner, and when its owner creates
+  or restores a VM.
 - A guest can still fill the DHCP lease table by putting made-up hardware
   addresses in its DHCP requests. It can't use those addresses (the filter
   learns only replies to its own MAC), but new leases then fail for every VM

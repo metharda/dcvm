@@ -67,7 +67,7 @@ It takes a few seconds; `--fast` skips the two slow checks.
 | Check | Problem it finds |
 | :---- | :--------------- |
 | KVM | `/dev/kvm` missing (virtualization off in the firmware, or no nested KVM), or libvirt not answering |
-| Tools | Missing `qemu-img`, `virsh`, `virt-install`, `jq`, `dhcp_release`, `iptables`, `ebtables`, `aria2c`, `guestfish`, `virt-customize`, `xz`, `curl`, `python3`, `lsof` (for `fix-lock`) or `genisoimage`, with the `apt install` / `pacman -S` / `dnf install` command for your distribution. `dcvm self-update` replaces dcvm's files and installs only the packages VM isolation needs (`ebtables`, libvirt's nwfilter configuration) and `lsof`, so updated hosts can miss other tools a release needs |
+| Tools | Missing `qemu-img`, `virsh`, `virt-install`, `jq`, `dhcp_release`, `iptables`, `ebtables`, `nft`, `aria2c`, `guestfish`, `virt-customize`, `xz`, `curl`, `python3`, `lsof` (for `fix-lock`) or `genisoimage`, with the `apt install` / `pacman -S` / `dnf install` command for your distribution. `dcvm self-update` replaces dcvm's files and installs only the packages VM isolation needs (`ebtables`, `nftables`, libvirt's nwfilter configuration) and `lsof`, so updated hosts can miss other tools a release needs |
 | Shell alias | An `alias dcvm=…` line in `.bashrc`, `.zshrc`, `.profile`, … of root or the user who ran sudo. Installs before 0.9 added it; it hides `/usr/local/bin/dcvm` and every command fails with `no such file or directory` |
 | Services | `datacenter-storage.timer`, `dcvm-boot.service`, the socket for users without root (`dcvm.socket`) or the `--ttl` timer (`dcvm-reaper.timer`) missing, disabled or from an older version (see [Automatic runs](#automatic-runs)) |
 | Install | dcvm's files, `/etc/dcvm-install.conf` or a folder above them (such as a group-writable `/usr/local`) changeable by a non-root user, who could then run code as root through dcvm |
@@ -84,7 +84,7 @@ It takes a few seconds; `--fast` skips the two slow checks.
 | IP forwarding | Off (VMs have no internet), or on but not applied at boot. dcvm asks systemd which files it loads: Debian 13 no longer reads `/etc/sysctl.conf` |
 | Port forwards | Saved mappings without live iptables rules, as after every reboot; a VM whose address changed since the mapping was saved |
 | DHCP leases | Leases that expired or belong to VMs that no longer exist |
-| VM isolation | libvirt's `clean-traffic` filter and `ebtables`, dcvm's `dcvm-*` filters, bridge filtering on dcvm's bridge (`br_netfilter` loaded, the bridge's `nf_call_iptables`, dcvm's udev rule and its script, which only root may be able to change) and an owner filter on every VM's NIC ([Isolation between owners](networking.md#isolation-between-owners)). libvirt's journal hint `echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables` is expected with dcvm; don't follow it, as it sends every bridge through iptables |
+| VM isolation | libvirt's `clean-traffic` filter and `ebtables`, dcvm's `dcvm-*` filters, bridge filtering on dcvm's bridge (`br_netfilter` loaded, the bridge's `nf_call_iptables`, dcvm's udev rule and its script, which only root may be able to change), dcvm's nftables tables (`inet dcvm`, `bridge dcvm`; missing after `systemctl stop nftables` or `nft flush ruleset`, or without the `nftables` package), their file `/etc/dcvm/isolation.nft` (root's only) and the `nftables.service` drop-in, libvirt filtering VMs with its iptables backend (it fails when libvirt uses nftables: set `firewall_backend = "iptables"` in `/etc/libvirt/nwfilter.conf` and restart libvirt) and an owner filter on every VM's NIC ([Isolation between owners](networking.md#isolation-between-owners)). libvirt's journal hint `echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables` is expected with dcvm; don't follow it, as it sends every bridge through iptables |
 
 ### VMs
 
@@ -133,7 +133,7 @@ nothing. See [Base images](base-images.md#builds).
 | IP forwarding off or not persisted | Turned on and written to `/etc/sysctl.d/90-dcvm.conf` |
 | Port forward rules missing | `dcvm network ports apply` |
 | Stale DHCP leases | `dcvm network dhcp cleanup` |
-| VM isolation | Bridge filtering turned on for dcvm's bridge and its udev rule installed (the script's folder made root's own, `0755`), dcvm's filters defined, every VM's filter re-applied (always with `--fix`, so filters out of date are corrected too) |
+| VM isolation | Bridge filtering turned on for dcvm's bridge and its udev rule and the `nftables.service` drop-in installed (the script's folder made root's own, `0755`), dcvm's filters defined, dcvm's nftables tables loaded, every VM's filter re-applied (always with `--fix`, so filters out of date are corrected too) |
 | Old `alias dcvm=` lines | Removed (a `.bak` copy of the file is kept); open a new shell afterwards |
 | Services missing or outdated | Installed and enabled, with the `dcvm` and `dcvm-admin` groups |
 | dcvm's files changeable by others | Made root-owned and not group- or world-writable (folders above them are only reported) |
