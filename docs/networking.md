@@ -140,7 +140,8 @@ packages to install.
 **Upgrading from 0.9.** `dcvm self-update` puts every existing VM under its
 filter, running VMs included, without a restart. A running guest on DHCP
 keeps the address the host leased it: its filter gets that address until
-the VM's next start, so libvirt needn't learn it. Only a guest with no known
+the VM's next start, or until a later filter change finds that lease
+expired, so libvirt needn't learn it. Only a guest with no known
 lease has its link cut for 5 seconds so that it asks for one (a guest whose
 DHCP client ignores that, such as ifupdown's dhclient on Debian 11, has no
 network until its lease renews or it restarts). A VM whose guest set its

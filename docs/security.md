@@ -363,8 +363,9 @@ through again.
 **Upgrading.** `dcvm self-update` to 1.0 (and the installer) defines the
 filters and puts every existing VM under one; running VMs get it at once,
 without a restart. A running guest on DHCP keeps the address the host
-leased it, which its filter is given until the VM's next start, so libvirt
-needn't learn it (ifupdown's dhclient never asks again after a link cut);
+leased it, which its filter is given until the VM's next start (or until a
+later filter change finds that lease expired, so that the address can't
+outlive it), so libvirt needn't learn it (ifupdown's dhclient never asks again after a link cut);
 only a guest with no known lease has its link cut for 5 seconds so that it
 asks for one. `sudo dcvm doctor` reports a VM without one, and
 `--fix` applies it. If libvirt's `clean-traffic` filter or `ebtables` is
