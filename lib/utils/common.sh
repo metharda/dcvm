@@ -1209,6 +1209,7 @@ package_for() {
   fedora:aria2c) echo aria2 ;;
   fedora:guestfish) echo libguestfs ;;
   fedora:virt-customize) echo guestfs-tools ;;
+  *:nft) echo nftables ;;
   *) echo "$1" ;;
   esac
 }
@@ -1575,6 +1576,17 @@ libvirt_nft_rejects_forwards() {
   command_exists nft && nft list table ip libvirt_network 2>/dev/null | grep -qF "\"${BRIDGE_NAME:-virbr-dc}\""
 }
 
+# libvirt's nftables backend rejects forwarded connections no iptables rule can accept.
+use_iptables_backend() {
+  local conf="${1:-/etc/libvirt/network.conf}" set='^[[:space:]]*firewall_backend[[:space:]]*='
+  command -v iptables >/dev/null 2>&1 && [ -f "$conf" ] && grep -q 'firewall_backend' "$conf" || return 1
+  grep -qE "${set}[[:space:]]*\"iptables\"" "$conf" && return 1
+  # keep: a backend the admin set stays; doctor reports libvirt filtering with nftables.
+  [ "${2:-}" != keep ] || ! grep -qE "$set" "$conf" || return 1
+  sed -i -E "/$set/d" "$conf"
+  echo 'firewall_backend = "iptables"' >>"$conf"
+}
+
 # Name characters only: a name becomes a path, and "../" would leave the folder.
 # virsh reads a domain argument as an ID, then a UUID (32 hex digits, dashes anywhere), before a name, even after --.
 safe_vm_name() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ && ! "$1" =~ ^[0-9]+$ && ! "${1//-/}" =~ ^[0-9A-Fa-f]{32}$ ]]; }
@@ -1805,9 +1817,64 @@ shared_arp_filter() {
   echo "</filter>"
 }
 
+# The owner policy for VM-to-VM traffic, in tables libvirt never rewrites; nwfilter keeps the address and ARP checks.
+vm_isolation_ruleset() {
+  local b="${BRIDGE_NAME:-virbr-dc}" s="${NETWORK_SUBNET:-10.10.10}" table shared peers
+  # grep, not awk: mawk 1.3.3 (Ubuntu 20.04) has no {n}; a row that is not a MAC must never reach nft.
+  table=$(grep -xE '[^ ]+ [^ ]+ [01] ([0-9a-f]{2}:){5}[0-9a-f]{2}')
+  shared=$(shared_macs <<<"$table" | paste -sd, -)
+  # ponytail: pairs grow n² per owner; a MAC→owner map if hosts carry hundreds of VMs
+  peers=$(awk '!seen[$4, $2]++ { n[$4]++; o[$4] = $2 } END { for (a in o) for (c in o) if (a != c && n[a] == 1 && n[c] == 1 && o[a] == o[c]) print a " . " c }' <<<"$table" | sort | paste -sd, -)
+  cat <<EOF
+add table inet dcvm
+add chain inet dcvm forward { type filter hook forward priority 0; policy accept; }
+add chain inet dcvm vm_to_vm
+add set inet dcvm shared { type ether_addr; }
+add set inet dcvm peers { type ether_addr . ether_addr; }
+flush chain inet dcvm forward
+flush chain inet dcvm vm_to_vm
+flush set inet dcvm shared
+flush set inet dcvm peers
+add rule inet dcvm forward iifname "$b" oifname "$b" jump vm_to_vm
+add rule inet dcvm vm_to_vm ip saddr $s.1 drop
+add rule inet dcvm vm_to_vm ct state established ct direction reply ether saddr @shared accept
+add rule inet dcvm vm_to_vm ether daddr @shared accept
+add rule inet dcvm vm_to_vm ether saddr . ether daddr @peers accept
+add rule inet dcvm vm_to_vm ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 ip daddr { 224.0.0.0/4, 255.255.255.255, $s.255 } accept
+add rule inet dcvm vm_to_vm counter drop
+add table bridge dcvm
+add chain bridge dcvm forward { type filter hook forward priority -200; policy accept; }
+flush chain bridge dcvm forward
+add rule bridge dcvm forward meta ibrname "$b" meta obrname "$b" ether saddr $1 drop
+add rule bridge dcvm forward meta ibrname "$b" meta obrname "$b" ether type != { ip, arp } counter drop
+EOF
+  [ -z "$shared" ] || echo "add element inet dcvm shared { $shared }"
+  [ -z "$peers" ] || echo "add element inet dcvm peers { $peers }"
+}
+
+# The file always holds what is loaded: boot and nftables.service load it again. nft's errors would show users other users' MACs.
+load_vm_isolation_table() {
+  (umask 077 && cat >"$DCVM_ISOLATION_NFT.new") && nft -f "$DCVM_ISOLATION_NFT.new" 2>/dev/null && mv -f "$DCVM_ISOLATION_NFT.new" "$DCVM_ISOLATION_NFT" ||
+    {
+      rm -f "$DCVM_ISOLATION_NFT.new"
+      return 1
+    }
+}
+
+# Left behind, the tables drop all traffic between VMs whose MACs they don't know.
+remove_isolation_tables() {
+  command_exists nft || return 0
+  nft delete table inet dcvm 2>/dev/null
+  nft delete table bridge dcvm 2>/dev/null
+  ! nft list table inet dcvm >/dev/null 2>&1 && ! nft list table bridge dcvm >/dev/null 2>&1
+}
+
 DCVM_NET_HOOK=/etc/libvirt/hooks/network
 DCVM_BRIDGE_RULE=/etc/udev/rules.d/90-dcvm-bridge.rules
 DCVM_BRIDGE_SCRIPT=/etc/dcvm/bridge-netfilter
+DCVM_ISOLATION_NFT=/etc/dcvm/isolation.nft
+DCVM_NFT_DROPIN=/etc/systemd/system/nftables.service.d/dcvm.conf
+DCVM_NWFILTER_CONF=/etc/libvirt/nwfilter.conf
 
 # Not a libvirt hook: under SELinux virtnetworkd may not run one, and a hook that fails stops every network.
 bridge_rule() {
@@ -1828,29 +1895,45 @@ if [ ! -d /proc/sys/net/bridge ]; then
   # The host's own sysctl.d settings for them still win.
   for s in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do [ -x "\$s" ] && "\$s" --prefix=/net/bridge && break; done 2>/dev/null
 fi
+# Loaded before the bridge reaches iptables, so its VMs are never filtered without it.
+[ ! -f $DCVM_ISOLATION_NFT ] || nft -f $DCVM_ISOLATION_NFT 2>/dev/null
 # Kernels before 8e63c9e6179a send the add event before the bridge's sysfs files exist.
 for i in 1 2 3 4 5; do echo 1 >/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables && break; sleep 1; done 2>/dev/null
 exit 0
 EOF
 }
 
+# nftables.service starts and reloads with flush ruleset, which also removes dcvm's tables.
+nft_dropin() {
+  cat <<EOF
+# dcvm: load dcvm's VM isolation tables again after nftables.service flushed the ruleset
+[Service]
+ExecStartPost=-nft -f $DCVM_ISOLATION_NFT
+ExecReload=-nft -f $DCVM_ISOLATION_NFT
+EOF
+}
+
 # udev runs the script as root, so nobody else may be able to change it.
 bridge_script_safe() {
-  [ -z "$(find "${DCVM_BRIDGE_SCRIPT%/*}" "$DCVM_BRIDGE_SCRIPT" -maxdepth 0 \( -type l -o ! -user root -o -perm /022 \) -print 2>/dev/null)" ]
+  [ -z "$(find "${DCVM_BRIDGE_SCRIPT%/*}" "$DCVM_BRIDGE_SCRIPT" "$DCVM_ISOLATION_NFT" -maxdepth 0 \( -type l -o ! -user root -o -perm /022 \) -print 2>/dev/null)" ]
 }
 
 # The filters' iptables rules see VM-to-VM traffic only when the bridge hands it to iptables.
 bridge_filtering_on() {
   [ -d /proc/sys/net/bridge ] && [ "$(cat "/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables" 2>/dev/null)" = 1 ] &&
     [ "$(cat "$DCVM_BRIDGE_RULE" 2>/dev/null)" = "$(bridge_rule)" ] && [ "$(cat "$DCVM_BRIDGE_SCRIPT" 2>/dev/null)" = "$(bridge_hook_script)" ] &&
-    bridge_script_safe
+    [ "$(cat "$DCVM_NFT_DROPIN" 2>/dev/null)" = "$(nft_dropin)" ] && bridge_script_safe
 }
 
 enable_bridge_filtering() {
   local d="${DCVM_BRIDGE_SCRIPT%/*}"
   [ ! -L "$d" ] && install -d -m 0755 -o root "$d" && rm -f "$DCVM_BRIDGE_SCRIPT" && bridge_hook_script >"$DCVM_BRIDGE_SCRIPT" &&
-    chmod 644 "$DCVM_BRIDGE_SCRIPT" && bridge_rule >"$DCVM_BRIDGE_RULE" || return 1
+    chmod 644 "$DCVM_BRIDGE_SCRIPT" && bridge_rule >"$DCVM_BRIDGE_RULE" &&
+    install -d -m 0755 "${DCVM_NFT_DROPIN%/*}" && nft_dropin >"$DCVM_NFT_DROPIN" || return 1
+  # The next refresh writes it again; udev must not load a file others can change.
+  bridge_script_safe || rm -f "$DCVM_ISOLATION_NFT"
   udevadm control --reload 2>/dev/null
+  systemctl daemon-reload >/dev/null 2>&1
   # The rule applies from the bridge's next creation on; the bridge is up already.
   sh "$DCVM_BRIDGE_SCRIPT" && bridge_filtering_on
 }
@@ -1865,7 +1948,10 @@ remove_rc_net_hook() {
 
 remove_bridge_hook() {
   remove_rc_net_hook
-  rm -f "$DCVM_BRIDGE_RULE" "$DCVM_BRIDGE_SCRIPT"
+  remove_isolation_tables
+  rm -f "$DCVM_BRIDGE_RULE" "$DCVM_BRIDGE_SCRIPT" "$DCVM_ISOLATION_NFT" "$DCVM_NFT_DROPIN"
+  rmdir "${DCVM_NFT_DROPIN%/*}" 2>/dev/null
+  systemctl daemon-reload >/dev/null 2>&1
   # The host-wide switch still decides when something else turned it on.
   { echo 0 >"/sys/class/net/${BRIDGE_NAME:-virbr-dc}/bridge/nf_call_iptables"; } 2>/dev/null || :
 }
@@ -1933,7 +2019,7 @@ warn_failed_filters() {
 # Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
-  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}" want cur
+  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}" want cur nftfail=""
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
@@ -1977,6 +2063,8 @@ refresh_vm_filters() {
   done <<<"$vms"
   tmp=$(mktemp) || rc=1
   want=$(shared_macs <<<"$table")
+  # Before nwfilter changes anything: an unshare or owner change closes here first, and libvirt's rebuilds leave gaps.
+  [ "$rc" -ne 0 ] || vm_isolation_ruleset "${gwmac,,}" <<<"$table" | load_vm_isolation_table || nftfail=1
   if [ "$rc" -eq 0 ] && { ! cur=$(virsh nwfilter-dumpxml dcvm-shared-arp 2>/dev/null) ||
     [ "$(sed -n "s/.*srcmacaddr=['\"]\([^'\"]*\)['\"].*/\1/p" <<<"$cur" | tr 'A-F' 'a-f' | sort)" != "$want" ]; }; then
     shared_arp_filter <<<"$want" >"$tmp" && virsh nwfilter-define "$tmp" >/dev/null 2>&1 || rc=1
@@ -1995,12 +2083,16 @@ refresh_vm_filters() {
       while read -r relink mac nic; do
         [ -n "$nic" ] || continue
         printf '%s\n' "$nic" >"$tmp"
+        # update-device takes the port's filter off before the new one is on; with its link down the NIC sends and gets nothing.
+        [ "$flag" = --config ] || virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1
         if virsh update-device "$flag" -- "$vm" "$tmp" >/dev/null 2>&1; then
-          [ "$flag$relink" = --live1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac $name"$'\n'
+          # The NIC's XML has no down state, so update-device brought the link back up once the new filter was on.
+          [ "$flag$relink" = --live1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac $name"$'\n' && continue
         elif check_vm_exists "$vm"; then
           # A VM deleted meanwhile needs no filter.
           failed+="$name "
         fi
+        [ "$flag" = --config ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || ! check_vm_exists "$vm" || failed+="$name "
       done <<<"$out"
     done
   done <<<"$names"
@@ -2012,10 +2104,11 @@ refresh_vm_filters() {
       [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || failed+="$name "
     done <<<"$relinked"
   fi
-  [ "$rc" -ne 0 ] || { echo "$run $failed" >"$locks/nic-filters.done.new" && mv -f "$locks/nic-filters.done.new" "$locks/nic-filters.done"; }
+  [ "$rc" -ne 0 ] || [ -n "$nftfail" ] || { echo "$run $failed" >"$locks/nic-filters.done.new" && mv -f "$locks/nic-filters.done.new" "$locks/nic-filters.done"; }
   exec {lockfd}>&-
+  [ -z "$nftfail" ] || print_warning "Could not load dcvm's nftables table: new and changed VMs can't reach other VMs yet, and an unshare holds only in libvirt's filters; an admin can run: dcvm doctor --fix"
   if [ -z "$only" ]; then
-    [ -z "$failed" ] || rc=1
+    [ -z "$failed" ] && [ -z "$nftfail" ] || rc=1
     return $rc
   fi
   warn_failed_filters "$failed" "$only"
@@ -2039,6 +2132,7 @@ vm_isolation_ready() {
     return "$(error_status libvirt-unavailable)"
   fi
   missing=$(isolation_missing)
+  command_exists nft || missing="${missing:+$missing }$(package_for nft)"
   [ -z "$missing" ] && return 0
   print_error "New VMs need dcvm's network filter, which needs $missing: install it, then sudo dcvm doctor --fix" unsupported
   return "$(error_status unsupported)"
@@ -2056,6 +2150,7 @@ legacy_vm_names() {
 
 setup_vm_isolation() {
   local missing
+  use_iptables_backend "$DCVM_NWFILTER_CONF" keep
   missing=$(isolation_missing)
   if [ -n "$missing" ]; then
     print_warning "VM isolation needs $missing: install it, then sudo dcvm doctor --fix (no VM was changed)"

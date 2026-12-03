@@ -49,6 +49,7 @@ keep_protected_vms() {
 install_isolation_packages() {
   local missing iso
   iso=$(isolation_missing)
+  command_exists nft || iso="${iso:+$iso }$(package_for nft)"
   missing=$iso
   # fix-lock needs lsof, which installs from before 1.0 lack.
   command_exists lsof || missing="${missing:+$missing }lsof"
@@ -88,6 +89,8 @@ if [ -f /etc/dcvm-install.conf ]; then
   rm -f /etc/modules-load.d/dcvm.conf /etc/sysctl.d/91-dcvm-bridge.conf
   # 1.0 release candidates ran the bridge hook from libvirt's hooks folder.
   declare -F remove_rc_net_hook >/dev/null && remove_rc_net_hook
+  # Before nftables is installed: a socket-activated virtnwfilterd that starts then would pick its nftables backend.
+  use_iptables_backend "$DCVM_NWFILTER_CONF" keep
   install_isolation_packages
   # VMs from before 1.0 have no network filter, and VMs keep theirs only while the filters match this version.
   setup_vm_isolation || print_warning "Could not set up the VMs' network filters; sudo dcvm doctor shows what is missing"

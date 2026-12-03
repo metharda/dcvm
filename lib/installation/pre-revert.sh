@@ -69,6 +69,10 @@ require_root
 remove_units || exit 1
 if [ -f /etc/dcvm-install.conf ]; then
   load_dcvm_config
+  if ! remove_isolation_tables; then
+    print_error "Could not delete dcvm's nftables tables: nft delete table inet dcvm; nft delete table bridge dcvm"
+    exit 1
+  fi
   if ! remove_vm_filters; then
     print_error "Could not take dcvm's network filters off every VM"
     setup_vm_isolation >/dev/null 2>&1

@@ -385,10 +385,10 @@ prompt_yes_no() {
 install_required_packages() {
   print_status "INFO" "Checking and installing required packages..."
 
-  local debian_packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc libguestfs-tools jq dnsmasq-utils iptables ebtables aria2 python3 ovmf lsof)
-  local arch_packages=(qemu-full libvirt virt-install wget curl nfs-utils cdrtools dnsmasq iptables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf lsof)
+  local debian_packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc libguestfs-tools jq dnsmasq-utils iptables ebtables nftables aria2 python3 ovmf lsof)
+  local arch_packages=(qemu-full libvirt virt-install wget curl nfs-utils cdrtools dnsmasq iptables nftables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf lsof)
 
-  local fedora_packages=(qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network libvirt-daemon-config-nwfilter libvirt-client bridge-utils virt-install wget curl nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils iptables-nft aria2 xz python3 edk2-ovmf lsof)
+  local fedora_packages=(qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network libvirt-daemon-config-nwfilter libvirt-client bridge-utils virt-install wget curl nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils iptables-nft nftables aria2 xz python3 edk2-ovmf lsof)
 
   local family manager
   family=$(distro_family)
@@ -432,15 +432,6 @@ check_kvm_support() {
   fi
 }
 
-# libvirt's nftables backend rejects forwarded connections no iptables rule can accept.
-use_iptables_backend() {
-  local conf=/etc/libvirt/network.conf
-  command -v iptables >/dev/null 2>&1 && [ -f "$conf" ] && grep -q 'firewall_backend' "$conf" || return 1
-  grep -qE '^[[:space:]]*firewall_backend[[:space:]]*=[[:space:]]*"iptables"' "$conf" && return 1
-  sed -i -E '/^[[:space:]]*firewall_backend[[:space:]]*=/d' "$conf"
-  echo 'firewall_backend = "iptables"' >>"$conf"
-}
-
 start_libvirtd() {
   print_status "INFO" "Checking libvirtd service..."
 
@@ -449,6 +440,11 @@ start_libvirtd() {
     systemctl try-restart libvirtd virtnetworkd 2>/dev/null || true
     # The restart puts libvirt's rules above the saved port forwards.
     [ -s "$(get_port_mappings_file)" ] && dcvm network ports apply >/dev/null 2>&1 || true
+  fi
+  # Before libvirt starts with nft installed, which would make it filter VMs with nftables.
+  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then
+    print_status "INFO" "libvirt's VM filters stay on iptables, which dcvm's filters are made for"
+    systemctl try-restart libvirtd virtnwfilterd 2>/dev/null || true
   fi
 
   enable_libvirt_at_boot || print_status "WARNING" "Could not enable libvirtd at boot: systemctl enable libvirtd"

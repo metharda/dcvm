@@ -64,7 +64,7 @@ check_host() {
   fi
 
   local cmd missing=() pkgs=()
-  for cmd in qemu-img virsh virt-install jq dhcp_release iptables ebtables aria2c guestfish virt-customize xz curl python3 lsof; do
+  for cmd in qemu-img virsh virt-install jq dhcp_release iptables ebtables nft aria2c guestfish virt-customize xz curl python3 lsof; do
     command_exists "$cmd" || {
       missing+=("$cmd")
       pkgs+=("$(package_for "$cmd")")
@@ -258,15 +258,30 @@ check_network() {
   missing=$(isolation_missing)
   if [ -n "$missing" ]; then
     report fail "VM isolation" "needs libvirt's clean-traffic filter and ebtables: install $missing, then dcvm doctor --fix"
-  elif $FIX && setup_vm_isolation; then
+  elif $FIX && setup_vm_isolation && ! nwfilter_on_nftables; then
     # Always re-derived with --fix: a filter can be there with parameters from before a change.
     report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
-  elif [ -z "$bare" ] && bridge_filtering_on && vm_filters_defined "$filters"; then
+  elif [ -z "$bare" ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
+  elif [ -n "$bare" ]; then
+    report fail "VM isolation" "no owner filter on $bare: other users' VMs can reach them: --fix sets it up"
+  elif nwfilter_on_nftables; then
+    report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt"
+  elif ! vm_isolation_table_ok; then
+    report fail "VM isolation" "dcvm's nftables tables (inet dcvm, bridge dcvm) missing or changed: the nftables package missing, or nftables.service stopped or nft flush ruleset run: --fix sets it up"
   else
-    report fail "VM isolation" "$([ -n "$bare" ] && echo "no owner filter on $bare: other users' VMs can reach them" || echo "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule or $DCVM_BRIDGE_SCRIPT missing or changed, that script or its folder writable by others than root, or dcvm's filters missing"): --fix sets it up"
+    report fail "VM isolation" "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule, $DCVM_BRIDGE_SCRIPT or the nftables.service drop-in missing or changed, that script, $DCVM_ISOLATION_NFT or their folder writable by others than root, or dcvm's filters missing: --fix sets it up"
   fi
 }
+
+# libvirt's filter rebuilds leave gaps that only dcvm's own tables close.
+vm_isolation_table_ok() {
+  nft list chain inet dcvm forward 2>/dev/null | grep -qF "oifname \"$BRIDGE_NAME\" jump vm_to_vm" &&
+    nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && nft list chain bridge dcvm forward 2>/dev/null | grep -qw drop
+}
+
+# dcvm's filters are made for libvirt's iptables backend.
+nwfilter_on_nftables() { nft list tables 2>/dev/null | grep -q libvirt_nwfilter; }
 
 # Whole names: grep -w took dcvm-shared-arp for dcvm-shared.
 vm_filters_defined() {
