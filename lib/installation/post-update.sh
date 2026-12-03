@@ -91,8 +91,11 @@ if [ -f /etc/dcvm-install.conf ]; then
   declare -F remove_rc_net_hook >/dev/null && remove_rc_net_hook
   # Hosts set up before 0.9.10 lack this pin; with nft installed, libvirt 10.4+ networks reject forwarded connections after their next restart.
   use_iptables_backend
-  # Before nftables is installed: a socket-activated virtnwfilterd that starts then would pick its nftables backend.
-  use_iptables_backend "$DCVM_NWFILTER_CONF" keep
+  # Before nftables is installed, which a socket-activated virtnwfilterd starting then would pick; libvirt reads the pin only when it starts.
+  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then
+    systemctl try-restart libvirtd virtnwfilterd 2>/dev/null || true
+  fi
+  remove_stale_nwfilter_tables
   install_isolation_packages
   # VMs from before 1.0 have no network filter, and VMs keep theirs only while the filters match this version.
   setup_vm_isolation || print_warning "Could not set up the VMs' network filters; sudo dcvm doctor shows what is missing"

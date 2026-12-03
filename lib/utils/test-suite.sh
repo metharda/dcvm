@@ -3160,15 +3160,18 @@ test_installer_checkout_trust() {
     chmod -R go-w "$1"
   }
   trust_sourced() {
-    rm -f "$t/marker"
+    rm -f "$t/marker" "$t/fetched"
     (
-      eval "$(sed -n '/^checkout_root()/,/^}/p; /^load_common()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
       DCVM_REPO_SLUG=x/y DCVM_REPO_BRANCH=main SUDO_UID=$(id -u)
-      curl() { return 1; }
+      # The installer's own line, reading $1 for the script's path.
+      eval "$(sed -n '/^checkout_root()/,/^}/p; /^load_common()/,/^}/p; /^DCVM_CHECKOUT=\$(checkout_root /{s/"\${BASH_SOURCE\[0\]:-}"/"$1"/;p;}' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
+      curl() {
+        touch "$t/fetched"
+        return 1
+      }
       wget() { return 1; }
-      DCVM_CHECKOUT=$(checkout_root "$1") || DCVM_CHECKOUT=""
       load_common
-    ) >/dev/null 2>&1
+    ) >/dev/null 2>"$t/err"
     [ -f "$t/marker" ]
   }
   mk_checkout "$base/good"
@@ -3181,13 +3184,17 @@ test_installer_checkout_trust() {
   chmod g+w "$base/gw/lib/utils/common.sh"
   trust_sourced "$base/good/lib/installation/install-dcvm.sh" && r+="checkout "
   trust_sourced "$base/ww/repo/lib/installation/install-dcvm.sh" && r+="world-writable-parent "
+  # A refused checkout stops: its installer must not run with another version's files.
+  [ ! -e "$t/fetched" ] && grep -q "not installing from $base/ww/repo: other users can write to it ($base/ww); move it to a folder only root or you can write to" "$t/err" && r+="parent-stops "
   trust_sourced "$base/ww/dl/install-dcvm.sh" && r+="planted-next-to-download "
+  [ -e "$t/fetched" ] && r+="download-fetches "
   trust_sourced "" && r+="bash-c "
   trust_sourced "$base/gw/lib/installation/install-dcvm.sh" && r+="group-writable-file "
-  if [ "$r" = "checkout " ]; then
-    log_test "PASS" "installer sources only a checkout no other user can write to"
+  [ ! -e "$t/fetched" ] && grep -q "chmod -R go-w $base/gw, then run it again" "$t/err" && r+="file-stops "
+  if [ "$r" = "checkout parent-stops download-fetches file-stops " ]; then
+    log_test "PASS" "installer sources only a checkout no other user can write to, and stops on one others can write to instead of fetching another version's files (#215)"
   else
-    log_test "FAIL" "installer sources only a checkout no other user can write to" "sourced: $r"
+    log_test "FAIL" "installer sources only a checkout no other user can write to, and stops on one others can write to instead of fetching another version's files (#215)" "sourced: $r"
   fi
   rm -rf "$base" "$t"
 }
@@ -5650,6 +5657,44 @@ test_self_update_failure_paths() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # stubs and the paths do_update reads
+test_self_update_downgrade_undoes_setup() {
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/lib/installation" "$t/backups"
+  printf '#!/bin/sh\necho pre-revert >>"%s/calls"\nexit ${PRE_RC:-0}\n' "$t" >"$t/lib/installation/pre-revert.sh"
+  chmod +x "$t/lib/installation/pre-revert.sh"
+  down() {
+    rm -f "$t/calls"
+    (
+      set -euo pipefail
+      eval "$(sed -n '/^stage_files()/,/^}/p; /^new_stage()/,/^}/p; /^version_older()/,/^}/p; /^do_update()/,/^}/p' "$SCRIPT_DIR/../installation/self-update.sh")"
+      INSTALL_BIN="$t" INSTALL_LIB="$t/lib" BACKUP_DIR="$t/backups"
+      get_current_version() { echo 1.0.0; }
+      repo_commit_sha() { echo abc; }
+      get_remote_version() { echo "$REMOTE"; }
+      create_backup_dir() { :; }
+      prune_update_backups() { :; }
+      list_repo_files() { echo dcvm; }
+      fetch_repo_file() { echo new >"$2"; }
+      install_dcvm_tree() { echo install >>"$t/calls"; }
+      install_dcvm_services() { echo services >>"$t/calls"; }
+      do_update true
+    ) >/dev/null 2>&1
+  }
+  REMOTE=0.9.13 down
+  [ "$(tr '\n' ' ' <"$t/calls")" = "pre-revert install " ] && r+="undone-first "
+  REMOTE=1.0.1 down
+  [ "$(tr '\n' ' ' <"$t/calls")" = "install " ] && r+="upgrade-kept "
+  ! REMOTE=0.9.13 PRE_RC=1 down && [ "$(tr '\n' ' ' <"$t/calls")" = "pre-revert services " ] && r+="refused-nothing-installed "
+  if [ "$r" = "undone-first upgrade-kept refused-nothing-installed " ]; then
+    log_test "PASS" "self-update --force to a 0.9 version first undoes this version's setup (pre-revert: nftables tables, filters, units), and installs nothing when that fails (#213)"
+  else
+    log_test "FAIL" "self-update --force to a 0.9 version first undoes this version's setup (pre-revert: nftables tables, filters, units), and installs nothing when that fails (#213)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 test_ui_width_injection() {
   local t out
   t=$(mktemp -d)
@@ -6385,14 +6430,14 @@ test_doctor_vm_filters() {
     vm_filters_defined "$l 1  dcvm-private"$'\n'" 2  dcvm-shared"$'\n'" 3  dcvm-mac"$'\n'" 4  dcvm-shared-arp" && echo all
     vm_filters_defined "$l 1  dcvm-private"$'\n'" 3  dcvm-mac"$'\n'" 4  dcvm-shared-arp" || echo no-shared
     vm_filters_defined "$l 1  dcvm-private"$'\n'" 2  dcvm-shared" || echo no-mac
-    TERM=dumb QUIET=false FIX=false NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc
+    TERM=dumb QUIET=false FIX=false NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_NWFILTER_CONF=/nonexistent/libvirt/nwfilter.conf
     virsh() {
       case "$1" in
       net-info) printf 'Active: yes\nAutostart: yes\n' ;;
       nwfilter-list) printf '%s\n' "$l 1  dcvm-private" " 2  dcvm-shared" " 3  dcvm-mac" " 4  dcvm-shared-arp" ;;
       esac
     }
-    for c in ip pgrep iptables ip_forwarding_persisted read_port_mappings isolation_missing bridge_filtering_on; do eval "$c() { :; }"; done
+    for c in ip pgrep iptables ebtables ip_forwarding_persisted read_port_mappings isolation_missing bridge_filtering_on; do eval "$c() { :; }"; done
     nft() {
       case "$*" in
       "list chain inet dcvm forward") printf '%s\n' "${FWD:-}" ;;
@@ -6433,7 +6478,7 @@ test_doctor_vm_filters() {
     FWD=${FWD/priority filter/priority 0} BR=${BR/ counter packets 0 bytes 0 drop/ counter drop}
     vm_isolation | grep -q "VMs of different owners kept apart" && echo table-ok-0.9.3
     TABLES=$'table inet dcvm\ntable bridge dcvm\ntable bridge libvirt_nwfilter_ethernet'
-    vm_isolation | grep -q 'firewall_backend = "iptables" in /etc/libvirt/nwfilter.conf' && echo nwfilter-nft
+    vm_isolation | grep -q 'firewall_backend = "iptables" in /nonexistent/libvirt/nwfilter.conf' && echo nwfilter-nft
     TABLES="" FWD=${FWD/virbr-dc\" jump/virbr-old\" jump}
     vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo other-bridge
   )
@@ -6442,6 +6487,78 @@ test_doctor_vm_filters() {
   else
     log_test "FAIL" "doctor's isolation check needs each of dcvm's filters by its whole name and dcvm's nftables tables for its bridge, names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208)" "$(tr '\n' ' ' <<<"$r")"
   fi
+}
+
+# shellcheck disable=SC2034,SC2317 # globals and stubs read by doctor's check
+test_doctor_libvirt_rules() {
+  local t r
+  t=$(mktemp -d)
+  mkdir -p "$t/utils" "$t/network"
+  printf '#!/bin/sh\necho "ports $*" >>"%s/calls"\n' "$t" >"$t/network/port-forward.sh"
+  chmod +x "$t/network/port-forward.sh"
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    TERM=dumb QUIET=false FIX=false NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_NWFILTER_CONF="$t/nwfilter.conf" SCRIPT_DIR="$t/utils" DNSMASQ_DIR=/nonexistent
+    for c in ip pgrep enable_ip_forwarding ip_forwarding_persisted read_port_mappings isolation_missing bridge_filtering_on vm_isolation_table_ok; do eval "$c() { :; }"; done
+    virsh() {
+      case "$1" in
+      net-info) printf 'Active: yes\nAutostart: yes\n' ;;
+      nwfilter-list) printf '%s\n' " 1  dcvm-private" " 2  dcvm-shared" " 3  dcvm-mac" " 4  dcvm-shared-arp" ;;
+      list) [ "$2" != --uuid ] || printf 'u1\nu2\n' ;;
+      dumpxml) [ "$2 $3" != "-- u1" ] || echo "<interface><filterref filter='dcvm-private'/></interface>" ;;
+      domiflist) printf ' Interface  Type  Source  Model  MAC\n----\n vnet%s  network  datacenter-net  virtio  52:54:00:00:00:01\n' "${3#u}" ;;
+      esac
+    }
+    # libvirt's rules are there until a flush, and back after a restart.
+    rules() { [ ! -e "$t/flushed" ] || [ -e "$t/restarted" ]; }
+    ebtables() { ! rules || printf 'Bridge chain: libvirt-I-vnet1, entries: 4, policy: ACCEPT\nBridge chain: libvirt-O-vnet1, entries: 3, policy: ACCEPT\n'; }
+    iptables() { [ "$*" != "-w -S FORWARD" ] || ! rules || [ -n "${NO_JUMP:-}" ] || printf -- '-P FORWARD ACCEPT\n-A FORWARD -j libvirt-in\n-A FORWARD -j libvirt-out\n'; }
+    systemctl() {
+      echo "systemctl $*" >>"$t/calls"
+      case "$1" in
+      is-active) [ "$3" = libvirtd.service ] ;;
+      restart) touch "$t/restarted" ;;
+      esac
+    }
+    nft() {
+      case "$*" in
+      "list tables") [ -z "${TABLES:-}" ] || printf 'table inet dcvm\ntable bridge libvirt_nwfilter_ethernet\ntable inet libvirt_nwfilter_inet\n' ;;
+      "list table bridge libvirt_nwfilter_ethernet") [ -z "${ELEMENTS:-}" ] || [ -e "$t/restarted" ] || printf 'table bridge libvirt_nwfilter_ethernet {\n\tmap vmap-iif {\n\t\ttype ifname : verdict\n\t\telements = { "vnet1" : jump x }\n\t}\n}\n' ;;
+      "delete table "*) echo "nft $*" >>"$t/calls" ;;
+      esac
+    }
+    get_port_mappings_file() { echo "$t/mappings"; }
+    setup_vm_isolation() { echo setup >>"$t/calls"; }
+    vm_isolation() { check_network 2>&1 | grep 'VM isolation'; }
+    [ "$(libvirt_rule_gaps)" = 0 ] && vm_isolation | grep -q "kept apart" && echo ok
+    [ "$(NO_JUMP=1 libvirt_rule_gaps)" = 1 ] && echo no-jump
+    touch "$t/flushed"
+    [ "$(libvirt_rule_gaps)" = 1 ] && vm_isolation | grep -q "libvirt's filter rules are missing on 1 VM (nftables.service or nft flush ruleset removed them): --fix restarts libvirt" && echo missing-named
+    echo '10.10.10.5 web' >"$t/mappings"
+    FIX=true vm_isolation | grep -q "kept apart" && [ "$(grep -v is-active "$t/calls" | tr '\n' ' ')" = "setup systemctl restart libvirtd.service ports apply " ] && echo fix-restarts
+    rm -f "$t/calls" "$t/flushed" "$t/restarted"
+    TABLES=1
+    nwfilter_on_nftables && vm_isolation | grep -q 'set firewall_backend = "iptables" in' && echo explicit-nft
+    remove_stale_nwfilter_tables
+    [ ! -e "$t/calls" ] && echo explicit-kept
+    echo 'firewall_backend = "iptables"' >"$t/nwfilter.conf"
+    ! nwfilter_on_nftables && vm_isolation | grep -q "kept apart" && echo left-behind-ignored
+    remove_stale_nwfilter_tables
+    [ "$(tr '\n' ' ' <"$t/calls")" = "nft delete table bridge libvirt_nwfilter_ethernet nft delete table inet libvirt_nwfilter_inet " ] && echo left-behind-deleted
+    rm -f "$t/calls"
+    ELEMENTS=1
+    nwfilter_on_nftables && vm_isolation | grep -q "libvirt still filters VMs with nftables, though $t/nwfilter.conf says iptables: --fix restarts libvirt" && echo pinned-in-use
+    remove_stale_nwfilter_tables
+    [ "$(cat "$t/calls")" = "nft delete table inet libvirt_nwfilter_inet" ] && echo in-use-kept
+    rm -f "$t/calls"
+    FIX=true vm_isolation | grep -q "kept apart" && grep -qx 'systemctl restart libvirtd.service' "$t/calls" && grep -qx 'nft delete table bridge libvirt_nwfilter_ethernet' "$t/calls" && echo fix-pinned
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump missing-named fix-restarts explicit-nft explicit-kept left-behind-ignored left-behind-deleted pinned-in-use in-use-kept fix-pinned " ]; then
+    log_test "PASS" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them) and --fix restarts libvirt, then applies the port forwards; libvirt's nftables tables count only while libvirt filters with them, and --fix deletes the empty ones once nwfilter.conf says iptables (#208)"
+  else
+    log_test "FAIL" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them) and --fix restarts libvirt, then applies the port forwards; libvirt's nftables tables count only while libvirt filters with them, and --fix deletes the empty ones once nwfilter.conf says iptables (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
 }
 
 test_doctor_report() {
@@ -6756,10 +6873,21 @@ test_nic_filter_updates() {
   grep -q 'filter="dcvm-shared"' <<<"$out" && ! grep -q DCVM_PEERS <<<"$out" && [[ "$out" == "1 52:54:00:00:00:51 <interface"* ]] && r+="shared "
   out=$(nic_filter_updates r2 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" <<<"<domain><devices><interface type='network'><mac address='52:54:00:00:00:a2'/><source network='datacenter-net'/></interface></devices></domain>")
   grep -q '"DCVM_PEERS" value="52:54:00:00:00:d0"' <<<"$out" && ! grep -q 'value="52:54:00:00:00:a2"' <<<"$out" && r+="root-group "
-  if [ "$r" = "one-nic own-only dup-dropped share-unchanged shared-macs learning static unchanged shared root-group " ]; then
-    log_test "PASS" "NIC filters: an owner's MACs as peers, a share leaves other VMs' NICs alone, a static IP pinned, otherwise DHCP learning; an unchanged NIC is left alone (#208)"
+  # A running guest from before the filters keeps the address the host leased it: ifupdown's dhclient never asks again after a carrier cut.
+  upd() { nic_filter_updates b1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" "$1" "$2" <<<"<domain><devices><interface type='network'><mac address='52:54:00:00:00:b1'/><source network='datacenter-net'/>${3:-}</interface></devices></domain>"; }
+  out=$(upd live '52:54:00:00:00:b1 10.10.10.23')
+  [[ "$out" == "0 "* ]] && grep -q '"IP" value="10.10.10.23"' <<<"$out" && ! grep -q CTRL_IP_LEARNING <<<"$out" && r+="lease-pinned "
+  [[ "$(upd config '52:54:00:00:00:b1 10.10.10.23')" == "1 "*'"CTRL_IP_LEARNING" value="dhcp"'* ]] && r+="saved-learns "
+  [[ "$(upd live $'52:54:00:00:00:b1 10.10.10.23\n52:54:00:00:00:b1 10.10.10.24')" == "1 "*CTRL_IP_LEARNING* ]] &&
+    [[ "$(upd live '52:54:00:00:00:b1 10.10.10.1')" == "1 "*CTRL_IP_LEARNING* ]] && [[ "$(upd live '52:54:00:00:00:b1 192.0.2.5')" == "1 "*CTRL_IP_LEARNING* ]] && r+="odd-lease-learns "
+  out=$(upd live "" "<filterref filter='dcvm-private'><parameter name='IP' value='10.10.10.23'/></filterref>")
+  [[ "$out" == "0 "* ]] && grep -q '"IP" value="10.10.10.23"' <<<"$out" && ! grep -q CTRL_IP_LEARNING <<<"$out" && r+="pin-kept "
+  out=$(upd live '52:54:00:00:00:b1 10.10.10.23' "<filterref filter='dcvm-new'/>")
+  [[ "$out" == "0 "*CTRL_IP_LEARNING* ]] && r+="new-vm-learns "
+  if [ "$r" = "one-nic own-only dup-dropped share-unchanged shared-macs learning static unchanged shared root-group lease-pinned saved-learns odd-lease-learns pin-kept new-vm-learns " ]; then
+    log_test "PASS" "NIC filters: an owner's MACs as peers, a share leaves other VMs' NICs alone, a static IP pinned, a running guest from before the filters pinned to its lease (live only, kept on later updates), otherwise DHCP learning; an unchanged NIC is left alone (#208)"
   else
-    log_test "FAIL" "NIC filters: an owner's MACs as peers, a share leaves other VMs' NICs alone, a static IP pinned, otherwise DHCP learning; an unchanged NIC is left alone (#208)" "$r"
+    log_test "FAIL" "NIC filters: an owner's MACs as peers, a share leaves other VMs' NICs alone, a static IP pinned, a running guest from before the filters pinned to its lease (live only, kept on later updates), otherwise DHCP learning; an unchanged NIC is left alone (#208)" "$r"
   fi
 }
 
@@ -6775,6 +6903,7 @@ nft_stub() {
       ;;
     "list chain" | "list table" | "list tables") cat "$t/nft-$3-$4" 2>/dev/null ;;
     "delete table") rm -f "$t/nft-$3-dcvm" ;;
+    "add element") return "${NFT_CUT_RC:-0}" ;;
     esac
   }
   DCVM_ISOLATION_NFT="$t/isolation.nft" DCVM_NFT_DROPIN="$t/dropin/dcvm.conf" DCVM_NWFILTER_CONF="$t/nwfilter.conf"
@@ -6796,13 +6925,16 @@ test_vm_isolation_ruleset() {
     ruleset_has 'meta obrname "virbr-dc" ether type != { ip, arp } counter drop' && ruleset_has 'meta obrname "virbr-dc" ether saddr 52:54:00:aa:bb:cc drop' &&
     [ "$(grep '^add rule inet dcvm vm_to_vm' <<<"$out" | tail -1)" = "add rule inet dcvm vm_to_vm counter drop" ] && r+="rules "
   ! grep -qiE 'related|delete table' <<<"$out" && r+="no-related-no-delete "
-  awk '/vm_to_vm udp sport 67 drop$/ { d = NR } /vm_to_vm ether daddr & 01:00/ { m = NR } END { exit !(d && d < m) }' <<<"$out" && r+="no-dhcp-offers "
+  awk '/vm_to_vm udp sport 67 drop$/ { d = NR } /^add rule inet dcvm vm_to_vm .*accept$/ && !a { a = NR } END { exit !(d && d < a) }' <<<"$out" && r+="no-dhcp-offers "
+  ruleset_has 'add set bridge dcvm cut { type ifname; }' && ruleset_has 'add chain bridge dcvm input { type filter hook input priority -200; policy accept; }' &&
+    ruleset_has 'add rule bridge dcvm forward iifname @cut drop' && ruleset_has 'add rule bridge dcvm forward oifname @cut drop' &&
+    ruleset_has 'add rule bridge dcvm input iifname @cut drop' && ruleset_has 'flush chain bridge dcvm input' && ! ruleset_has 'flush set bridge dcvm cut' && r+="cut-kept "
   out=$(vm_isolation_ruleset 52:54:00:aa:bb:cc <<<$'x 1001 0 52:54:00:00:00:01\ny 1002 0 52:54:00:00:00:02\n')
   ! grep -q '^add element' <<<"$out" && grep -q '^flush set inet dcvm peers' <<<"$out" && r+="empty-sets "
-  if [ "$r" = "shared dup-in-neither pairs own-owner-only junk-dropped rules no-related-no-delete no-dhcp-offers empty-sets " ]; then
-    log_test "PASS" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, no frames with the host's address or other Ethernet types between VMs, no broadcast DHCP offers between VMs, one atomic batch (#208)"
+  if [ "$r" = "shared dup-in-neither pairs own-owner-only junk-dropped rules no-related-no-delete no-dhcp-offers cut-kept empty-sets " ]; then
+    log_test "PASS" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, no frames with the host's address or other Ethernet types between VMs, no DHCP offers between VMs before any accept, a set of cut-off ports a reload keeps, one atomic batch (#208)"
   else
-    log_test "FAIL" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, no frames with the host's address or other Ethernet types between VMs, no broadcast DHCP offers between VMs, one atomic batch (#208)" "$r"
+    log_test "FAIL" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, no frames with the host's address or other Ethernet types between VMs, no DHCP offers between VMs before any accept, a set of cut-off ports a reload keeps, one atomic batch (#208)" "$r"
   fi
 }
 
@@ -6832,10 +6964,12 @@ test_refresh_vm_filters() {
       domiflist) [ "$3" != other ] && printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:%s\n' "$3" ;;
       domstate) [ "$2" = a3 ] || { [ "$2" = a1 ] && [ -z "${A1_OFF:-}" ]; } && echo running || echo "shut off" ;;
       dominfo) [ "$3" != b1 ] ;;
+      net-dhcp-leases) printf ' Expiry Time  MAC address  Protocol  IP address  Hostname  Client ID\n---\n%s' "${LEASES:-}" ;;
       dumpxml)
-        # a3 has a filter already, with stale peers: no DHCP again, but its link is down while libvirt swaps the filter.
-        [ "${a[-1]}" != a3 ] || f="<filterref filter='dcvm-private'><parameter name='DCVM_PEERS' value='ff:ff:ff:ff:ff:ff'/></filterref>"
+        # a3 has a filter already, with stale peers: no DHCP again, but its port is cut off while libvirt swaps the filter.
+        [ "${a[-1]}" != a3 ] || f="<target dev='vnet3'/><filterref filter='dcvm-private'><parameter name='DCVM_PEERS' value='ff:ff:ff:ff:ff:ff'/></filterref>"
         [ -z "${HELD:-}" ] || [ "${a[-1]}" != a3 ] || f+="<link state='down'/>"
+        [ -z "${A1_PINNED:-}" ] || [ "${a[-1]}" != a1 ] || f="<filterref filter='dcvm-private'><parameter name='IP' value='10.10.10.23'/><parameter name='DCVM_PEERS' value='ff:ff:ff:ff:ff:ff'/></filterref>"
         echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:${a[-1]}'/><source network='datacenter-net'/>$f</interface></devices></domain>"
         ;;
       update-device)
@@ -6866,7 +7000,23 @@ test_refresh_vm_filters() {
     awk '/^nft -f / && !v { n = 1 } /^virsh (nwfilter-define|update-device)/ { v = 1 } END { exit !n }' "$t/log" && echo nft-first
     grep -qF '52:54:00:00:00:a1 . 52:54:00:00:00:a2' "$t/nft" && grep -qF '52:54:00:00:00:a3 . 52:54:00:00:00:a1' "$t/nft" && echo nft-loaded
     [ "$(stat -c %a "$t/isolation.nft")" = 600 ] && cmp -s "$t/nft" "$t/isolation.nft" && echo nft-file
-    [ "$(awk '/domif-setlink -- a3 / { printf "%s ", $NF } /update-device --live -- a3 / { printf "live " }' "$t/log")" = "down live up " ] && echo a3-down-around-update
+    a3_cut() { awk '/domif-setlink -- a3 / { printf "%s ", $NF } /update-device --live -- a3 / { printf "live " } /^nft add element bridge dcvm cut \{ "vnet3" \}$/ { printf "cut " } /^nft flush set bridge dcvm cut$/ { printf "flush " }' "$t/log"; }
+    # Flushed first: a port a killed run left cut off gets its network back.
+    [ "$(a3_cut)" = "flush cut live flush " ] && echo a3-cut-around-update
+    : >"$t/log"
+    : >"$t/links"
+    NFT_CUT_RC=1 A1_OFF=1 refresh_vm_filters >/dev/null 2>&1
+    [ "$(a3_cut)" = "flush cut down live up " ] && echo a3-link-without-table
+    rm -f "$t"/upd-*
+    : >"$t/links"
+    LEASES=' 2026-12-03 10:00:00  52:54:00:00:00:a1  ipv4  10.10.10.23/24  a1  -' refresh_vm_filters >/dev/null 2>&1
+    grep -q '"IP" value="10.10.10.23"' "$t/upd-a1--live" && ! grep -q CTRL_IP_LEARNING "$t/upd-a1--live" && grep -q CTRL_IP_LEARNING "$t/upd-a1--config" &&
+      [ "$(awk '$1 == "a1" { printf "%s ", $3 }' "$t/links")" = "down up " ] && echo a1-lease-no-relink
+    rm -f "$t"/upd-*
+    : >"$t/links"
+    A1_PINNED=1 refresh_vm_filters >/dev/null 2>&1
+    grep -q '"IP" value="10.10.10.23"' "$t/upd-a1--live" && ! grep -q CTRL_IP_LEARNING "$t/upd-a1--live" &&
+      [ "$(awk '$1 == "a1" { printf "%s ", $3 }' "$t/links")" = "down up " ] && echo a1-pin-kept
     rm -f "$t"/upd-*
     cp "$t/isolation.nft" "$t/iso.before"
     cp "$t/state/run/locks/nic-filters.done" "$t/done.before"
@@ -6881,22 +7031,27 @@ test_refresh_vm_filters() {
     HELD=1 A1_OFF=1 refresh_vm_filters >/dev/null 2>&1
     [ -e "$t/upd-a3--live" ] && [ ! -s "$t/links" ] && echo held-link-kept
     [ ! -e "$t/isolation.nft.failed" ] && echo refused-cleared
-    (KILL_UPDATE=1 A1_OFF=1 refresh_vm_filters >/dev/null 2>&1)
+    (NFT_CUT_RC=1 KILL_UPDATE=1 A1_OFF=1 refresh_vm_filters >/dev/null 2>&1)
     [ $? = 143 ] && [ "$(tr '\n' ' ' <"$t/links")" = "a3 52:54:00:00:00:a3 down a3 52:54:00:00:00:a3 up " ] && echo up-after-term
+    : >"$t/log"
+    (KILL_UPDATE=1 A1_OFF=1 refresh_vm_filters >/dev/null 2>&1)
+    [ $? = 143 ] && [ "$(a3_cut)" = "flush cut live flush " ] && [ "$(tail -1 "$t/log")" = "nft flush set bridge dcvm cut" ] && echo cut-undone-after-term
     rm -f "$t"/upd-*
     FAIL_UPDATE=1
+    : >"$t/log"
+    ! A1_OFF=1 refresh_vm_filters 2>/dev/null && [ "$(a3_cut)" = "flush cut live flush " ] && echo cut-undone-after-failure
     refresh_vm_filters || echo failed
     ls "$t/state/run/locks/nic-filters" >/dev/null && echo locked
     [ "$(grep -c . "$t/defines")" = 1 ] && echo arp-unchanged
     : >"$t/log"
     LIST_FAIL=1 refresh_vm_filters 2>/dev/null
-    ! grep -q '^nft' "$t/log" && echo no-nft-partial-list
+    ! grep -q '^nft -f' "$t/log" && echo no-nft-partial-list
   )
   # b1 fails too in the second run, but it is "gone" (dominfo fails): only a1, a2 and a3 count.
-  if [ "$(tr '\n' ' ' <<<"$r")" = "ok shared-arp upd-a1--config upd-a1--live upd-a2--config upd-a3--config upd-a3--live upd-b1--config  a1-peers a2-static b1-shared a1-relinked nft-first nft-loaded nft-file a3-down-around-update nft-failed still-updated done-kept nft-file-kept nft-warned refused-kept held-link-kept refused-cleared up-after-term failed locked arp-unchanged no-nft-partial-list " ]; then
-    log_test "PASS" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only), updates saved and running NICs of every dcvm VM under one lock with the link down while libvirt swaps a running NIC's filter (a link already down stays down, an interrupted run brings its links back up), makes a running DHCP guest ask again, and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok shared-arp upd-a1--config upd-a1--live upd-a2--config upd-a3--config upd-a3--live upd-b1--config  a1-peers a2-static b1-shared a1-relinked nft-first nft-loaded nft-file a3-cut-around-update a3-link-without-table a1-lease-no-relink a1-pin-kept nft-failed still-updated done-kept nft-file-kept nft-warned refused-kept held-link-kept refused-cleared up-after-term cut-undone-after-term cut-undone-after-failure failed locked arp-unchanged no-nft-partial-list " ]; then
+    log_test "PASS" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only), updates saved and running NICs of every dcvm VM under one lock with the port cut off in dcvm's bridge table while libvirt swaps a running NIC's filter (the link down without the table; a link already down stays down; a failed or interrupted run undoes both), pins a running DHCP guest's first filter to its lease and keeps that pin (it asks DHCP again only without a lease), and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)"
   else
-    log_test "FAIL" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only), updates saved and running NICs of every dcvm VM under one lock with the link down while libvirt swaps a running NIC's filter (a link already down stays down, an interrupted run brings its links back up), makes a running DHCP guest ask again, and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only), updates saved and running NICs of every dcvm VM under one lock with the port cut off in dcvm's bridge table while libvirt swaps a running NIC's filter (the link down without the table; a link already down stays down; a failed or interrupted run undoes both), pins a running DHCP guest's first filter to its lease and keeps that pin (it asks DHCP again only without a lease), and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -7103,7 +7258,15 @@ test_bridge_netfilter_hook() {
     bridge_filtering_on && echo on
     # The table is in before the bridge hands its VMs' traffic to iptables.
     awk -v l="[ ! -f $t/isolation.nft ] || nft -f $t/isolation.nft 2>/dev/null" '$0 == l { n = NR } /nf_call_iptables && break/ { f = NR } END { exit !(n && f && n < f) }' "$s" && echo table-first
-    grep -qxF "ExecStartPost=-nft -f $t/isolation.nft" "$t/dropin/dcvm.conf" && grep -qxF "ExecReload=-nft -f $t/isolation.nft" "$t/dropin/dcvm.conf" && echo dropin
+    # dcvm's tables first, then libvirt's rules: libvirt's restart applies every VM's filter again.
+    restart="/bin/sh -c 'for u in libvirtd virtnetworkd virtnwfilterd; do systemctl -q is-active \$\$u.service \$\$u.socket && systemctl --no-block restart \$\$u.service; done; exit 0'"
+    [ "$(grep '^Exec' "$t/dropin/dcvm.conf" | tr '\n' '|')" = "ExecStartPost=-nft -f $t/isolation.nft|ExecStartPost=-$restart|ExecReload=-nft -f $t/isolation.nft|ExecReload=-$restart|" ] && echo dropin
+    # As systemd runs it ($$ is $): libvirtd running, virtnwfilterd only listening on its socket, virtnetworkd not there.
+    mkdir "$t/sc"
+    printf '#!/bin/sh\ncase "$*" in "-q is-active libvirtd.service libvirtd.socket" | "-q is-active virtnwfilterd.service virtnwfilterd.socket") exit 0 ;; "-q is-active "*) exit 1 ;; esac\necho "$*" >>"%s/restarts"\n' "$t" >"$t/sc/systemctl"
+    chmod +x "$t/sc/systemctl"
+    cmd=$(sed -n "s/^ExecReload=-\/bin\/sh -c '\(.*\)'$/\1/p" "$t/dropin/dcvm.conf")
+    PATH="$t/sc:$PATH" sh -c "${cmd//\$\$/\$}" && [ "$(tr '\n' '|' <"$t/restarts")" = "--no-block restart libvirtd.service|--no-block restart virtnwfilterd.service|" ] && echo restarts-libvirt
     [ -z "$(ls -A "$t/hooks")" ] && echo no-libvirt-hook
     [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables" "$t/br/bridge-nf-call-ip6tables" "$t/br/bridge-nf-call-arptables" | tr -d '\n')" = 000 ] &&
       [ "$(tr '\n' ' ' <"$t/calls")" = "udevadm control --reload systemctl daemon-reload modprobe br_netfilter sysctl --prefix=/net/bridge nft -f $t/isolation.nft " ] && echo own-bridge-only
@@ -7144,10 +7307,10 @@ test_bridge_netfilter_hook() {
     remove_rc_net_hook
     [ ! -e "$t/hooks/network" ] && echo rc-hook-removed
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "rule real-paths installed on table-first dropin no-libvirt-hook own-bridge-only others-kept late-sysfs writable-refused writable-off mode-fixed nft-writable-refused nft-writable-removed no-dropin-off link-refused link-off link-fixed removed-admin-kept rc-hook-removed " ]; then
-    log_test "PASS" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again; the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "rule real-paths installed on table-first dropin restarts-libvirt no-libvirt-hook own-bridge-only others-kept late-sysfs writable-refused writable-off mode-fixed nft-writable-refused nft-writable-removed no-dropin-off link-refused link-off link-fixed removed-admin-kept rc-hook-removed " ]; then
+    log_test "PASS" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again, then restarts libvirt (also a daemon that exited idle); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)"
   else
-    log_test "FAIL" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again; the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again, then restarts libvirt (also a daemon that exited idle); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -7522,12 +7685,15 @@ test_post_update_steps() {
   [ "$(sed -n '/^require_root$/,$p' "$post" | grep -v '^ *#' | sed -n 2p)" = 'keep_protected_vms "${1:-}"' ] && r+="protected-first "
   [ "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  setup_vm_isolation ' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="packages-before-filters "
   grep -qx '  legacy_name_warnings' "$post" && r+="legacy-warned "
-  [ "$(grep -n '^  use_iptables_backend "$DCVM_NWFILTER_CONF" keep$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="pin-before-packages "
+  [ "$(grep -n '^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="pin-before-packages "
+  # libvirt reads nwfilter.conf only when it starts, and keeps its nftables tables, empty, when it goes back to iptables.
+  grep -A1 '^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$' "$post" | grep -qx '    systemctl try-restart libvirtd virtnwfilterd 2>/dev/null || true' &&
+    [ "$(grep -n '^  remove_stale_nwfilter_tables$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  setup_vm_isolation ' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="pin-restarts "
   [ "$(grep -n '^  use_iptables_backend$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="network-pin-before-packages "
-  if [ "$r" = "protected-first packages-before-filters legacy-warned pin-before-packages network-pin-before-packages " ]; then
-    log_test "PASS" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables, installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)"
+  if [ "$r" = "protected-first packages-before-filters legacy-warned pin-before-packages pin-restarts network-pin-before-packages " ]; then
+    log_test "PASS" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables (restarting libvirt when it pinned the filters, then deleting the nftables tables libvirt left behind), installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)"
   else
-    log_test "FAIL" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables, installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)" "$r"
+    log_test "FAIL" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables (restarting libvirt when it pinned the filters, then deleting the nftables tables libvirt left behind), installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)" "$r"
   fi
 }
 
@@ -10833,6 +10999,7 @@ test_common_functions() {
   test_base_builds
   test_doctor_report
   test_doctor_vm_filters
+  test_doctor_libvirt_rules
   test_doctor_lock_checks
   test_doctor_fix_guards
   test_reap_needs_libvirt
@@ -10893,6 +11060,7 @@ test_common_functions() {
   test_delete_without_iptables_dir
   test_self_update_keeps_backup
   test_self_update_failure_paths
+  test_self_update_downgrade_undoes_setup
   test_aria2c_download
   test_published_checksum
   test_download_hardening

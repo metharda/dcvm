@@ -1825,7 +1825,8 @@ vm_isolation_ruleset() {
   shared=$(shared_macs <<<"$table" | paste -sd, -)
   # ponytail: pairs grow n² per owner; a MAC→owner map if hosts carry hundreds of VMs
   peers=$(awk '!seen[$4, $2]++ { n[$4]++; o[$4] = $2 } END { for (a in o) for (c in o) if (a != c && n[a] == 1 && n[c] == 1 && o[a] == o[c]) print a " . " c }' <<<"$table" | sort | paste -sd, -)
-  # dnsmasq's DHCP replies are the host's own output; a VM's broadcast offer would pass the multicast rule and could hand a private VM its gateway.
+  # dnsmasq's DHCP replies are the host's own output; a VM's offer, even to its peer or a shared VM, could hand that VM another gateway.
+  # refresh_vm_filters puts a port in cut while libvirt swaps its filter, so a reload must not empty it.
   cat <<EOF
 add table inet dcvm
 add chain inet dcvm forward { type filter hook forward priority 0; policy accept; }
@@ -1838,15 +1839,21 @@ flush set inet dcvm shared
 flush set inet dcvm peers
 add rule inet dcvm forward iifname "$b" oifname "$b" jump vm_to_vm
 add rule inet dcvm vm_to_vm ip saddr $s.1 drop
+add rule inet dcvm vm_to_vm udp sport 67 drop
 add rule inet dcvm vm_to_vm ct state established ct direction reply ether saddr @shared accept
 add rule inet dcvm vm_to_vm ether daddr @shared accept
 add rule inet dcvm vm_to_vm ether saddr . ether daddr @peers accept
-add rule inet dcvm vm_to_vm udp sport 67 drop
 add rule inet dcvm vm_to_vm ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 ip daddr { 224.0.0.0/4, 255.255.255.255, $s.255 } accept
 add rule inet dcvm vm_to_vm counter drop
 add table bridge dcvm
+add set bridge dcvm cut { type ifname; }
 add chain bridge dcvm forward { type filter hook forward priority -200; policy accept; }
+add chain bridge dcvm input { type filter hook input priority -200; policy accept; }
 flush chain bridge dcvm forward
+flush chain bridge dcvm input
+add rule bridge dcvm forward iifname @cut drop
+add rule bridge dcvm forward oifname @cut drop
+add rule bridge dcvm input iifname @cut drop
 add rule bridge dcvm forward meta ibrname "$b" meta obrname "$b" ether saddr $1 drop
 add rule bridge dcvm forward meta ibrname "$b" meta obrname "$b" ether type != { ip, arp } counter drop
 EOF
@@ -1870,6 +1877,27 @@ remove_isolation_tables() {
   nft delete table inet dcvm 2>/dev/null
   nft delete table bridge dcvm 2>/dev/null
   ! nft list table inet dcvm >/dev/null 2>&1 && ! nft list table bridge dcvm >/dev/null 2>&1
+}
+
+nwfilter_pinned() { grep -qE '^[[:space:]]*firewall_backend[[:space:]]*=[[:space:]]*"iptables"' "$DCVM_NWFILTER_CONF" 2>/dev/null; }
+
+# "<family> <name> <maps with elements>" for each table of libvirt's nwfilter nftables driver.
+nwfilter_nft_tables() {
+  local f n
+  nft list tables 2>/dev/null | while read -r _ f n; do
+    [[ "$f $n" =~ ^[a-z0-9]+\ libvirt_nwfilter[A-Za-z0-9_]*$ ]] || continue
+    echo "$f $n $(nft list table "$f" "$n" 2>/dev/null | grep -c 'elements = ')"
+  done
+}
+
+# libvirt keeps its nftables tables, empty, after it went back to iptables.
+remove_stale_nwfilter_tables() {
+  local f n used
+  nwfilter_pinned || return 0
+  while read -r f n used; do
+    [ "$used" != 0 ] || nft delete table "$f" "$n" 2>/dev/null
+  done < <(nwfilter_nft_tables)
+  return 0
 }
 
 DCVM_NET_HOOK=/etc/libvirt/hooks/network
@@ -1906,13 +1934,17 @@ exit 0
 EOF
 }
 
-# nftables.service starts and reloads with flush ruleset, which also removes dcvm's tables.
+# nftables.service starts and reloads with flush ruleset, which also removes dcvm's tables and libvirt's rules.
 nft_dropin() {
+  # A socket-activated daemon that exited idle (virtnwfilterd) is not active, so try-restart would skip it; \$\$ is systemd's \$.
+  local restart="/bin/sh -c 'for u in libvirtd virtnetworkd virtnwfilterd; do systemctl -q is-active \$\$u.service \$\$u.socket && systemctl --no-block restart \$\$u.service; done; exit 0'"
   cat <<EOF
-# dcvm: load dcvm's VM isolation tables again after nftables.service flushed the ruleset
+# dcvm: load dcvm's VM isolation tables again after nftables.service flushed the ruleset, then let libvirt apply its rules again
 [Service]
 ExecStartPost=-nft -f $DCVM_ISOLATION_NFT
+ExecStartPost=-$restart
 ExecReload=-nft -f $DCVM_ISOLATION_NFT
+ExecReload=-$restart
 EOF
 }
 
@@ -1962,8 +1994,16 @@ remove_bridge_hook() {
 # Prints "<relink> <mac> <interface>" for each changed NIC of the domain XML on stdin; relink is 1 when the guest must ask DHCP again.
 nic_filter_updates() {
   python3 -I -S -c '
-import sys, xml.etree.ElementTree as ET
+import re, sys, xml.etree.ElementTree as ET
 vm, net, gw, gwmac, subnet, ip, table = sys.argv[1:8]
+live = sys.argv[8:9] == ["live"]
+leased = {}
+for line in (sys.argv[9] if len(sys.argv) > 9 else "").splitlines():
+    if len(line.split()) == 2:
+        leased.setdefault(line.split()[0], set()).add(line.split()[1])
+def vm_ip(a):
+    h = a[len(subnet) + 1:] if a.startswith(subnet + ".") else ""
+    return a if re.fullmatch("[1-9][0-9]{0,2}", h) and 2 <= int(h) <= 254 else ""
 rows = [r.split() for r in table.splitlines() if len(r.split()) == 4]
 owners = {}
 for name, uid, shared, mac in rows:
@@ -1982,16 +2022,26 @@ for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
     src = nic.find("source")
     if nic.get("type") != "network" or src is None or src.get("network") != net:
         continue
+    old = nic.find("filterref")
+    mac = (nic.find("mac").get("address") if nic.find("mac") is not None else "").lower()
+    ours = old is not None and (old.get("filter") or "").startswith("dcvm-")
+    pinned = vm_ip({p.get("name"): p.get("value") or "" for p in old.findall("parameter")}.get("IP", "")) if ours else ""
+    lease = vm_ip(next(iter(leased[mac]))) if len(leased.get(mac, ())) == 1 and mac not in dup else ""
+    seed = (lease or pinned) if pinned else ("" if ours else lease)
     params = [("DHCPSERVER", gw), ("DCVM_GW_MAC", gwmac), ("DCVM_SUBNET", subnet + ".0")]
-    params.append(("IP", ip) if first and ip else ("CTRL_IP_LEARNING", "dhcp"))
+    if first and ip:
+        params.append(("IP", ip))
+    elif live and seed:
+        # libvirt learns only new leases, and dhclient ignores a carrier cut: a running guest from before the filter keeps the address the host leased it.
+        params.append(("IP", seed))
+    else:
+        params.append(("CTRL_IP_LEARNING", "dhcp"))
     first = False
     name = "dcvm-shared" if shared else "dcvm-private"
     if not shared:
         params += [("DCVM_PEERS", m) for m in peers]
-    old = nic.find("filterref")
-    mac = (nic.find("mac").get("address") if nic.find("mac") is not None else "").lower()
     # DHCP learning sees only new leases: a running guest from before the filter must ask again.
-    relink = int("CTRL_IP_LEARNING" in dict(params) and (old is None or not (old.get("filter") or "").startswith("dcvm-")))
+    relink = int("CTRL_IP_LEARNING" in dict(params) and not ours)
     if old is not None and old.get("filter") == name and \
             sorted((p.get("name"), (p.get("value") or "").lower()) for p in old.findall("parameter")) == sorted(params):
         continue
@@ -2019,9 +2069,10 @@ warn_failed_filters() {
   fi
 }
 
-# Reads refresh_vm_filters' $downs, $tmp and $traps from its traps: an interrupted refresh must not leave a VM's link down.
+# Reads refresh_vm_filters' $downs, $tmp and $traps from its traps: an interrupted refresh must not leave a VM's link down or its port cut off.
 nic_links_up_on() {
   local vm mac
+  nft flush set bridge dcvm cut 2>/dev/null
   while read -r vm mac; do
     [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1
   done <<<"$downs"
@@ -2035,7 +2086,7 @@ nic_links_up_on() {
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
   local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}" want cur nftfail=""
-  local downs="" cut traps
+  local downs="" cut held upd traps leases tapre='<target[^>]* dev="([A-Za-z0-9_-]{1,15})"'
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
@@ -2082,6 +2133,9 @@ refresh_vm_filters() {
   # Before nwfilter changes anything: an unshare or owner change closes here first, and libvirt's rebuilds leave gaps.
   # A VM missing from the table could make another owner's copy of its MAC look unique.
   [ "$rc" -ne 0 ] || { [ -z "$failed" ] && vm_isolation_ruleset "${gwmac,,}" <<<"$table" | load_vm_isolation_table; } || nftfail=1
+  # Only refresh, under this lock, cuts ports off: one a killed run left cut has no network until here.
+  nft flush set bridge dcvm cut 2>/dev/null
+  leases=$(virsh net-dhcp-leases "$net" 2>/dev/null | awk 'NR > 2 && $4 == "ipv4" { sub(/\/.*/, "", $5); print tolower($3), $5 }')
   if [ "$rc" -eq 0 ] && { ! cur=$(virsh nwfilter-dumpxml dcvm-shared-arp 2>/dev/null) ||
     [ "$(sed -n "s/.*srcmacaddr=['\"]\([^'\"]*\)['\"].*/\1/p" <<<"$cur" | tr 'A-F' 'a-f' | sort)" != "$want" ]; }; then
     shared_arp_filter <<<"$want" >"$tmp" && virsh nwfilter-define "$tmp" >/dev/null 2>&1 || rc=1
@@ -2100,27 +2154,33 @@ refresh_vm_filters() {
         check_vm_exists "$vm" && failed+="$name "
         continue
       fi
-      out=$(nic_filter_updates "$vm" "$net" "$subnet.1" "${gwmac,,}" "$subnet" "$ip" "$table" <<<"$xml") || failed+="$name "
+      out=$(nic_filter_updates "$vm" "$net" "$subnet.1" "${gwmac,,}" "$subnet" "$ip" "$table" "${flag#--}" "$leases" <<<"$xml") || failed+="$name "
       while read -r relink mac nic; do
         [ -n "$nic" ] || continue
         printf '%s\n' "$nic" >"$tmp"
-        cut=""
-        # update-device takes the port's filter off before the new one is on, so the link is down meanwhile; one already down (an admin's, dhcp renew's) stays theirs.
-        if [ "$flag" = --live ] && [[ "$nic" != *'<link state="down"'* ]]; then
-          cut="$vm $mac"
-          downs+="$cut"$'\n'
+        cut="" held=""
+        [[ "$nic" != *'<link state="down"'* ]] || held=1
+        # update-device takes the port's filter off before the new one is on; dcvm's bridge table drops the port's frames meanwhile, so the guest keeps its carrier and lease.
+        if [ "$flag" = --live ] && [[ "$nic" =~ $tapre ]] && nft add element bridge dcvm cut "{ \"${BASH_REMATCH[1]}\" }" 2>/dev/null; then
+          cut=port
+        elif [ "$flag" = --live ] && [ -z "$held" ]; then
+          # Without dcvm's table the link is down instead; one already down (an admin's, dhcp renew's) stays theirs.
+          cut=link
+          downs+="$vm $mac"$'\n'
           virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1
         fi
-        if virsh update-device "$flag" -- "$vm" "$tmp" >/dev/null 2>&1; then
-          # The NIC's XML has no down state, so update-device brought the link back up once the new filter was on.
-          [ -n "$cut" ] && [ "$relink" = 1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac $name"$'\n' && continue
-        elif check_vm_exists "$vm"; then
-          # A VM deleted meanwhile needs no filter.
-          failed+="$name "
+        virsh update-device "$flag" -- "$vm" "$tmp" >/dev/null 2>&1 && upd=1 || upd=""
+        # A VM deleted meanwhile needs no filter.
+        [ -n "$upd" ] || ! check_vm_exists "$vm" || failed+="$name "
+        [ "$cut" != port ] || nft flush set bridge dcvm cut 2>/dev/null || failed+="$name "
+        # The NIC's XML has no down state, so update-device brought a cut link back up once the new filter was on.
+        if [ -n "$upd" ] && [ "$flag$relink" = --live1 ] && [ -z "$held" ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1; then
+          [ "$cut" = link ] || downs+="$vm $mac"$'\n'
+          relinked+="$vm $mac $name"$'\n'
+        elif [ "$cut" = link ]; then
+          virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || ! check_vm_exists "$vm" || failed+="$name "
+          downs=${downs/"$vm $mac"$'\n'/}
         fi
-        [ -n "$cut" ] || continue
-        virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || ! check_vm_exists "$vm" || failed+="$name "
-        downs=${downs/"$cut"$'\n'/}
       done <<<"$out"
     done
   done <<<"$names"

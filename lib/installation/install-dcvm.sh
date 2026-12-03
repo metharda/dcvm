@@ -60,8 +60,8 @@ if [[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]] || [[ -z "${BASH_SOURCE[0]:-}" ]]; th
 fi
 
 # Root runs and installs the checkout this script sits in, so it is used only
-# when no other user can write to it; anything else (the one-liner, a
-# downloaded copy in /tmp) installs from the repository.
+# when no other user can write to it, and the install stops otherwise; anything
+# else (the one-liner, a downloaded copy in /tmp) installs from the repository.
 checkout_root() {
   local real root d owner mode bad uid=0
   [[ "${SUDO_UID:-}" =~ ^[0-9]+$ ]] && uid=$SUDO_UID
@@ -78,13 +78,14 @@ checkout_root() {
     [ -n "$d" ] || break
     d=${d%/*}
   done
+  # This script is the checkout's: with another version's files fetched instead, it would fail halfway.
   if [ -n "$bad" ]; then
-    echo "warning: not using the checkout in ${root:-/}: other users can write to it (${bad}); installing from $DCVM_REPO_SLUG@$DCVM_REPO_BRANCH" >&2
-    return 1
+    echo "error: not installing from ${root:-/}: other users can write to it (${bad}); $([[ "$bad/" == "${root:-}/"* ]] && echo "chmod -R go-w ${root:-/}" || echo "move it to a folder only root or you can write to"), then run it again" >&2
+    return 2
   fi
   echo "${root:-/}"
 }
-DCVM_CHECKOUT=$(checkout_root "${BASH_SOURCE[0]:-}") || DCVM_CHECKOUT=""
+DCVM_CHECKOUT=$(checkout_root "${BASH_SOURCE[0]:-}") || [ $? -ne 2 ] || exit 1
 
 # The output helpers are lib/utils/common.sh: from the checkout, or fetched
 # from the commit the branch points to now, like the rest of dcvm.

@@ -249,25 +249,30 @@ check_network() {
     report warn "DHCP leases" "$(plural "$stale" "stale lease") (MAC of no VM): --fix releases them"
   fi
 
-  local filters bare="" missing
+  local filters bare="" missing gaps=0
   filters=$(virsh nwfilter-list 2>/dev/null)
   while read -r vm; do
     [ -n "$vm" ] && [ -n "$(vm_network_macs "$vm" "$NETWORK_NAME")" ] || continue
     virsh dumpxml --inactive -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || bare+="${bare:+, }$vm"
   done < <(virsh list --all --name 2>/dev/null)
   missing=$(isolation_missing)
+  nwfilter_on_nftables || gaps=$(libvirt_rule_gaps)
   if [ -n "$missing" ]; then
     report fail "VM isolation" "needs libvirt's clean-traffic filter and ebtables: install $missing, then dcvm doctor --fix"
-  elif $FIX && setup_vm_isolation && ! nwfilter_on_nftables; then
+  elif $FIX && fix_vm_isolation; then
     # Always re-derived with --fix: a filter can be there with parameters from before a change.
     report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
-  elif [ -z "$bare" ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables; then
+  elif [ -z "$bare" ] && [ "$gaps" = 0 ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
+  elif nwfilter_on_nftables && nwfilter_pinned; then
+    report fail "VM isolation" "libvirt still filters VMs with nftables, though $DCVM_NWFILTER_CONF says iptables: --fix restarts libvirt and deletes the tables it leaves behind (nft delete table bridge libvirt_nwfilter_ethernet; nft delete table inet libvirt_nwfilter_inet)"
   elif nwfilter_on_nftables; then
     # Before the bare VMs: --fix has just given them filters, which this backend makes useless.
-    report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt"
+    report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt, then dcvm doctor --fix deletes the tables it leaves behind (nft delete table bridge libvirt_nwfilter_ethernet; nft delete table inet libvirt_nwfilter_inet)"
   elif [ -n "$bare" ]; then
     report fail "VM isolation" "no owner filter on $bare: other users' VMs can reach them: --fix sets it up"
+  elif [ "$gaps" != 0 ]; then
+    report fail "VM isolation" "libvirt's filter rules are missing on $(plural "$gaps" VM) (nftables.service or nft flush ruleset removed them): --fix restarts libvirt"
   elif ! command_exists nft; then
     report fail "VM isolation" "dcvm's nftables tables need nft: install $(package_for nft), then dcvm doctor --fix"
   elif ! vm_isolation_table_ok; then
@@ -283,8 +288,58 @@ vm_isolation_table_ok() {
     nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && nft list chain bridge dcvm forward 2>/dev/null | grep -qw drop
 }
 
-# dcvm's filters are made for libvirt's iptables backend.
-nwfilter_on_nftables() { nft list tables 2>/dev/null | grep -q libvirt_nwfilter; }
+# dcvm's filters are made for libvirt's iptables backend; once nwfilter.conf says iptables, libvirt's tables without elements are only left behind.
+nwfilter_on_nftables() {
+  nwfilter_nft_tables | awk -v p="$(nwfilter_pinned && echo 1)" '$3 > 0 || !p { f = 1 } END { exit !f }'
+}
+
+# nftables.service's flush ruleset also takes libvirt's own rules (ebtables-nft, iptables-nft); only a libvirt restart puts them back.
+libvirt_rule_gaps() {
+  local eb fwd vm tap n=0
+  eb=$(ebtables -t nat -L 2>/dev/null)
+  fwd=$(iptables -w -S FORWARD 2>/dev/null)
+  while read -r vm; do
+    [ -n "$vm" ] && virsh dumpxml -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || continue
+    for tap in $(virsh domiflist -- "$vm" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
+      grep -qxF -- '-A FORWARD -j libvirt-out' <<<"$fwd" && grep -qE "^Bridge chain: libvirt-[IO]-$tap," <<<"$eb" || {
+        n=$((n + 1))
+        break
+      }
+    done
+  done < <(virsh list --uuid 2>/dev/null)
+  echo "$n"
+}
+
+# As the nftables.service drop-in does: a socket-activated daemon that exited idle (virtnwfilterd) is not active, so try-restart would skip it.
+restart_libvirt() {
+  local u
+  for u in libvirtd virtnetworkd virtnwfilterd; do
+    ! systemctl is-active --quiet "$u.service" "$u.socket" || systemctl restart "$u.service" >/dev/null 2>&1
+  done
+}
+
+# The restart also puts libvirt's rules above the saved port forwards.
+restore_libvirt_rules() {
+  local i
+  if { nwfilter_on_nftables && nwfilter_pinned; } || { ! nwfilter_on_nftables && [ "$(libvirt_rule_gaps)" != 0 ]; }; then
+    restart_libvirt
+    [ ! -s "$(get_port_mappings_file)" ] || "$SCRIPT_DIR/../network/port-forward.sh" apply >/dev/null 2>&1
+  fi
+  remove_stale_nwfilter_tables
+  for i in 1 2 3 4 5; do
+    nwfilter_on_nftables || [ "$(libvirt_rule_gaps)" = 0 ] && return 0
+    [ "$i" = 5 ] || sleep 1
+  done
+  return 1
+}
+
+# dcvm's tables first: a libvirt restart applies every VM's filter again, with libvirt's gaps.
+fix_vm_isolation() {
+  local rc=0
+  setup_vm_isolation || rc=1
+  restore_libvirt_rules || rc=1
+  [ "$rc" = 0 ] && ! nwfilter_on_nftables
+}
 
 # Whole names: grep -w took dcvm-shared-arp for dcvm-shared.
 vm_filters_defined() {
