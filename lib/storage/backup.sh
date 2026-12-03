@@ -16,7 +16,8 @@ BACKUP_SUBCOMMANDS="create, restore, list, delete, export, import, ssh-setup, tr
   [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" != -* && ", $BACKUP_SUBCOMMANDS, " != *", ${1:-}, "* ]] || load_dcvm_config
 
 FIX_LOCK_SCRIPT="${FIX_LOCK_SCRIPT:-$(get_fix_lock_script_path 2>/dev/null || echo "$SCRIPT_DIR/../utils/fix-lock.sh")}"
-BACKUP_DIR="$DATACENTER_BASE/backups"
+# Help skips load_dcvm_config, so it must still name the real folder.
+BACKUP_DIR="${DATACENTER_BASE:-/srv/datacenter}/backups"
 LOG_FILE="/var/log/dcvm-backup.log"
 DATE=$(date +%Y%m%d_%H%M%S)
 KEEP_BACKUPS=5

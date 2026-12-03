@@ -565,7 +565,9 @@ def decide_user(ctx, argv):
         rest = [a for a in plain if a not in ("-y", "--yes")]
         if {"--all", "-a"} & set(rest):
             raise Denied("'delete --all' needs a dcvm admin")
-        if len(rest) != 1 or rest[0].startswith("-"):
+        if [a for a in rest if a.startswith("-")]:
+            raise Denied("unknown option for delete: %s (usage: dcvm delete <vm> [--yes] [--json])" % [a for a in rest if a.startswith("-")][0], "invalid-argument")
+        if len(rest) != 1:
             raise Denied("delete takes one VM", "invalid-argument")
         if ctx["origin"] != "terminal" and len(rest) == len(plain):
             raise Denied("deleting without a terminal needs --yes", "invalid-argument")
@@ -1363,7 +1365,8 @@ def execute(ctx, conn, argv, req, fds):
             # The policy ran before the lock; a request that waited must not act on a VM that changed hands meanwhile.
             again = {k: ctx[k] for k in ("uid", "user", "role", "origin", "files")}
             decide_user(again, req["argv"])
-            if again.get("lock") != ctx.get("lock"):
+            # A VM deleted meanwhile (the reaper) would come back from its backup without its owner, TTL or quota.
+            if again.get("lock") != ctx.get("lock") or again.get("new_vm"):
                 raise Denied("%s changed while this command waited; run it again" % vm, "busy")
         if ctx["role"] != "root" and vm and not ctx.get("lock") and argv[0] not in ("ttl", "delete", "info"):
             # Taking an expired VM's lock again and again would keep the reaper off it.

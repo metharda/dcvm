@@ -1800,6 +1800,8 @@ shared_arp_filter() {
   while read -r m; do
     [ -z "$m" ] || printf "  <rule action='accept' direction='in' priority='100'>\n    <arp srcmacaddr='%s'/>\n  </rule>\n" "$m"
   done
+  # ebtables-nft ends libvirt's chains with accept: without this, every ARP frame skipped dcvm-private-arp's drop.
+  echo "  <rule action='return' direction='in' priority='1000'/>"
   echo "</filter>"
 }
 

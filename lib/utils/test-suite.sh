@@ -6638,7 +6638,7 @@ if f["dcvm-private-arp"].get("chain").startswith("arp-") and a[-1][:2] == ("drop
 # A share redefines only dcvm-shared-arp, whose chain runs before dcvm-private-arp's drop.
 sa = f["dcvm-shared-arp"]
 if sa.get("chain").startswith("arp-") and len(sa.get("chain")) <= 12 and \
-        int(sa.get("priority")) < int(f["dcvm-private-arp"].get("priority")) and not rules("dcvm-shared-arp"):
+        int(sa.get("priority")) < int(f["dcvm-private-arp"].get("priority")) and rules("dcvm-shared-arp") == [("return", "in", None, "")]:
     ok.append("shared-arp")
 # A frame flooded to every port (its FDB entry aged out) passes only to the VM it is for, before any chain accepts it.
 # libvirt refuses a MAC mask that isn't ones then zeros, as a netmask.
@@ -8511,6 +8511,16 @@ PY
   rm -rf "$t"
 }
 
+test_backup_help_location() {
+  local out
+  out=$(DATACENTER_BASE="" NO_COLOR=1 bash "$SCRIPT_DIR/../storage/backup.sh" help 2>&1)
+  if grep -q 'Location    /srv/datacenter/backups$' <<<"$out" && grep -q 'default dir: /srv/datacenter/backups/exports' <<<"$out"; then
+    log_test "PASS" "backup help names the real backup folder without dcvm's config loaded (#215)"
+  else
+    log_test "FAIL" "backup help names the real backup folder without dcvm's config loaded (#215)" "$(grep -E 'Location|default dir' <<<"$out")"
+  fi
+}
+
 # shellcheck disable=SC2317 # stubs
 test_backup_delete_duplicate_selection() {
   local t out
@@ -10010,6 +10020,22 @@ def create(name):
     return code(s.execute, ctx, None, ["create"] + s.parse_create(ctx, [name, "-f"], False), {}, {}), ctx.get("retry")
 print("race", create("race"), create("race2"), create("race3"))
 s.lock, s.domain_known = real_lock, real_known
+# The reaper deletes the VM while an in-place restore waits for its lock.
+vm("reaped", expires=int(time.time()) + 3600)
+os.makedirs(t + "/base/backups/reaped-20260101_120000", exist_ok=True)
+open(t + "/base/backups/reaped-20260101_120000/owner", "w").write("4242\n")
+def reaping(name):
+    fd = real_lock(name)
+    if name == "vm-reaped":
+        os.unlink(s.registry_path("reaped"))
+    return fd
+s.lock = reaping
+print("reaped", run(["backup", "restore", "reaped", "--yes"]))
+try:
+    s.decide_user(user(), ["delete", "fresh", "--force", "--yes"])
+except s.Denied as e:
+    print("delete-option", e.code, str(e).startswith("unknown option for delete: --force"))
+s.lock = real_lock
 print("admin-first", du(["create", "-c", "0", "a1x,b2x"]), du(["create-iso", "--iso", "fd:9", "a1x,b2x"]), du(["fix-lock", "--all", "--json"]),
       du(["backup", "delete", "--all", "--json"]), du(["create", "-k", "nginx,curl", "web"]))
 m, sl = os.openpty()
@@ -10048,7 +10074,7 @@ os.close(r)
 print("absent", absent(w), absent(os.open("/dev/full", os.O_WRONLY)), absent(null))
 PY
   )
-  if [ "$out" = $'expired denied denied denied denied allowed allowed allowed allowed\nrestore-yes invalid-argument:True allowed allowed not-found:False allowed\nrace (\'allowed\', True) (\'exists\', False) (\'allowed\', True)\nadmin-first denied:False denied:False denied:False denied:False allowed\ncolour plain plain colour\nerror-field True\nlost-output 141 0 1\nabsent 141 1 0' ]; then
+  if [ "$out" = $'expired denied denied denied denied allowed allowed allowed allowed\nrestore-yes invalid-argument:True allowed allowed not-found:False allowed\nrace (\'allowed\', True) (\'exists\', False) (\'allowed\', True)\nreaped busy\ndelete-option invalid-argument True\nadmin-first denied:False denied:False denied:False denied:False allowed\ncolour plain plain colour\nerror-field True\nlost-output 141 0 1\nabsent 141 1 0' ]; then
     log_test "PASS" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)"
   else
     log_test "FAIL" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)" "$(tr '\n' '|' <<<"$out" | cut -c1-600)"
@@ -10105,6 +10131,14 @@ print("untraversable", rc if os.getuid() else 70, "dcvm group" not in err)
 c.SOCKET = "/" + "a" * 300
 rc, _, err = captured(c.connect)
 print("long", rc, "None" not in err)
+import socket as so
+closed = so.socket(so.AF_UNIX)
+closed.bind(t + "/shut.sock")
+os.chmod(t + "/shut.sock", 0)
+c.SOCKET = os.environ["DCVM_SOCKET"] = t + "/shut.sock"
+rc, _, err = captured(c.connect)
+print("eacces", rc if os.getuid() else 70, "dcvm group" not in err)
+del os.environ["DCVM_SOCKET"]
 os.environ["HOME"] = t + "/k"
 print("fifo-key", c.public_key() is None)
 os.environ["HOME"] = t + "/w"
@@ -10124,7 +10158,7 @@ except subprocess.TimeoutExpired:
 PY
   )
   [ "$(sed -n 's/^envelope //p' <<<"$out")" = "2 bad ?[2J name" ] && r+="envelope "
-  [ "$(sed -n 's/^untraversable //p' <<<"$out")" = "70 True" ] && [ "$(sed -n 's/^long //p' <<<"$out")" = "70 True" ] && r+="paths "
+  [ "$(sed -n 's/^untraversable //p' <<<"$out")" = "70 True" ] && [ "$(sed -n 's/^long //p' <<<"$out")" = "70 True" ] && [ "$(sed -n 's/^eacces //p' <<<"$out")" = "70 True" ] && r+="paths "
   [ "$(sed -n 's/^fifo-key //p' <<<"$out")" = True ] && [ "$(sed -n 's/^lock-int //p' <<<"$out")" = 130 ] && r+="key-int "
   chmod 700 "$t/closed"
   mkdir -p "$t/h"
@@ -10600,6 +10634,7 @@ test_common_functions() {
   test_fix_lock_definition
   test_fix_lock_ns0_prefix
   test_backup_restore_base_checked
+  test_backup_help_location
   test_backup_delete_duplicate_selection
   test_admin_usage_statuses
   test_create_os_choice_and_batch

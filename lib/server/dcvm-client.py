@@ -328,6 +328,8 @@ def connect():
             fail("%s is not a socket, so not the dcvm service" % where, "service-unavailable")
         if isinstance(e, FileNotFoundError):
             fail("the dcvm service is not running (%s missing); ask an admin to run: sudo dcvm doctor --fix" % where, "service-unavailable")
+        if isinstance(e, PermissionError) and "DCVM_SOCKET" in os.environ:
+            fail("cannot reach %s: permission denied" % where, "service-unavailable")
         if isinstance(e, PermissionError):
             fail("you are not in the dcvm group (or haven't logged in again since being added); ask an admin: sudo dcvm user add %s" % os.environ.get("USER", "<you>"), "denied")
         fail("cannot reach the dcvm service at %s: %s; ask an admin to run: sudo dcvm doctor --fix" % (where, e.strerror or e), "service-unavailable")
