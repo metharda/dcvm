@@ -10035,7 +10035,9 @@ def absent(out):
     a, b = socket.socketpair()
     d = json.dumps({"v": 2, "argv": ["delete", "nosuch", "--yes", "--json"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
     a.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("3i", null, out, null))])
+    sys.stderr = open(os.devnull, "w")
     s.handle(b)
+    sys.stderr = sys.__stderr__
     return json.loads(a.recv(65536)[4:])["exit"]
 r, w = os.pipe()
 os.close(r)
