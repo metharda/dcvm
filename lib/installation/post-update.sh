@@ -89,6 +89,8 @@ if [ -f /etc/dcvm-install.conf ]; then
   rm -f /etc/modules-load.d/dcvm.conf /etc/sysctl.d/91-dcvm-bridge.conf
   # 1.0 release candidates ran the bridge hook from libvirt's hooks folder.
   declare -F remove_rc_net_hook >/dev/null && remove_rc_net_hook
+  # Hosts set up before 0.9.10 lack this pin; with nft installed, libvirt 10.4+ networks reject forwarded connections after their next restart.
+  use_iptables_backend
   # Before nftables is installed: a socket-activated virtnwfilterd that starts then would pick its nftables backend.
   use_iptables_backend "$DCVM_NWFILTER_CONF" keep
   install_isolation_packages

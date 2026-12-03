@@ -263,12 +263,15 @@ check_network() {
     report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
   elif [ -z "$bare" ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
+  elif nwfilter_on_nftables; then
+    # Before the bare VMs: --fix has just given them filters, which this backend makes useless.
+    report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt"
   elif [ -n "$bare" ]; then
     report fail "VM isolation" "no owner filter on $bare: other users' VMs can reach them: --fix sets it up"
-  elif nwfilter_on_nftables; then
-    report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt"
+  elif ! command_exists nft; then
+    report fail "VM isolation" "dcvm's nftables tables need nft: install $(package_for nft), then dcvm doctor --fix"
   elif ! vm_isolation_table_ok; then
-    report fail "VM isolation" "dcvm's nftables tables (inet dcvm, bridge dcvm) missing or changed: the nftables package missing, or nftables.service stopped or nft flush ruleset run: --fix sets it up"
+    report fail "VM isolation" "dcvm's nftables tables (inet dcvm, bridge dcvm) missing or changed: nftables.service stopped or nft flush ruleset run$([ ! -f "$DCVM_ISOLATION_NFT.failed" ] || echo ", or nft refused them (nft -c -f $DCVM_ISOLATION_NFT.failed shows why)"): --fix sets it up"
   else
     report fail "VM isolation" "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule, $DCVM_BRIDGE_SCRIPT or the nftables.service drop-in missing or changed, that script, $DCVM_ISOLATION_NFT or their folder writable by others than root, or dcvm's filters missing: --fix sets it up"
   fi

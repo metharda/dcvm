@@ -1825,6 +1825,7 @@ vm_isolation_ruleset() {
   shared=$(shared_macs <<<"$table" | paste -sd, -)
   # ponytail: pairs grow n² per owner; a MAC→owner map if hosts carry hundreds of VMs
   peers=$(awk '!seen[$4, $2]++ { n[$4]++; o[$4] = $2 } END { for (a in o) for (c in o) if (a != c && n[a] == 1 && n[c] == 1 && o[a] == o[c]) print a " . " c }' <<<"$table" | sort | paste -sd, -)
+  # dnsmasq's DHCP replies are the host's own output; a VM's broadcast offer would pass the multicast rule and could hand a private VM its gateway.
   cat <<EOF
 add table inet dcvm
 add chain inet dcvm forward { type filter hook forward priority 0; policy accept; }
@@ -1840,6 +1841,7 @@ add rule inet dcvm vm_to_vm ip saddr $s.1 drop
 add rule inet dcvm vm_to_vm ct state established ct direction reply ether saddr @shared accept
 add rule inet dcvm vm_to_vm ether daddr @shared accept
 add rule inet dcvm vm_to_vm ether saddr . ether daddr @peers accept
+add rule inet dcvm vm_to_vm udp sport 67 drop
 add rule inet dcvm vm_to_vm ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 ip daddr { 224.0.0.0/4, 255.255.255.255, $s.255 } accept
 add rule inet dcvm vm_to_vm counter drop
 add table bridge dcvm
@@ -1852,11 +1854,12 @@ EOF
   [ -z "$peers" ] || echo "add element inet dcvm peers { $peers }"
 }
 
-# The file always holds what is loaded: boot and nftables.service load it again. nft's errors would show users other users' MACs.
+# The file always holds what is loaded: boot and nftables.service load it again. nft's errors would show users other users' MACs, so a refused batch stays root-only for doctor.
 load_vm_isolation_table() {
-  (umask 077 && cat >"$DCVM_ISOLATION_NFT.new") && nft -f "$DCVM_ISOLATION_NFT.new" 2>/dev/null && mv -f "$DCVM_ISOLATION_NFT.new" "$DCVM_ISOLATION_NFT" ||
+  (umask 077 && cat >"$DCVM_ISOLATION_NFT.new") && nft -f "$DCVM_ISOLATION_NFT.new" 2>/dev/null && mv -f "$DCVM_ISOLATION_NFT.new" "$DCVM_ISOLATION_NFT" &&
+    rm -f "$DCVM_ISOLATION_NFT.failed" ||
     {
-      rm -f "$DCVM_ISOLATION_NFT.new"
+      mv -f "$DCVM_ISOLATION_NFT.new" "$DCVM_ISOLATION_NFT.failed" 2>/dev/null
       return 1
     }
 }
@@ -1949,7 +1952,7 @@ remove_rc_net_hook() {
 remove_bridge_hook() {
   remove_rc_net_hook
   remove_isolation_tables
-  rm -f "$DCVM_BRIDGE_RULE" "$DCVM_BRIDGE_SCRIPT" "$DCVM_ISOLATION_NFT" "$DCVM_NFT_DROPIN"
+  rm -f "$DCVM_BRIDGE_RULE" "$DCVM_BRIDGE_SCRIPT" "$DCVM_ISOLATION_NFT" "$DCVM_ISOLATION_NFT.failed" "$DCVM_NFT_DROPIN"
   rmdir "${DCVM_NFT_DROPIN%/*}" 2>/dev/null
   systemctl daemon-reload >/dev/null 2>&1
   # The host-wide switch still decides when something else turned it on.
@@ -2016,10 +2019,23 @@ warn_failed_filters() {
   fi
 }
 
+# Reads refresh_vm_filters' $downs, $tmp and $traps from its traps: an interrupted refresh must not leave a VM's link down.
+nic_links_up_on() {
+  local vm mac
+  while read -r vm mac; do
+    [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1
+  done <<<"$downs"
+  rm -f "$tmp"
+  trap - INT TERM HUP
+  eval "$traps"
+  kill -s "$1" "$BASHPID"
+}
+
 # Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
   local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}" want cur nftfail=""
+  local downs="" cut traps
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
@@ -2064,11 +2080,16 @@ refresh_vm_filters() {
   tmp=$(mktemp) || rc=1
   want=$(shared_macs <<<"$table")
   # Before nwfilter changes anything: an unshare or owner change closes here first, and libvirt's rebuilds leave gaps.
-  [ "$rc" -ne 0 ] || vm_isolation_ruleset "${gwmac,,}" <<<"$table" | load_vm_isolation_table || nftfail=1
+  # A VM missing from the table could make another owner's copy of its MAC look unique.
+  [ "$rc" -ne 0 ] || { [ -z "$failed" ] && vm_isolation_ruleset "${gwmac,,}" <<<"$table" | load_vm_isolation_table; } || nftfail=1
   if [ "$rc" -eq 0 ] && { ! cur=$(virsh nwfilter-dumpxml dcvm-shared-arp 2>/dev/null) ||
     [ "$(sed -n "s/.*srcmacaddr=['\"]\([^'\"]*\)['\"].*/\1/p" <<<"$cur" | tr 'A-F' 'a-f' | sort)" != "$want" ]; }; then
     shared_arp_filter <<<"$want" >"$tmp" && virsh nwfilter-define "$tmp" >/dev/null 2>&1 || rc=1
   fi
+  traps=$(trap -p INT TERM HUP)
+  trap 'nic_links_up_on INT' INT
+  trap 'nic_links_up_on TERM' TERM
+  trap 'nic_links_up_on HUP' HUP
   while read -r vm name; do
     [ -n "$vm" ] && [ -n "$tmp" ] || continue
     ip=$(sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "${DATACENTER_BASE:-/srv/datacenter}/config/network/$name.conf" 2>/dev/null | head -1)
@@ -2083,16 +2104,23 @@ refresh_vm_filters() {
       while read -r relink mac nic; do
         [ -n "$nic" ] || continue
         printf '%s\n' "$nic" >"$tmp"
-        # update-device takes the port's filter off before the new one is on; with its link down the NIC sends and gets nothing.
-        [ "$flag" = --config ] || virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1
+        cut=""
+        # update-device takes the port's filter off before the new one is on, so the link is down meanwhile; one already down (an admin's, dhcp renew's) stays theirs.
+        if [ "$flag" = --live ] && [[ "$nic" != *'<link state="down"'* ]]; then
+          cut="$vm $mac"
+          downs+="$cut"$'\n'
+          virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1
+        fi
         if virsh update-device "$flag" -- "$vm" "$tmp" >/dev/null 2>&1; then
           # The NIC's XML has no down state, so update-device brought the link back up once the new filter was on.
-          [ "$flag$relink" = --live1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac $name"$'\n' && continue
+          [ -n "$cut" ] && [ "$relink" = 1 ] && virsh domif-setlink -- "$vm" "$mac" down >/dev/null 2>&1 && relinked+="$vm $mac $name"$'\n' && continue
         elif check_vm_exists "$vm"; then
           # A VM deleted meanwhile needs no filter.
           failed+="$name "
         fi
-        [ "$flag" = --config ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || ! check_vm_exists "$vm" || failed+="$name "
+        [ -n "$cut" ] || continue
+        virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || ! check_vm_exists "$vm" || failed+="$name "
+        downs=${downs/"$cut"$'\n'/}
       done <<<"$out"
     done
   done <<<"$names"
@@ -2104,6 +2132,8 @@ refresh_vm_filters() {
       [ -z "$vm" ] || virsh domif-setlink -- "$vm" "$mac" up >/dev/null 2>&1 || failed+="$name "
     done <<<"$relinked"
   fi
+  trap - INT TERM HUP
+  eval "$traps"
   [ "$rc" -ne 0 ] || [ -n "$nftfail" ] || { echo "$run $failed" >"$locks/nic-filters.done.new" && mv -f "$locks/nic-filters.done.new" "$locks/nic-filters.done"; }
   exec {lockfd}>&-
   [ -z "$nftfail" ] || print_warning "Could not load dcvm's nftables table: new and changed VMs can't reach other VMs yet, and an unshare holds only in libvirt's filters; an admin can run: dcvm doctor --fix"
