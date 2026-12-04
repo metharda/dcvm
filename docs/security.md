@@ -457,9 +457,10 @@ affected.
   tables out of the file, or run `sudo dcvm doctor --fix` after a reload.
   libvirt's rules and the port forwards come back within about a minute,
   through `dcvm-boot.service`, which restarts the libvirt daemon whose rules
-  are gone, waits for its rules and then applies the forwards; on libvirt 6.0 (Ubuntu 20.04) a libvirtd
-  stop can hang for 90 seconds first, and with many VMs on a host where
-  libvirt takes long per filter it can take minutes (dcvm waits up to 10).
+  are gone, waits for its rules and then applies the forwards; on libvirt
+  6.0 (Ubuntu 20.04) a libvirtd stop can hang for 90 seconds first, and
+  with many VMs on a host where libvirt takes long per filter it can take
+  minutes (dcvm waits up to 10).
   A VM port libvirt took down after a failed filter gets no rules back;
   `dcvm doctor` reports it. Until then VMs run without libvirt's
   address checks. After `nft flush ruleset`, `sudo dcvm doctor` reports the

@@ -296,9 +296,10 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
   starts `dcvm-boot.service`, which restarts the libvirt daemon whose rules
   are gone (with the modular daemons `virtnetworkd` for the network's rules,
   `virtnwfilterd` for the VMs' filters), waits until libvirt's rules are
-  back (up to 10 minutes; it restarts libvirt again, up to three times in all, only when a daemon stopped or nftables.service
-  flushed again meanwhile), then applies the forwards again. Expect about a
-  minute without forwards, longer with many VMs on hosts where libvirt takes
+  back (up to 10 minutes; it restarts libvirt again, up to three times in
+  all, only when a daemon stopped or nftables.service flushed again
+  meanwhile), then applies the forwards again. Expect about a minute
+  without forwards, longer with many VMs on hosts where libvirt takes
   long per filter, and on libvirt 6.0 (Ubuntu 20.04), whose stop can hang for
   90 seconds. If libvirt's rules never come back, `dcvm-boot.service` still
   applies the forwards once the network's own rules are back, its journal
