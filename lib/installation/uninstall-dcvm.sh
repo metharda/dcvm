@@ -132,6 +132,7 @@ main() {
   fi
   undefine_vm_filters
   remove_bridge_hook
+  remove_nwfilter_selinux
   # Left by development builds of 1.0, which turned bridge netfilter on for every bridge.
   rm -f /etc/modules-load.d/dcvm.conf /etc/sysctl.d/91-dcvm-bridge.conf
 

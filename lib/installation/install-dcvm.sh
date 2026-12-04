@@ -452,6 +452,7 @@ start_libvirtd() {
     print_status "INFO" "libvirt's VM filters stay on iptables, which dcvm's filters are made for"
     systemctl try-restart libvirtd virtnwfilterd 2>/dev/null || true
   fi
+  install_nwfilter_selinux || print_status "WARNING" "Could not install the SELinux module $DCVM_SELINUX_MODULE: virtnwfilterd may fail to start (sudo dcvm doctor shows it)"
 
   enable_libvirt_at_boot || print_status "WARNING" "Could not enable libvirtd at boot: systemctl enable libvirtd"
   if systemctl is-active --quiet libvirtd; then

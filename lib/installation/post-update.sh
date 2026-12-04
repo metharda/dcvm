@@ -94,8 +94,15 @@ if [ -f /etc/dcvm-install.conf ]; then
   # Before nftables is installed, which a socket-activated virtnwfilterd starting then would pick; libvirt reads the pin only when it starts.
   if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then
     systemctl try-restart libvirtd virtnwfilterd 2>/dev/null || true
+    # libvirt empties the tables it leaves behind only while it applies every VM's filter again, after the restart returned.
+    for _ in $(seq 60); do
+      remove_stale_nwfilter_tables
+      [ -n "$(nwfilter_nft_tables)" ] || break
+      sleep 1
+    done
   fi
   remove_stale_nwfilter_tables
+  install_nwfilter_selinux || print_warning "Could not install the SELinux module $DCVM_SELINUX_MODULE: virtnwfilterd may fail to start (sudo dcvm doctor shows it)"
   install_isolation_packages
   # VMs from before 1.0 have no network filter, and VMs keep theirs only while the filters match this version.
   setup_vm_isolation || print_warning "Could not set up the VMs' network filters; sudo dcvm doctor shows what is missing"

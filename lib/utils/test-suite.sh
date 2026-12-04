@@ -1374,6 +1374,55 @@ test_enable_libvirt_at_boot() {
   fi
 }
 
+# shellcheck disable=SC2034,SC2317,SC2329 # globals and stubs
+test_nwfilter_selinux() {
+  local t r inst="$SCRIPT_DIR/../installation"
+  t=$(mktemp -d)
+  r=$(
+    selinuxenabled() { [ -n "${ENABLED:-}" ]; }
+    selinux_type_known() { [ "$1" = virtnwfilterd_t ] && [ -n "${KNOWN:-}" ]; }
+    command_exists() { [ "$1" = semodule ] || command -v "$1" >/dev/null 2>&1; }
+    semodule() {
+      echo "semodule $*" >>"$t/calls"
+      case "$1" in
+      -l) [ -z "${LISTED:-}" ] || printf 'virt\ndcvm_nwfilter\n' ;;
+      -i) cp "$2" "$t/module" && echo "${2##*/}" >"$t/name" ;;
+      esac
+    }
+    systemctl() {
+      echo "systemctl $*" >>"$t/calls"
+      case "$1" in
+      is-failed) [ -n "${DOWN:-}" ] ;;
+      is-active) [ -n "${ACTIVE:-}" ] ;;
+      esac
+    }
+    calls() { grep -v -e 'semodule -l' -e 'is-failed' -e 'is-active' "$t/calls" 2>/dev/null | tr '\n' '|'; }
+    install_nwfilter_selinux && nwfilter_selinux_ok && [ -z "$(calls)" ] && echo disabled-skipped
+    ENABLED=1 install_nwfilter_selinux && [ -z "$(calls)" ] && echo unknown-type-skipped
+    ENABLED=1 KNOWN=1 nwfilter_selinux_ok || echo needed
+    ENABLED=1 KNOWN=1 ACTIVE=1 install_nwfilter_selinux && [ "$(cat "$t/name")" = dcvm_nwfilter.cil ] &&
+      [ "$(cat "$t/module")" = '(allow virtnwfilterd_t self (packet_socket (read write map)))' ] &&
+      [ "$(calls)" = "semodule -i $(sed -n 's/^semodule -i //p' "$t/calls")|systemctl reset-failed virtnwfilterd.service virtnwfilterd.socket|systemctl restart virtnwfilterd.service|" ] && echo installed-restarted
+    rm -f "$t/calls"
+    ENABLED=1 KNOWN=1 DOWN=1 install_nwfilter_selinux && [ "$(calls | sed 's/^semodule -i [^|]*|//')" = "systemctl reset-failed virtnwfilterd.service virtnwfilterd.socket|systemctl restart virtnwfilterd.service|" ] && echo failed-restarted
+    rm -f "$t/calls"
+    ENABLED=1 KNOWN=1 install_nwfilter_selinux && [ "$(calls | sed 's/^semodule -i [^|]*|//')" = "systemctl reset-failed virtnwfilterd.service virtnwfilterd.socket|" ] && echo idle-not-started
+    rm -f "$t/calls"
+    ENABLED=1 KNOWN=1 LISTED=1 install_nwfilter_selinux && [ -z "$(calls)" ] && echo listed-skipped
+    LISTED=1 remove_nwfilter_selinux && [ "$(calls)" = "semodule -r dcvm_nwfilter|" ] && echo removed
+    rm -f "$t/calls"
+    remove_nwfilter_selinux && [ -z "$(calls)" ] && echo absent-kept
+  )
+  grep -q '^  install_nwfilter_selinux || print_warning' "$inst/post-update.sh" && grep -q '^  install_nwfilter_selinux || print_status' "$inst/install-dcvm.sh" && r+=$'\ninstall-update'
+  grep -A1 '^  remove_bridge_hook$' "$inst/uninstall-dcvm.sh" | grep -qx '  remove_nwfilter_selinux' && r+=$'\nuninstall'
+  if [ "$(tr '\n' ' ' <<<"$r")" = "disabled-skipped unknown-type-skipped needed installed-restarted failed-restarted idle-not-started listed-skipped removed absent-kept install-update uninstall " ]; then
+    log_test "PASS" "where SELinux knows virtnwfilterd_t, install and self-update add the local module dcvm_nwfilter (packet_socket read, write, map) and restart a running or failed virtnwfilterd; uninstall removes it (#208)"
+  else
+    log_test "FAIL" "where SELinux knows virtnwfilterd_t, install and self-update add the local module dcvm_nwfilter (packet_socket read, write, map) and restart a running or failed virtnwfilterd; uninstall removes it (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317,SC1091,SC2329 # stubs
 test_known_os_variant() {
   local r
@@ -4744,10 +4793,12 @@ test_services_hardening() {
   local units
   units=$(declare -f install_dcvm_services dcvm_services_ok)
   if grep -q '^TriggerLimitIntervalSec=0' <<<"$units" && grep -q "TriggerLimitIntervalSec=0' /etc/systemd/system/dcvm.socket" <<<"$units" &&
-    grep -q 'create 0640 root root' <<<"$units" && grep -q '/etc/logrotate.d/dcvm' <<<"$DCVM_UNITS"; then
-    log_test "PASS" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated"
+    grep -q 'create 0640 root root' <<<"$units" && grep -q '/etc/logrotate.d/dcvm' <<<"$DCVM_UNITS" &&
+    grep -q '^After=libvirtd.service virtqemud.service virtnetworkd.service virtnwfilterd.service nftables.service ' <<<"$units" &&
+    grep -qF "grep -qs '^After=.*nftables.service' /etc/systemd/system/dcvm-boot.service" <<<"$units"; then
+    log_test "PASS" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated; dcvm-boot.service runs after nftables.service and every libvirt daemon, and self-update rewrites an older one (#208)"
   else
-    log_test "FAIL" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated"
+    log_test "FAIL" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated; dcvm-boot.service runs after nftables.service and every libvirt daemon, and self-update rewrites an older one (#208)"
   fi
 }
 
@@ -6501,32 +6552,58 @@ test_doctor_libvirt_rules() {
   chmod +x "$t/network/port-forward.sh"
   r=$(
     source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
-    TERM=dumb QUIET=false FIX=false NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_NWFILTER_CONF="$t/nwfilter.conf" SCRIPT_DIR="$t/utils" DNSMASQ_DIR=/nonexistent
-    for c in ip pgrep enable_ip_forwarding ip_forwarding_persisted read_port_mappings isolation_missing bridge_filtering_on vm_isolation_table_ok; do eval "$c() { :; }"; done
+    TERM=dumb QUIET=false FIX=false NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_NWFILTER_CONF="$t/nwfilter.conf" SCRIPT_DIR="$t/utils" DNSMASQ_DIR=/nonexistent DCVM_STATE_DIR="$t/state"
+    for c in pgrep enable_ip_forwarding ip_forwarding_persisted read_port_mappings isolation_missing bridge_filtering_on vm_isolation_table_ok; do eval "$c() { :; }"; done
+    libvirt_nft_rejects_forwards() { false; }
+    ip() {
+      [ "$1 $2 $3 $4" = "-o link show dev" ] || return 0
+      case "${DETACHED:-}" in
+      down) echo "5: $5: <BROADCAST,MULTICAST> mtu 1500 qdisc fq master virbr-dc state DOWN" ;;
+      off) echo "5: $5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq state UNKNOWN" ;;
+      *) echo "5: $5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq master virbr-dc state UNKNOWN" ;;
+      esac
+    }
     virsh() {
       case "$1" in
       net-info) printf 'Active: yes\nAutostart: yes\n' ;;
       nwfilter-list) printf '%s\n' " 1  dcvm-private" " 2  dcvm-shared" " 3  dcvm-mac" " 4  dcvm-shared-arp" ;;
-      list) [ "$2" != --uuid ] || printf 'u1\nu2\n' ;;
+      list) [ "${2:-}" != --uuid ] || [ -n "${NOVMS:-}" ] || printf 'u1\nu2\n' ;;
       dumpxml) [ "$2 $3" != "-- u1" ] || echo "<interface><filterref filter='dcvm-$([ -n "${SHARED:-}" ] && echo shared || echo private)'/></interface>" ;;
       domiflist) printf ' Interface  Type  Source  Model  MAC\n----\n vnet%s  network  datacenter-net  virtio  52:54:00:00:00:01\n' "${3#u}" ;;
+      domname) echo "web${3#u}" ;;
       esac
     }
-    # libvirt's rules are there until a flush, and back after a restart.
-    rules() { [ ! -e "$t/flushed" ] || [ -e "$t/restarted" ]; }
+    slept() { grep -c . "$t/slept" 2>/dev/null || :; }
+    sleep() { echo s >>"$t/slept"; }
+    # libvirt's rules are there until a flush, and back after a restart (SLOW: 3 seconds after it).
+    rules() { [ ! -e "$t/flushed" ] || { [ -e "$t/restarted" ] && { [ -z "${SLOW:-}" ] || [ "$(slept)" -ge 3 ]; } && [ -z "${NEVER:-}" ]; }; }
     ebtables() { ! rules || printf 'Bridge chain: libvirt-I-vnet1, entries: 4, policy: ACCEPT\nBridge chain: libvirt-O-vnet1, entries: 3, policy: ACCEPT\n'; }
-    iptables() { [ "$*" != "-w -S FORWARD" ] || ! rules || [ -n "${NO_JUMP:-}" ] || printf -- '-P FORWARD ACCEPT\n-A FORWARD -j libvirt-in\n-A FORWARD -j libvirt-out\n'; }
+    iptables() {
+      rules || return 0
+      case "$*" in
+      "-w -S FORWARD") [ -n "${NO_JUMP:-}" ] || printf -- '-P FORWARD ACCEPT\n-A FORWARD -j libvirt-in\n-A FORWARD -j libvirt-out\n' ;;
+      "-w -S LIBVIRT_FWO") printf -- '-N LIBVIRT_FWO\n-A LIBVIRT_FWO -s 10.10.10.0/24 -i virbr-dc -j ACCEPT\n-A LIBVIRT_FWO -i virbr-dc -j REJECT --reject-with icmp-port-unreachable\n' ;;
+      esac
+    }
     systemctl() {
       echo "systemctl $*" >>"$t/calls"
       case "$1" in
-      is-active) [ "$3" = libvirtd.service ] ;;
-      restart) touch "$t/restarted" ;;
+      is-active) [ "$3" = libvirtd.service ] && [ -z "${NOACTIVE:-}" ] && [ ! -e "$t/down" ] ;;
+      restart)
+        touch "$t/restarted"
+        # libvirt 6.0 exits 0 after its nwfilter driver failed to start: the unit ends inactive.
+        if [ -n "${DROP_FIRST:-}" ] && [ ! -e "$t/dropped" ]; then touch "$t/dropped" "$t/down"; else rm -f "$t/down"; fi
+        ;;
       esac
     }
     nft() {
       case "$*" in
-      "list tables") [ -z "${TABLES:-}" ] || printf 'table inet dcvm\ntable bridge libvirt_nwfilter_ethernet\ntable inet libvirt_nwfilter_inet\n' ;;
-      "list table bridge libvirt_nwfilter_ethernet") [ -z "${ELEMENTS:-}" ] || [ -e "$t/restarted" ] || printf 'table bridge libvirt_nwfilter_ethernet {\n\tmap vmap-iif {\n\t\ttype ifname : verdict\n\t\telements = { "vnet1" : jump x }\n\t}\n}\n' ;;
+      "list tables") [ -z "${TABLES:-}" ] || printf 'table inet dcvm\ntable bridge libvirt_nwfilter_ethernet\n%s\n' "$([ "$TABLES" = bridge ] || echo 'table inet libvirt_nwfilter_inet')" ;;
+      # libvirt 12.10 keeps this set's elements with no port filtered.
+      "list table bridge libvirt_nwfilter_ethernet") printf 'table bridge libvirt_nwfilter_ethernet {\n\tset same-ip-set {\n\t\ttype ipv4_addr . ipv4_addr\n\t\telements = { 0.0.0.1 . 0.0.0.1 }\n\t}\n}\n' ;;
+      "list map bridge libvirt_nwfilter_ethernet vmap-iif")
+        [ -z "${ELEMENTS:-}" ] || { [ -e "$t/restarted" ] && [ "$(slept)" -ge 3 ]; } || printf 'table bridge libvirt_nwfilter_ethernet {\n\tmap vmap-iif {\n\t\ttype ifname : verdict\n\t\telements = { "vnet1" : jump x }\n\t}\n}\n'
+        ;;
       "delete table "*) echo "nft $*" >>"$t/calls" ;;
       "list set bridge dcvm cut") [ -z "${CUT:-}" ] || printf 'table bridge dcvm {\n\tset cut {\n\t\ttype ifname\n\t\telements = { "vnet1" }\n\t}\n}\n' ;;
       esac
@@ -6535,17 +6612,40 @@ test_doctor_libvirt_rules() {
     get_port_mappings_file() { echo "$t/mappings"; }
     setup_vm_isolation() { echo setup >>"$t/calls"; }
     vm_isolation() { check_network 2>&1 | grep 'VM isolation'; }
+    calls() { grep -v is-active "$t/calls" 2>/dev/null | tr '\n' ' '; }
+    reset() { rm -f "$t/calls" "$t/flushed" "$t/restarted" "$t/slept" "$t/down" "$t/dropped"; }
     [ "$(libvirt_rule_gaps)" = 0 ] && vm_isolation | grep -q "kept apart" && echo ok
     [ "$(NO_JUMP=1 libvirt_rule_gaps)" = 1 ] && echo no-jump
     # dcvm-shared has no iptables rules, so libvirt adds no FORWARD jump for it.
     [ "$(SHARED=1 NO_JUMP=1 libvirt_rule_gaps)" = 0 ] && echo shared-no-jump
     # A port a killed refresh left cut off has no network; one cut by a running refresh is in its gap.
     CUT=1 vm_isolation | grep -q "ports left cut off by an interrupted filter change have no network: --fix" && CUT=1 LOCKED=1 vm_isolation | grep -q "kept apart" && echo cut-left-named
+    [ -z "$(check_network 2>&1 | grep 'VM ports')" ] &&
+      DETACHED=down check_network 2>&1 | grep -q "libvirt took vnet1 of web1 off virbr-dc after a failed filter: sudo ip link set vnet1 master virbr-dc up, then dcvm doctor --fix" &&
+      DETACHED=off check_network 2>&1 | grep -q "libvirt took vnet1 of web1 off virbr-dc" && echo detached-named
     touch "$t/flushed"
     [ "$(libvirt_rule_gaps)" = 1 ] && vm_isolation | grep -q "libvirt's filter rules are missing on 1 VM (nftables.service or nft flush ruleset removed them): --fix restarts libvirt" && echo missing-named
     echo '10.10.10.5 web' >"$t/mappings"
-    FIX=true vm_isolation | grep -q "kept apart" && [ "$(grep -v is-active "$t/calls" | tr '\n' ' ')" = "setup systemctl restart libvirtd.service ports apply " ] && echo fix-restarts
-    rm -f "$t/calls" "$t/flushed" "$t/restarted"
+    FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed libvirtd.service systemctl restart libvirtd.service ports apply " ] && echo fix-restarts
+    # The port forwards go in only once libvirt's rules are back.
+    reset && touch "$t/flushed"
+    SLOW=1 FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed libvirtd.service systemctl restart libvirtd.service ports apply " ] && [ "$(slept)" = 3 ] && echo ports-after-rules
+    reset && touch "$t/flushed"
+    DROP_FIRST=1 FIX=true vm_isolation | grep -q "kept apart" &&
+      [ "$(calls)" = "setup systemctl reset-failed libvirtd.service systemctl restart libvirtd.service systemctl reset-failed libvirtd.service systemctl restart libvirtd.service ports apply " ] && echo inactive-restarted
+    reset && touch "$t/flushed"
+    out=$(NEVER=1 FIX=true check_network 2>&1)
+    grep -q "libvirt did not bring back its filter rules after 3 restarts: sudo dcvm doctor shows what is missing" <<<"$out" && grep -q "libvirt's filter rules are missing" <<<"$out" &&
+      [ "$(calls | grep -o 'restart libvirtd' | wc -l)" = 3 ] && ! grep -q ports "$t/calls" && echo gave-up
+    reset && touch "$t/flushed"
+    NOACTIVE=1 FIX=true vm_isolation >/dev/null
+    ! grep -q restart "$t/calls" && echo none-active-kept
+    # A flush with no VM running: the network's own rules are gone.
+    reset && touch "$t/flushed"
+    NOVMS=1 FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed libvirtd.service systemctl restart libvirtd.service ports apply " ] && echo net-rules-restored
+    reset
+    NOVMS=1 FIX=true vm_isolation >/dev/null && [ "$(calls)" = "setup " ] && echo healthy-kept
+    reset
     TABLES=1
     nwfilter_on_nftables && vm_isolation | grep -q 'set firewall_backend = "iptables" in' && echo explicit-nft
     remove_stale_nwfilter_tables
@@ -6557,15 +6657,57 @@ test_doctor_libvirt_rules() {
     rm -f "$t/calls"
     ELEMENTS=1
     nwfilter_on_nftables && vm_isolation | grep -q "libvirt still filters VMs with nftables, though $t/nwfilter.conf says iptables: --fix restarts libvirt" && echo pinned-in-use
+    TABLES=bridge vm_isolation | grep -qF "(nft delete table bridge libvirt_nwfilter_ethernet)" && echo listed-named
     remove_stale_nwfilter_tables
     [ "$(cat "$t/calls")" = "nft delete table inet libvirt_nwfilter_inet" ] && echo in-use-kept
-    rm -f "$t/calls"
+    reset
+    # libvirt empties its maps while it applies the filters again, seconds after the restart.
     FIX=true vm_isolation | grep -q "kept apart" && grep -qx 'systemctl restart libvirtd.service' "$t/calls" && grep -qx 'nft delete table bridge libvirt_nwfilter_ethernet' "$t/calls" && echo fix-pinned
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump shared-no-jump cut-left-named missing-named fix-restarts explicit-nft explicit-kept left-behind-ignored left-behind-deleted pinned-in-use in-use-kept fix-pinned " ]; then
-    log_test "PASS" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump) or a killed refresh left a port cut off, and --fix restarts libvirt, then applies the port forwards; libvirt's nftables tables count only while libvirt filters with them, and --fix deletes the empty ones once nwfilter.conf says iptables (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump shared-no-jump cut-left-named detached-named missing-named fix-restarts ports-after-rules inactive-restarted gave-up none-active-kept net-rules-restored healthy-kept explicit-nft explicit-kept left-behind-ignored left-behind-deleted pinned-in-use listed-named in-use-kept fix-pinned " ]; then
+    log_test "PASS" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge; --fix restarts libvirt (again when a daemon ended inactive, at most 3 times, also when only the network's rules are gone) and applies the port forwards once the rules are back; libvirt's nftables tables count only while their port maps have elements, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)"
   else
-    log_test "FAIL" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump) or a killed refresh left a port cut off, and --fix restarts libvirt, then applies the port forwards; libvirt's nftables tables count only while libvirt filters with them, and --fix deletes the empty ones once nwfilter.conf says iptables (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge; --fix restarts libvirt (again when a daemon ended inactive, at most 3 times, also when only the network's rules are gone) and applies the port forwards once the rules are back; libvirt's nftables tables count only while their port maps have elements, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC2329 # globals and stubs read by doctor's check
+test_doctor_host_libvirt() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    TERM=dumb QUIET=false FIX=false FAST=true DATACENTER_BASE="$t"
+    for c in dcvm_services_ok vm_permissions shell_files_matching getent virsh; do eval "$c() { :; }"; done
+    selinuxenabled() { [ -z "${OFF:-}" ]; }
+    selinux_type_known() { :; }
+    semodule() { [ "$1" != -l ] || [ ! -e "$t/installed" ] || echo dcvm_nwfilter; }
+    install_nwfilter_selinux() { touch "$t/installed"; }
+    systemctl() {
+      echo "systemctl $*" >>"$t/calls"
+      case "$1" in
+      is-failed) [ "$3" = virtqemud.service ] || { [ "$3" = virtnwfilterd.service ] && [ ! -e "$t/restarted" ]; } ;;
+      # A failed virtqemud the host does not use (libvirtd's) is left alone.
+      is-enabled) [ "$3" != virtqemud.service ] ;;
+      restart) touch "$t/restarted" ;;
+      esac
+    }
+    host() { check_host 2>&1 | grep -E 'SELinux|libvirt'; }
+    out=$(host)
+    grep -q "SELinux denies virtnwfilterd the packet socket libvirt's DHCP learning needs (VMs can't start, virsh hangs): --fix installs the local policy module dcvm_nwfilter" <<<"$out" && echo selinux-fail
+    grep -q 'virtnwfilterd failed (journalctl -u virtnwfilterd.service shows why): --fix restarts it' <<<"$out" && ! grep -q restart "$t/calls" && echo daemon-fail
+    out=$(FIX=true host)
+    grep -q 'installed the local policy module dcvm_nwfilter' <<<"$out" && grep -q 'restarted virtnwfilterd, which had failed' <<<"$out" &&
+      [ "$(grep -v -e is-failed -e is-enabled "$t/calls" | tr '\n' '|')" = "systemctl reset-failed virtnwfilterd.service|systemctl restart virtnwfilterd.service|" ] && echo fixed
+    out=$(host)
+    grep -q 'local policy module dcvm_nwfilter lets virtnwfilterd' <<<"$out" && ! grep -q 'failed' <<<"$out" && echo ok
+    [ -z "$(OFF=1 host | grep SELinux)" ] && echo no-selinux-quiet
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "selinux-fail daemon-fail fixed ok no-selinux-quiet " ]; then
+    log_test "PASS" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed, and --fix installs the module and restarts the daemon (#208)"
+  else
+    log_test "FAIL" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed, and --fix installs the module and restarts the daemon (#208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -7275,15 +7417,16 @@ test_bridge_netfilter_hook() {
     bridge_filtering_on && echo on
     # The table is in before the bridge hands its VMs' traffic to iptables.
     awk -v l="[ ! -f $t/isolation.nft ] || nft -f $t/isolation.nft 2>/dev/null" '$0 == l { n = NR } /nf_call_iptables && break/ { f = NR } END { exit !(n && f && n < f) }' "$s" && echo table-first
-    # dcvm's tables first, then libvirt's rules: libvirt's restart applies every VM's filter again.
-    restart="/bin/sh -c 'for u in libvirtd virtnetworkd virtnwfilterd; do systemctl -q is-active \$\$u.service \$\$u.socket && systemctl --no-block restart \$\$u.service; done; exit 0'"
-    [ "$(grep '^Exec' "$t/dropin/dcvm.conf" | tr '\n' '|')" = "ExecStartPost=-nft -f $t/isolation.nft|ExecStartPost=-$restart|ExecReload=-nft -f $t/isolation.nft|ExecReload=-$restart|" ] && echo dropin
-    # As systemd runs it ($$ is $): libvirtd running, virtnwfilterd only listening on its socket, virtnetworkd not there.
+    # dcvm's tables at once; dcvm-boot.service then restarts libvirt and waits for its rules before the port forwards.
+    restore="/bin/sh -c '[ \"\$\$(systemctl is-system-running)\" = stopping ] || systemctl --no-block start dcvm-boot.service'"
+    [ "$(grep '^Exec' "$t/dropin/dcvm.conf" | tr '\n' '|')" = "ExecStartPost=-nft -f $t/isolation.nft|ExecStartPost=-$restore|ExecReload=-nft -f $t/isolation.nft|ExecReload=-$restore|ExecStopPost=-nft -f $t/isolation.nft|ExecStopPost=-$restore|" ] && echo dropin
+    # As systemd runs it ($$ is $); not while the host shuts down.
     mkdir "$t/sc"
-    printf '#!/bin/sh\ncase "$*" in "-q is-active libvirtd.service libvirtd.socket" | "-q is-active virtnwfilterd.service virtnwfilterd.socket") exit 0 ;; "-q is-active "*) exit 1 ;; esac\necho "$*" >>"%s/restarts"\n' "$t" >"$t/sc/systemctl"
+    printf '#!/bin/sh\n[ "$1" != is-system-running ] || { echo "$STATE"; exit 1; }\necho "$*" >>"%s/restarts"\n' "$t" >"$t/sc/systemctl"
     chmod +x "$t/sc/systemctl"
-    cmd=$(sed -n "s/^ExecReload=-\/bin\/sh -c '\(.*\)'$/\1/p" "$t/dropin/dcvm.conf")
-    PATH="$t/sc:$PATH" sh -c "${cmd//\$\$/\$}" && [ "$(tr '\n' '|' <"$t/restarts")" = "--no-block restart libvirtd.service|--no-block restart virtnwfilterd.service|" ] && echo restarts-libvirt
+    cmd=$(sed -n "s/^ExecStopPost=-\/bin\/sh -c '\(.*\)'$/\1/p" "$t/dropin/dcvm.conf")
+    STATE=degraded PATH="$t/sc:$PATH" sh -c "${cmd//\$\$/\$}" && STATE=stopping PATH="$t/sc:$PATH" sh -c "${cmd//\$\$/\$}" &&
+      [ "$(cat "$t/restarts")" = "--no-block start dcvm-boot.service" ] && echo restarts-libvirt
     [ -z "$(ls -A "$t/hooks")" ] && echo no-libvirt-hook
     [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables" "$t/br/bridge-nf-call-ip6tables" "$t/br/bridge-nf-call-arptables" | tr -d '\n')" = 000 ] &&
       [ "$(tr '\n' ' ' <"$t/calls")" = "udevadm control --reload systemctl daemon-reload modprobe br_netfilter sysctl --prefix=/net/bridge nft -f $t/isolation.nft " ] && echo own-bridge-only
@@ -7325,9 +7468,9 @@ test_bridge_netfilter_hook() {
     [ ! -e "$t/hooks/network" ] && echo rc-hook-removed
   )
   if [ "$(tr '\n' ' ' <<<"$r")" = "rule real-paths installed on table-first dropin restarts-libvirt no-libvirt-hook own-bridge-only others-kept late-sysfs writable-refused writable-off mode-fixed nft-writable-refused nft-writable-removed no-dropin-off link-refused link-off link-fixed removed-admin-kept rc-hook-removed " ]; then
-    log_test "PASS" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again, then restarts libvirt (also a daemon that exited idle); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)"
+    log_test "PASS" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again after a start, reload or stop, then starts dcvm-boot.service (not at shutdown); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)"
   else
-    log_test "FAIL" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again, then restarts libvirt (also a daemon that exited idle); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again after a start, reload or stop, then starts dcvm-boot.service (not at shutdown); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -7436,19 +7579,20 @@ test_pre_revert_filters() {
     load_dcvm_config() { :; }
     remove_vm_filters() { echo strip >>"$t/order"; }
     remove_bridge_hook() { echo hook >>"$t/order"; }
+    remove_nwfilter_selinux() { echo selinux >>"$t/order"; }
     remove_isolation_tables() { echo tables >>"$t/order" && [ -z "${TABLES_STAY:-}" ]; }
     : >"$t/conf"
     body=$(sed -n '/^if \[ -f \/etc\/dcvm-install.conf \]; then$/,/^fi$/p' "$SCRIPT_DIR/../installation/pre-revert.sh" | sed "s#/etc/dcvm-install.conf#$t/conf#")
-    (eval "$body") >/dev/null 2>&1 && [ "$(tr '\n' ' ' <"$t/order")" = "tables strip hook " ] && echo tables-strip-hook
+    (eval "$body") >/dev/null 2>&1 && [ "$(tr '\n' ' ' <"$t/order")" = "tables strip hook selinux " ] && echo tables-strip-hook
     rm -f "$t/order"
     out=$(TABLES_STAY=1 && eval "$body" 2>&1)
     # Left loaded, 0.9 VMs' traffic would meet tables that don't know their MACs.
     [ $? = 1 ] && [ "$(cat "$t/order")" = tables ] && grep -q 'nft delete table inet dcvm' <<<"$out" && echo tables-stay-stops
   )
   if [ "$(tr '\n' ' ' <<<"$r")" = "ok upd-a1--config upd-a1--live upd-b1--config  stripped undefined failed filters-kept lock-freed tables-strip-hook tables-stay-stops " ]; then
-    log_test "PASS" "pre-revert deletes dcvm's nftables tables (stops if they stay, #208), takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222); a failed VM list frees the filter lock (#213)"
+    log_test "PASS" "pre-revert deletes dcvm's nftables tables (stops if they stay, #208) and the SELinux module, takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222); a failed VM list frees the filter lock (#213)"
   else
-    log_test "FAIL" "pre-revert deletes dcvm's nftables tables (stops if they stay, #208), takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222); a failed VM list frees the filter lock (#213)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "pre-revert deletes dcvm's nftables tables (stops if they stay, #208) and the SELinux module, takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222); a failed VM list frees the filter lock (#213)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -7707,10 +7851,13 @@ test_post_update_steps() {
   grep -A1 '^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$' "$post" | grep -qx '    systemctl try-restart libvirtd virtnwfilterd 2>/dev/null || true' &&
     [ "$(grep -n '^  remove_stale_nwfilter_tables$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  setup_vm_isolation ' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="pin-restarts "
   [ "$(grep -n '^  use_iptables_backend$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="network-pin-before-packages "
-  if [ "$r" = "protected-first packages-before-filters legacy-warned pin-before-packages pin-restarts network-pin-before-packages " ]; then
-    log_test "PASS" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables (restarting libvirt when it pinned the filters, then deleting the nftables tables libvirt left behind), installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)"
+  # libvirt empties the tables it leaves behind only while it applies the filters again, after this script returned.
+  sed -n '/^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$/,/^  fi$/p' "$post" | grep -v '^ *#' | tr -s ' \n' ' ' |
+    grep -qF 'try-restart libvirtd virtnwfilterd 2>/dev/null || true for _ in $(seq 60); do remove_stale_nwfilter_tables [ -n "$(nwfilter_nft_tables)" ] || break sleep 1 done fi' && r+="restore-after "
+  if [ "$r" = "protected-first packages-before-filters legacy-warned pin-before-packages pin-restarts network-pin-before-packages restore-after " ]; then
+    log_test "PASS" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables (restarting libvirt when it pinned the filters, then deleting the nftables tables libvirt left behind, waiting up to a minute for libvirt to empty them), installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)"
   else
-    log_test "FAIL" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables (restarting libvirt when it pinned the filters, then deleting the nftables tables libvirt left behind), installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)" "$r"
+    log_test "FAIL" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables (restarting libvirt when it pinned the filters, then deleting the nftables tables libvirt left behind, waiting up to a minute for libvirt to empty them), installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)" "$r"
   fi
 }
 
@@ -10944,6 +11091,7 @@ test_common_functions() {
   test_backup_builds_kept
   test_backup_ssh_setup_ip_wait
   test_enable_libvirt_at_boot
+  test_nwfilter_selinux
   test_known_os_variant
   test_create_extra_packages_userdata
   test_root_username_userdata
@@ -11017,6 +11165,7 @@ test_common_functions() {
   test_doctor_report
   test_doctor_vm_filters
   test_doctor_libvirt_rules
+  test_doctor_host_libvirt
   test_doctor_lock_checks
   test_doctor_fix_guards
   test_reap_needs_libvirt

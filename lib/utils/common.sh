@@ -1063,8 +1063,8 @@ WantedBy=timers.target
 EOF
   cat >/etc/systemd/system/dcvm-boot.service <<'EOF' || return 1
 [Unit]
-Description=dcvm: bring back the dcvm network and port forwards after boot
-After=libvirtd.service network-online.target
+Description=dcvm: bring back the dcvm network, VM filters and port forwards after boot or a firewall reload
+After=libvirtd.service virtqemud.service virtnetworkd.service virtnwfilterd.service nftables.service network-online.target
 Wants=network-online.target
 
 [Service]
@@ -1098,6 +1098,7 @@ dcvm_services_ok() {
   grep -qs 'dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
     grep -qs 'dcvm-server.py' /etc/systemd/system/dcvm@.service &&
     grep -qs '^TriggerLimitIntervalSec=0' /etc/systemd/system/dcvm.socket &&
+    grep -qs '^After=.*nftables.service' /etc/systemd/system/dcvm-boot.service &&
     { ! command_exists logrotate || [ -f /etc/logrotate.d/dcvm ]; } &&
     systemctl is-enabled datacenter-storage.timer dcvm-boot.service dcvm-reaper.timer dcvm.socket >/dev/null 2>&1 &&
     systemctl is-active dcvm.socket >/dev/null 2>&1
@@ -1158,6 +1159,38 @@ command_exists() {
 enable_libvirt_at_boot() {
   systemctl is-enabled --quiet libvirtd.service libvirtd.socket virtqemud.service virtqemud.socket 2>/dev/null ||
     systemctl enable libvirtd.service >/dev/null 2>&1
+}
+
+DCVM_SELINUX_MODULE=dcvm_nwfilter
+# Without setools: the kernel refuses a context whose type the loaded policy lacks (libselinux's security_check_context).
+selinux_type_known() { [ -e /sys/fs/selinux/context ] && printf '%s\0' "system_u:system_r:$1:s0" 2>/dev/null 1<>/sys/fs/selinux/context; }
+# Fedora's policy (selinux-policy before 45.25, and 44) denies virtnwfilterd's DHCP snooping its packet socket, so the filter driver fails to start.
+nwfilter_selinux_needed() { selinuxenabled 2>/dev/null && selinux_type_known virtnwfilterd_t; }
+nwfilter_selinux_installed() { semodule -l 2>/dev/null | grep -qE "^$DCVM_SELINUX_MODULE([[:space:]]|$)"; }
+nwfilter_selinux_ok() { ! nwfilter_selinux_needed || nwfilter_selinux_installed; }
+
+install_nwfilter_selinux() {
+  local d rc failed=""
+  nwfilter_selinux_ok && return 0
+  command_exists semodule && d=$(mktemp -d) || return 1
+  # CIL needs no checkpolicy; the module takes its name from the file.
+  echo '(allow virtnwfilterd_t self (packet_socket (read write map)))' >"$d/$DCVM_SELINUX_MODULE.cil" &&
+    semodule -i "$d/$DCVM_SELINUX_MODULE.cil" >/dev/null 2>&1
+  rc=$?
+  rm -rf "$d"
+  [ "$rc" = 0 ] || return 1
+  ! systemctl is-failed --quiet virtnwfilterd.service 2>/dev/null || failed=1
+  # Crash-looping, it hit systemd's start limit.
+  systemctl reset-failed virtnwfilterd.service virtnwfilterd.socket >/dev/null 2>&1
+  if [ -n "$failed" ] || systemctl is-active --quiet virtnwfilterd.service virtnwfilterd.socket 2>/dev/null; then
+    systemctl restart virtnwfilterd.service >/dev/null 2>&1
+  fi
+  return 0
+}
+
+remove_nwfilter_selinux() {
+  ! command_exists semodule || ! nwfilter_selinux_installed || semodule -r "$DCVM_SELINUX_MODULE" >/dev/null 2>&1
+  return 0
 }
 
 distro_family() {
@@ -1881,12 +1914,17 @@ remove_isolation_tables() {
 
 nwfilter_pinned() { grep -qE '^[[:space:]]*firewall_backend[[:space:]]*=[[:space:]]*"iptables"' "$DCVM_NWFILTER_CONF" 2>/dev/null; }
 
-# "<family> <name> <maps with elements>" for each table of libvirt's nwfilter nftables driver.
+# "<family> <name> <port maps with elements>" for each table of libvirt's nwfilter nftables driver.
 nwfilter_nft_tables() {
-  local f n
+  local f n m c
   nft list tables 2>/dev/null | while read -r _ f n; do
     [[ "$f $n" =~ ^[a-z0-9]+\ libvirt_nwfilter[A-Za-z0-9_]*$ ]] || continue
-    echo "$f $n $(nft list table "$f" "$n" 2>/dev/null | grep -c 'elements = ')"
+    c=0
+    # Only the per-port verdict maps: libvirt 12.10 keeps elements in its same-ip-set with no port filtered.
+    for m in vmap-iif vmap-oif; do
+      ! nft list map "$f" "$n" "$m" 2>/dev/null | grep -q 'elements = ' || c=$((c + 1))
+    done
+    echo "$f $n $c"
   done
 }
 
@@ -1934,17 +1972,19 @@ exit 0
 EOF
 }
 
-# nftables.service starts and reloads with flush ruleset, which also removes dcvm's tables and libvirt's rules.
+# nftables.service starts, reloads and stops with flush ruleset, which also removes dcvm's tables and libvirt's rules.
 nft_dropin() {
-  # A socket-activated daemon that exited idle (virtnwfilterd) is not active, so try-restart would skip it; \$\$ is systemd's \$.
-  local restart="/bin/sh -c 'for u in libvirtd virtnetworkd virtnwfilterd; do systemctl -q is-active \$\$u.service \$\$u.socket && systemctl --no-block restart \$\$u.service; done; exit 0'"
+  # dcvm-boot.service restarts libvirt and waits for its rules before the port forwards; --no-block, as nftables.service's own job is still running; \$\$ is systemd's \$.
+  local restore="/bin/sh -c '[ \"\$\$(systemctl is-system-running)\" = stopping ] || systemctl --no-block start dcvm-boot.service'"
   cat <<EOF
-# dcvm: load dcvm's VM isolation tables again after nftables.service flushed the ruleset, then let libvirt apply its rules again
+# dcvm: load dcvm's VM isolation tables again after nftables.service flushed the ruleset, then bring back libvirt's rules and the port forwards
 [Service]
 ExecStartPost=-nft -f $DCVM_ISOLATION_NFT
-ExecStartPost=-$restart
+ExecStartPost=-$restore
 ExecReload=-nft -f $DCVM_ISOLATION_NFT
-ExecReload=-$restart
+ExecReload=-$restore
+ExecStopPost=-nft -f $DCVM_ISOLATION_NFT
+ExecStopPost=-$restore
 EOF
 }
 

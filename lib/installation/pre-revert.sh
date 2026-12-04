@@ -79,4 +79,5 @@ if [ -f /etc/dcvm-install.conf ]; then
     exit 1
   fi
   remove_bridge_hook
+  remove_nwfilter_selinux
 fi

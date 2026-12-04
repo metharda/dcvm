@@ -55,10 +55,38 @@ vm_permissions() {
 
 check_host() {
   section "Host"
-  if [ -e /dev/kvm ] && virsh list >/dev/null 2>&1; then
-    report ok "KVM" "/dev/kvm present, libvirt answering"
-  elif [ ! -e /dev/kvm ]; then
+  # Before virsh, which hangs while virtnwfilterd crash-loops.
+  if ! nwfilter_selinux_needed; then
+    :
+  elif nwfilter_selinux_installed; then
+    report ok "SELinux" "local policy module $DCVM_SELINUX_MODULE lets virtnwfilterd learn VMs' addresses"
+  elif $FIX && install_nwfilter_selinux; then
+    report fixed "SELinux" "installed the local policy module $DCVM_SELINUX_MODULE (virtnwfilterd may use its packet socket)"
+  else
+    report fail "SELinux" "SELinux denies virtnwfilterd the packet socket libvirt's DHCP learning needs (VMs can't start, virsh hangs): --fix installs the local policy module $DCVM_SELINUX_MODULE"
+  fi
+
+  local u failed="" down=""
+  # Only enabled ones: virtqemud conflicts with libvirtd, so starting one the host does not use would stop libvirtd.
+  for u in libvirtd virtqemud virtnetworkd virtnwfilterd; do
+    ! systemctl is-failed --quiet "$u.service" 2>/dev/null || ! systemctl is-enabled --quiet "$u.service" "$u.socket" 2>/dev/null || failed+=" $u"
+  done
+  for u in $failed; do
+    $FIX && systemctl reset-failed "$u.service" >/dev/null 2>&1 && systemctl restart "$u.service" >/dev/null 2>&1 || down+="${down:+, }$u"
+  done
+  if [ -n "$down" ]; then
+    report fail "libvirt" "$down failed (journalctl -u ${down%%,*}.service shows why): --fix restarts $([ "${down#*,}" = "$down" ] && echo it || echo them)"
+  elif [ -n "$failed" ]; then
+    failed=${failed# }
+    report fixed "libvirt" "restarted ${failed// /, }, which had failed"
+  fi
+
+  if [ ! -e /dev/kvm ]; then
     report fail "KVM" "/dev/kvm missing: enable virtualization in the firmware, or nested KVM on a VM host"
+  elif [ -n "$down" ]; then
+    :
+  elif virsh list >/dev/null 2>&1; then
+    report ok "KVM" "/dev/kvm present, libvirt answering"
   else
     report fail "libvirt" "not answering: systemctl start libvirtd"
   fi
@@ -266,10 +294,10 @@ check_network() {
   elif [ -z "$bare" ] && [ "$gaps" = 0 ] && [ -z "$cut" ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
   elif nwfilter_on_nftables && nwfilter_pinned; then
-    report fail "VM isolation" "libvirt still filters VMs with nftables, though $DCVM_NWFILTER_CONF says iptables: --fix restarts libvirt and deletes the tables it leaves behind (nft delete table bridge libvirt_nwfilter_ethernet; nft delete table inet libvirt_nwfilter_inet)"
+    report fail "VM isolation" "libvirt still filters VMs with nftables, though $DCVM_NWFILTER_CONF says iptables: --fix restarts libvirt and deletes the tables it leaves behind ($(nwfilter_nft_tables | awk '{ printf "%snft delete table %s %s", (NR > 1 ? "; " : ""), $1, $2 }'))"
   elif nwfilter_on_nftables; then
     # Before the bare VMs: --fix has just given them filters, which this backend makes useless.
-    report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt, then dcvm doctor --fix deletes the tables it leaves behind (nft delete table bridge libvirt_nwfilter_ethernet; nft delete table inet libvirt_nwfilter_inet)"
+    report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt, then dcvm doctor --fix deletes the tables it leaves behind ($(nwfilter_nft_tables | awk '{ printf "%snft delete table %s %s", (NR > 1 ? "; " : ""), $1, $2 }'))"
   elif [ -n "$bare" ]; then
     report fail "VM isolation" "no owner filter on $bare: other users' VMs can reach them: --fix sets it up"
   elif [ "$gaps" != 0 ]; then
@@ -283,6 +311,24 @@ check_network() {
   else
     report fail "VM isolation" "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule, $DCVM_BRIDGE_SCRIPT or the nftables.service drop-in missing or changed, that script, $DCVM_ISOLATION_NFT or their folder writable by others than root, or dcvm's filters missing: --fix sets it up"
   fi
+
+  local vm tap
+  # No --fix: the port lost its filter, and putting it back on the bridge would let the VM send unchecked.
+  while read -r vm tap; do
+    report fail "VM ports" "libvirt took $tap of $vm off $BRIDGE_NAME after a failed filter: sudo ip link set $tap master $BRIDGE_NAME up, then dcvm doctor --fix"
+  done < <(detached_taps)
+}
+
+# libvirt takes a port down and off its bridge when its filter fails to apply; every later filter change on it then fails.
+detached_taps() {
+  local uuid f tap link up='[<,]UP[,>]'
+  while read -r uuid; do
+    [ -n "$uuid" ] && f=$(virsh dumpxml -- "$uuid" 2>/dev/null | grep -oE "<filterref filter=['\"]dcvm-(private|shared)['\"]") || continue
+    for tap in $(virsh domiflist -- "$uuid" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
+      link=$(ip -o link show dev "$tap" 2>/dev/null)
+      [[ "$link" == *" master $BRIDGE_NAME "* && "$link" =~ $up ]] || echo "$(virsh domname -- "$uuid" 2>/dev/null) $tap"
+    done
+  done < <(virsh list --uuid 2>/dev/null)
 }
 
 # libvirt's filter rebuilds leave gaps that only dcvm's own tables close.
@@ -320,26 +366,65 @@ libvirt_rule_gaps() {
   echo "$n"
 }
 
-# As the nftables.service drop-in does: a socket-activated daemon that exited idle (virtnwfilterd) is not active, so try-restart would skip it.
-restart_libvirt() {
+# The flush also takes the network's own rules (NAT, its FORWARD chains), which libvirt adds again only when its network driver starts.
+libvirt_net_rules_missing() {
+  ip link show "$BRIDGE_NAME" >/dev/null 2>&1 && ! libvirt_nft_rejects_forwards &&
+    ! iptables -w -S LIBVIRT_FWO 2>/dev/null | grep -qF -- "-i $BRIDGE_NAME "
+}
+
+libvirt_rules_lost() {
+  { nwfilter_on_nftables && nwfilter_pinned; } || { ! nwfilter_on_nftables && [ "$(libvirt_rule_gaps)" != 0 ]; } || libvirt_net_rules_missing
+}
+
+# A socket-activated daemon that exited idle (virtnwfilterd) is not active, so try-restart would skip it.
+libvirt_daemons_up() {
   local u
   for u in libvirtd virtnetworkd virtnwfilterd; do
-    ! systemctl is-active --quiet "$u.service" "$u.socket" || systemctl restart "$u.service" >/dev/null 2>&1
+    ! systemctl is-active --quiet "$u.service" "$u.socket" || echo "$u"
   done
 }
 
-# The restart also puts libvirt's rules above the saved port forwards.
-restore_libvirt_rules() {
-  local i
-  if { nwfilter_on_nftables && nwfilter_pinned; } || { ! nwfilter_on_nftables && [ "$(libvirt_rule_gaps)" != 0 ]; }; then
-    restart_libvirt
-    [ ! -s "$(get_port_mappings_file)" ] || "$SCRIPT_DIR/../network/port-forward.sh" apply >/dev/null 2>&1
-  fi
-  remove_stale_nwfilter_tables
-  for i in 1 2 3 4 5; do
-    nwfilter_on_nftables || [ "$(libvirt_rule_gaps)" = 0 ] && return 0
-    [ "$i" = 5 ] || sleep 1
+restart_libvirt() {
+  local u
+  for u; do
+    # libvirt 6.0 exits 0 after a failed nwfilter start, and a crash loop hits the start limit.
+    systemctl reset-failed "$u.service" >/dev/null 2>&1
+    systemctl restart "$u.service" >/dev/null 2>&1
   done
+}
+
+libvirt_back() {
+  local u
+  for u; do systemctl is-active --quiet "$u.service" || return 1; done
+  virsh list >/dev/null 2>&1 && ! libvirt_rules_lost
+}
+
+# dcvm-boot.service runs this after nftables.service flushed the ruleset; the port forwards go in only once libvirt's rules are back above them.
+restore_libvirt_rules() {
+  local locks lockfd units up="" u try i
+  locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
+  locks=${locks:-/run/dcvm/locks}
+  { mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/libvirt-restore" && flock -w 600 "$lockfd"; } 2>/dev/null || return 1
+  remove_stale_nwfilter_tables
+  libvirt_rules_lost || return 0
+  units=$(libvirt_daemons_up)
+  [ -n "$units" ] || return 1
+  for u in $units; do ! systemctl is-active --quiet "$u.service" || up+=" $u"; done
+  for try in 1 2 3; do
+    # shellcheck disable=SC2086 # word lists
+    restart_libvirt $units
+    for i in $(seq 60); do
+      sleep 1
+      # libvirt empties its old nftables maps only while it applies the filters again.
+      remove_stale_nwfilter_tables
+      # shellcheck disable=SC2086 # word list
+      if libvirt_back $up; then
+        [ ! -s "$(get_port_mappings_file)" ] || "$SCRIPT_DIR/../network/port-forward.sh" apply >/dev/null 2>&1
+        return 0
+      fi
+    done
+  done
+  print_warning "libvirt did not bring back its filter rules after 3 restarts: sudo dcvm doctor shows what is missing"
   return 1
 }
 
