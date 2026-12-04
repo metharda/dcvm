@@ -451,6 +451,10 @@ affected.
   the network's NAT, and the port forwards. dcvm's tables are back at once:
   the drop-in loads them again after a start, restart, reload or stop that
   removed them (Fedora's start flushes nothing, so then nothing runs).
+  A ruleset file that deletes or flushes single tables, or a saved ruleset
+  (`nft list ruleset > /etc/nftables.conf`) that holds dcvm's or libvirt's
+  tables, leaves dcvm's tables in place, so nothing runs either: keep those
+  tables out of the file, or run `sudo dcvm doctor --fix` after a reload.
   libvirt's rules and the port forwards come back within about a minute,
   through `dcvm-boot.service`, which restarts libvirt, waits for its rules
   and then applies the forwards; on libvirt 6.0 (Ubuntu 20.04) a libvirtd
