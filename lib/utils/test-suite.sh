@@ -6814,7 +6814,8 @@ test_doctor_libvirt_probe() {
     out=$(SELINUX=1 ONLY=network run check_network)
     [ -z "$(calls)" ] && grep -q 'not asked: virsh waits' <<<"$out" && grep -qx 'problems=1' <<<"$out" && echo selinux-network-counted
     # A network check before the host's SELinux line counts the problem itself.
-    SELINUX=1 FIX=true ONLY=network,host run 'check_network; echo "network=$PROBLEMS"; check_host' | grep -qx 'network=1' && echo selinux-before-host-counted
+    out=$(SELINUX=1 FIX=true ONLY=network,host run 'check_network; echo "network=$PROBLEMS"; check_host')
+    grep -qx 'network=1' <<<"$out" && echo selinux-before-host-counted
     # main's --vm check asks before check_host installs the module.
     out=$(SELINUX=1 FIX=true VM_FILTER=web run 'libvirt_probe; check_host; check_network')
     [[ "$(calls)" == "virsh list|virsh net-info"* ]] && ! grep -q 'not asked' <<<"$out" && echo installed-then-asked
