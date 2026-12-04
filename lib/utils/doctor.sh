@@ -319,14 +319,20 @@ check_network() {
   done < <(detached_taps)
 }
 
+tap_up_on_bridge() {
+  local link up='[<,]UP[,>]'
+  link=$(ip -o link show dev "$1" 2>/dev/null)
+  [[ "$link" == *" master $BRIDGE_NAME "* && "$link" =~ $up ]]
+}
+
 # libvirt takes a port down and off its bridge when its filter fails to apply; every later filter change on it then fails.
 detached_taps() {
-  local uuid f tap link up='[<,]UP[,>]'
+  local uuid f tap
   while read -r uuid; do
     [ -n "$uuid" ] && f=$(virsh dumpxml -- "$uuid" 2>/dev/null | grep -oE "<filterref filter=['\"]dcvm-(private|shared)['\"]") || continue
     for tap in $(virsh domiflist -- "$uuid" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
-      link=$(ip -o link show dev "$tap" 2>/dev/null)
-      [[ "$link" == *" master $BRIDGE_NAME "* && "$link" =~ $up ]] || echo "$(virsh domname -- "$uuid" 2>/dev/null) $tap"
+      # A link set down on purpose (domif-setlink) takes the host's port down too.
+      tap_up_on_bridge "$tap" || virsh domif-getlink -- "$uuid" "$tap" 2>/dev/null | grep -qw down || echo "$(virsh domname -- "$uuid" 2>/dev/null) $tap"
     done
   done < <(virsh list --uuid 2>/dev/null)
 }
@@ -345,7 +351,9 @@ ports_left_cut() {
 
 # dcvm's filters are made for libvirt's iptables backend; once nwfilter.conf says iptables, libvirt's tables without elements are only left behind.
 nwfilter_on_nftables() {
-  nwfilter_nft_tables | awk -v p="$(nwfilter_pinned && echo 1)" '$3 > 0 || !p { f = 1 } END { exit !f }'
+  local tables
+  tables=$(nwfilter_nft_tables)
+  [ -n "$tables" ] && { ! nwfilter_pinned || nwfilter_daemon_predates_pin || awk '$3 > 0 { f = 1 } END { exit !f }' <<<"$tables"; }
 }
 
 # nftables.service's flush ruleset also takes libvirt's own rules (ebtables-nft, iptables-nft); only a libvirt restart puts them back.
@@ -356,6 +364,8 @@ libvirt_rule_gaps() {
   while read -r vm; do
     [ -n "$vm" ] && f=$(virsh dumpxml -- "$vm" 2>/dev/null | grep -oE "<filterref filter=['\"]dcvm-(private|shared)['\"]") || continue
     for tap in $(virsh domiflist -- "$vm" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
+      # libvirt filters only a port that is up; detached_taps reports the others, which no restart brings back.
+      tap_up_on_bridge "$tap" || continue
       # libvirt adds its iptables chains only for a filter with iptables rules, and dcvm-shared has none.
       { [[ "$f" != *private* ]] || grep -qxF -- '-A FORWARD -j libvirt-out' <<<"$fwd"; } && grep -qE "^Bridge chain: libvirt-[IO]-$tap," <<<"$eb" || {
         n=$((n + 1))
@@ -393,15 +403,18 @@ restart_libvirt() {
   done
 }
 
-libvirt_back() {
+libvirt_active() {
   local u
   for u; do systemctl is-active --quiet "$u.service" || return 1; done
-  virsh list >/dev/null 2>&1 && ! libvirt_rules_lost
+}
+
+libvirt_back() {
+  libvirt_active "$@" && timeout 15 virsh list >/dev/null 2>&1 && ! libvirt_rules_lost
 }
 
 # dcvm-boot.service runs this after nftables.service flushed the ruleset; the port forwards go in only once libvirt's rules are back above them.
 restore_libvirt_rules() {
-  local locks lockfd units up="" u try i
+  local locks lockfd units up="" u tries=0 i
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   { mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/libvirt-restore" && flock -w 600 "$lockfd"; } 2>/dev/null || return 1
@@ -410,21 +423,27 @@ restore_libvirt_rules() {
   units=$(libvirt_daemons_up)
   [ -n "$units" ] || return 1
   for u in $units; do ! systemctl is-active --quiet "$u.service" || up+=" $u"; done
-  for try in 1 2 3; do
+  for i in $(seq 600); do
+    # Not while the daemons are up: applying every VM's filter again takes tens of seconds per VM on some hosts.
     # shellcheck disable=SC2086 # word lists
-    restart_libvirt $units
-    for i in $(seq 60); do
-      sleep 1
-      # libvirt empties its old nftables maps only while it applies the filters again.
-      remove_stale_nwfilter_tables
-      # shellcheck disable=SC2086 # word list
-      if libvirt_back $up; then
-        [ ! -s "$(get_port_mappings_file)" ] || "$SCRIPT_DIR/../network/port-forward.sh" apply >/dev/null 2>&1
-        return 0
-      fi
-    done
+    if [ "$tries" = 0 ] || ! libvirt_active $up || [ "$DCVM_NFT_FLUSHED" -nt "$locks/libvirt-restore" ]; then
+      [ "$tries" -lt 3 ] || break
+      touch "$locks/libvirt-restore"
+      restart_libvirt $units
+      tries=$((tries + 1))
+    fi
+    sleep 1
+    # libvirt empties its old nftables maps only while it applies the filters again.
+    remove_stale_nwfilter_tables
+    # shellcheck disable=SC2086 # word list
+    if libvirt_back $up; then
+      [ ! -s "$(get_port_mappings_file)" ] || "$SCRIPT_DIR/../network/port-forward.sh" apply >/dev/null 2>&1
+      return 0
+    fi
   done
-  print_warning "libvirt did not bring back its filter rules after 3 restarts: sudo dcvm doctor shows what is missing"
+  # libvirt's network chains, back above the port forwards, would reject them.
+  libvirt_net_rules_missing || [ ! -s "$(get_port_mappings_file)" ] || "$SCRIPT_DIR/../network/port-forward.sh" apply >/dev/null 2>&1
+  print_warning "libvirt did not bring back its filter rules ($(plural "$tries" restart), 10 minutes): sudo dcvm doctor shows what is missing"
   return 1
 }
 

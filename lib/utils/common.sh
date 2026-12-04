@@ -1069,6 +1069,8 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# A hung virsh must not keep the unit activating, as later nftables.service events then merge into this run.
+TimeoutStartSec=30min
 ExecStart=-/usr/local/bin/dcvm doctor --fix --quiet --only network
 
 [Install]
@@ -1098,7 +1100,7 @@ dcvm_services_ok() {
   grep -qs 'dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
     grep -qs 'dcvm-server.py' /etc/systemd/system/dcvm@.service &&
     grep -qs '^TriggerLimitIntervalSec=0' /etc/systemd/system/dcvm.socket &&
-    grep -qs '^After=.*nftables.service' /etc/systemd/system/dcvm-boot.service &&
+    grep -qs '^TimeoutStartSec=' /etc/systemd/system/dcvm-boot.service &&
     { ! command_exists logrotate || [ -f /etc/logrotate.d/dcvm ]; } &&
     systemctl is-enabled datacenter-storage.timer dcvm-boot.service dcvm-reaper.timer dcvm.socket >/dev/null 2>&1 &&
     systemctl is-active dcvm.socket >/dev/null 2>&1
@@ -1173,8 +1175,8 @@ install_nwfilter_selinux() {
   local d rc failed=""
   nwfilter_selinux_ok && return 0
   command_exists semodule && d=$(mktemp -d) || return 1
-  # CIL needs no checkpolicy; the module takes its name from the file.
-  echo '(allow virtnwfilterd_t self (packet_socket (read write map)))' >"$d/$DCVM_SELINUX_MODULE.cil" &&
+  # CIL needs no checkpolicy; the module takes its name from the file; optional, so a policy without the type still rebuilds.
+  echo '(optional dcvm_nwfilter_optional (allow virtnwfilterd_t self (packet_socket (read write map))))' >"$d/$DCVM_SELINUX_MODULE.cil" &&
     semodule -i "$d/$DCVM_SELINUX_MODULE.cil" >/dev/null 2>&1
   rc=$?
   rm -rf "$d"
@@ -1928,13 +1930,24 @@ nwfilter_nft_tables() {
   done
 }
 
+# libvirt reads nwfilter.conf only when it starts: a daemon from before the pin still owns its tables, filled or not.
+nwfilter_daemon_predates_pin() {
+  local u pid age
+  for u in virtnwfilterd libvirtd; do
+    pid=$(systemctl show -P MainPID "$u.service" 2>/dev/null)
+    [ "${pid:-0}" != 0 ] && age=$(ps -o etimes= -p "$pid" 2>/dev/null) || continue
+    [ "$(($(date +%s) - age))" -ge "$(stat -c %Y "$DCVM_NWFILTER_CONF" 2>/dev/null || echo 0)" ] || return 0
+  done
+  return 1
+}
+
 # libvirt keeps its nftables tables, empty, after it went back to iptables.
 remove_stale_nwfilter_tables() {
-  local f n used
-  nwfilter_pinned || return 0
+  local f n used tables
+  nwfilter_pinned && tables=$(nwfilter_nft_tables) && [ -n "$tables" ] && ! nwfilter_daemon_predates_pin || return 0
   while read -r f n used; do
     [ "$used" != 0 ] || nft delete table "$f" "$n" 2>/dev/null
-  done < <(nwfilter_nft_tables)
+  done <<<"$tables"
   return 0
 }
 
@@ -1944,6 +1957,7 @@ DCVM_BRIDGE_SCRIPT=/etc/dcvm/bridge-netfilter
 DCVM_ISOLATION_NFT=/etc/dcvm/isolation.nft
 DCVM_NFT_DROPIN=/etc/systemd/system/nftables.service.d/dcvm.conf
 DCVM_NWFILTER_CONF=/etc/libvirt/nwfilter.conf
+DCVM_NFT_FLUSHED=/run/dcvm/nftables-flushed
 
 # Not a libvirt hook: under SELinux virtnetworkd may not run one, and a hook that fails stops every network.
 bridge_rule() {
@@ -1975,7 +1989,8 @@ EOF
 # nftables.service starts, reloads and stops with flush ruleset, which also removes dcvm's tables and libvirt's rules.
 nft_dropin() {
   # dcvm-boot.service restarts libvirt and waits for its rules before the port forwards; --no-block, as nftables.service's own job is still running; \$\$ is systemd's \$.
-  local restore="/bin/sh -c '[ \"\$\$(systemctl is-system-running)\" = stopping ] || systemctl --no-block start dcvm-boot.service'"
+  # The mark: a start merges into a dcvm-boot.service run already going, which must then restart libvirt again.
+  local restore="/bin/sh -c '[ \"\$\$(systemctl is-system-running)\" = stopping ] || { mkdir -p ${DCVM_NFT_FLUSHED%/*}; touch $DCVM_NFT_FLUSHED; systemctl --no-block start dcvm-boot.service; }'"
   cat <<EOF
 # dcvm: load dcvm's VM isolation tables again after nftables.service flushed the ruleset, then bring back libvirt's rules and the port forwards
 [Service]
