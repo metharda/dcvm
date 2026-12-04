@@ -6615,7 +6615,7 @@ test_doctor_libvirt_rules() {
       "is-active libvirtd.service") [ -z "${MODULAR:-}" ] && [ -z "${NOACTIVE:-}" ] && [ ! -e "$t/down" ] ;;
       "is-active virtnetworkd.service") [ -n "${MODULAR:-}" ] ;;
       # NWF_IDLE: virtnwfilterd exited idle, only its socket is active until a restart starts it; NWF_EXIT: it exits idle 3 s after the restart.
-      "is-active virtnwfilterd.service") [ -n "${MODULAR:-}" ] && { [ "${4:-}" = virtnwfilterd.socket ] || { { [ -z "${NWF_IDLE:-}" ] || [ -e "$t/restarted-virtnwfilterd" ]; } && { [ -z "${NWF_EXIT:-}" ] || [ "$(slept)" -lt 3 ]; }; }; } ;;
+      "is-active virtnwfilterd.service") [ -n "${MODULAR:-}" ] && { [ "${4:-}" = virtnwfilterd.socket ] || { { [ -z "${NWF_IDLE:-}" ] || [ -e "$t/restarted-virtnwfilterd" ]; } && { [ -z "${NWF_EXIT:-}" ] || [ ! -e "$t/slept" ] || [ "$(slept)" -lt 3 ]; }; }; } ;;
       "is-active virtnwfilterd.socket") [ -n "${MODULAR:-}" ] ;;
       is-active* | is-failed*) false ;;
       restart*)
