@@ -6480,6 +6480,7 @@ test_doctor_vm_filters() {
   local r
   r=$(
     source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
     l=$' UUID   Name\n---\n'
     vm_filters_defined "$l 1  dcvm-private"$'\n'" 2  dcvm-shared"$'\n'" 3  dcvm-mac"$'\n'" 4  dcvm-shared-arp" && echo all
     vm_filters_defined "$l 1  dcvm-private"$'\n'" 3  dcvm-mac"$'\n'" 4  dcvm-shared-arp" || echo no-shared
@@ -6553,6 +6554,7 @@ test_doctor_libvirt_rules() {
   chmod +x "$t/network/port-forward.sh"
   r=$(
     source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
     TERM=dumb QUIET=false FIX=false NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_NWFILTER_CONF="$t/nwfilter.conf" SCRIPT_DIR="$t/utils" DNSMASQ_DIR=/nonexistent DCVM_STATE_DIR="$t/state"
     DCVM_NFT_FLUSHED="$t/nftables-flushed"
     timeout() { shift && "$@"; }
@@ -6671,6 +6673,10 @@ test_doctor_libvirt_rules() {
     out=$(NEVER=1 FIX=true check_network 2>&1)
     grep -q "libvirt did not bring back its filter rules (1 restart, 10 minutes): sudo dcvm doctor shows what is missing" <<<"$out" && grep -q "libvirt's filter rules are missing" <<<"$out" &&
       [ "$(calls | grep -o 'restart libvirtd' | wc -l)" = 1 ] && ! grep -q ports "$t/calls" && echo gave-up
+    # Nor does doctor's own port check put them in under libvirt's network chains, which would reject them once back.
+    reset && touch "$t/flushed"
+    out=$(NEVER=1 MAPPED=1 FIX=true check_network 2>&1)
+    ! grep -q ports "$t/calls" && grep -q "Port forwards.*1 of 1 saved mappings have no rule, and go in only once libvirt's network rules are back" <<<"$out" && echo gave-up-ports-held
     reset && touch "$t/flushed"
     out=$(DROP_ALWAYS=1 FIX=true check_network 2>&1)
     grep -q "libvirt did not bring back its filter rules (3 restarts, 10 minutes)" <<<"$out" && [ "$(calls | grep -o 'restart libvirtd' | wc -l)" = 3 ] && echo gave-up-restarts
@@ -6717,7 +6723,7 @@ test_doctor_libvirt_rules() {
     ELEMENTS=late FIX=true vm_isolation | grep -q "kept apart" &&
       [ "$(grep -n 'nft delete table bridge libvirt_nwfilter_ethernet' "$t/calls" | cut -d: -f1)" -gt "$(grep -n 'restart libvirtd' "$t/calls" | cut -d: -f1)" ] && echo emptied-late-deleted
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump shared-no-jump cut-left-named detached-named link-down-kept missing-named tables-named detached-no-gap fix-restarts ports-after-rules slow-not-restarted reflush-restarted inactive-restarted gave-up gave-up-restarts gave-up-ports none-active-kept net-rules-restored healthy-kept ports-once explicit-nft explicit-kept old-daemon-kept left-behind-ignored left-behind-deleted pinned-in-use listed-named in-use-kept fix-pinned emptied-late-deleted " ]; then
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump shared-no-jump cut-left-named detached-named link-down-kept missing-named tables-named detached-no-gap fix-restarts ports-after-rules slow-not-restarted reflush-restarted inactive-restarted gave-up gave-up-ports-held gave-up-restarts gave-up-ports none-active-kept net-rules-restored healthy-kept ports-once explicit-nft explicit-kept old-daemon-kept left-behind-ignored left-behind-deleted pinned-in-use listed-named in-use-kept fix-pinned emptied-late-deleted " ]; then
     log_test "PASS" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (again when a daemon ended inactive or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone) and applies the port forwards once the rules are back, or once the network's are when it gives up; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)"
   else
     log_test "FAIL" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (again when a daemon ended inactive or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone) and applies the port forwards once the rules are back, or once the network's are when it gives up; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)" "$(tr '\n' ' ' <<<"$r")"
@@ -6777,7 +6783,8 @@ test_doctor_libvirt_probe() {
     for c in dcvm_services_ok vm_permissions shell_files_matching getent; do eval "$c() { :; }"; done
     selinuxenabled() { [ -n "${SELINUX:-}" ]; }
     selinux_type_known() { :; }
-    semodule() { :; }
+    semodule() { [ "$1" != -l ] || [ ! -e "$t/installed" ] || echo dcvm_nwfilter; }
+    install_nwfilter_selinux() { touch "$t/installed"; }
     virsh() {
       echo "virsh $*" >>"$t/calls"
       [ -z "${DOWN:-}" ]
@@ -6787,10 +6794,13 @@ test_doctor_libvirt_probe() {
       [ -z "${HANG:-}" ] || return 124
       shift && "$@"
     }
-    systemctl() { [ "$1 $3" = "is-enabled virtqemud.socket" ] && [ -n "${MODULAR:-}" ]; }
+    systemctl() {
+      [ "$1" != show ] || { [ -z "${STARTED:-}" ] || echo $((($(cut -d. -f1 /proc/uptime) - STARTED) * 1000000)) && return; }
+      [ "$1 $3" = "is-enabled virtqemud.socket" ] && [ -n "${MODULAR:-}" ]
+    }
     calls() { tr '\n' '|' <"$t/calls" 2>/dev/null; }
     run() {
-      rm -f "$t/calls"
+      rm -f "$t/calls" "$t/installed"
       (
         eval "$1"
         echo "problems=$PROBLEMS"
@@ -6803,19 +6813,28 @@ test_doctor_libvirt_probe() {
     # Without the host check nothing else counts it.
     out=$(SELINUX=1 ONLY=network run check_network)
     [ -z "$(calls)" ] && grep -q 'not asked: virsh waits' <<<"$out" && grep -qx 'problems=1' <<<"$out" && echo selinux-network-counted
+    # A network check before the host's SELinux line counts the problem itself.
+    SELINUX=1 FIX=true ONLY=network,host run 'check_network; echo "network=$PROBLEMS"; check_host' | grep -qx 'network=1' && echo selinux-before-host-counted
+    # main's --vm check asks before check_host installs the module.
+    out=$(SELINUX=1 FIX=true VM_FILTER=web run 'libvirt_probe; check_host; check_network')
+    [[ "$(calls)" == "virsh list|virsh net-info"* ]] && ! grep -q 'not asked' <<<"$out" && echo installed-then-asked
     out=$(HANG=1 run 'check_network; check_vms; check_storage')
     [ "$(calls)" = "timeout 60|" ] && ! grep -q 'VM folders' <<<"$out" && grep -qx 'problems=1' <<<"$out" &&
       [ "$(grep -c 'virsh list gave no answer in 60 s (busy applying VM filters, or hung): journalctl -u libvirtd -u virtnwfilterd shows why' <<<"$out")" = 1 ] && echo hang-once
     HANG=1 MODULAR=1 run check_network | grep 'libvirt' | grep -q 'journalctl -u virtqemud -u virtnwfilterd shows why' && echo hang-modular
+    # A libvirt that just started applies every VM's filter again before it answers.
+    out=$(HANG=1 STARTED=30 run check_network)
+    grep 'libvirt' <<<"$out" | grep -qE "busy: started (29|30|31) s ago, it answers once it applied every VM's filter again \(no answer to virsh list in 60 s\): run dcvm doctor again in a few minutes" &&
+      ! grep -q 'or hung' <<<"$out" && echo hang-starting
     DOWN=1 MODULAR=1 run check_network | grep 'libvirt' | grep -q 'not answering: sudo systemctl restart virtqemud' && echo down-modular
     run 'libvirt_ready && libvirt_ready && echo ready' | grep -x ready | grep -q . && [ "$(calls)" = "timeout 60|virsh list|" ] && echo probed-once
     # --fix waits for libvirt applying every VM's filter again, and dcvm-boot.service has its own timeout.
     FIX=true run 'libvirt_ready && echo ready' | grep -x ready | grep -q . && [ "$(calls)" = "virsh list|" ] && echo fix-unbounded
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "selinux-skipped selinux-network-counted hang-once hang-modular down-modular probed-once fix-unbounded " ]; then
-    log_test "PASS" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting, gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "selinux-skipped selinux-network-counted selinux-before-host-counted installed-then-asked hang-once hang-modular hang-starting down-modular probed-once fix-unbounded " ]; then
+    log_test "PASS" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting (and asks once --fix installed the module), gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses, as busy when it just started (#208)"
   else
-    log_test "FAIL" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting, gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting (and asks once --fix installed the module), gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses, as busy when it just started (#208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -6867,6 +6886,7 @@ STUB
   chmod +x "$t/bin/qemu-img"
   out=$(
     source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
     PATH="$t/bin:$PATH" TERM=dumb QUIET=true DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state"
     timeout() { shift && "$@"; }
     templates_dir() { echo "$t/templates"; }
@@ -6898,6 +6918,7 @@ test_doctor_fix_guards() {
   touch -d '2 days ago' "$t/vms/web/web-disk.qcow2.rebase"
   out=$(
     source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
     TERM=dumb DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state" FIX=true FAST=true
     (
       get_vm_disk_path() { echo "$t/storage/templates/img.qcow2"; }
@@ -8012,6 +8033,7 @@ test_doctor_legacy_names() {
   : >"$t/calls"
   out=$(
     source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
     TERM=dumb QUIET=true FIX=true FAST=true DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state"
     vm_disks() { printf '123\t%s\t\n' "$t/vms/123/123-disk.qcow2"; }
     is_vm_in_network() { :; }
@@ -9230,6 +9252,7 @@ test_admin_usage_statuses() {
   doc() {
     (
       source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+      nwfilter_selinux_ok() { :; }
       load_dcvm_config() { :; }
       require_root() { :; }
       caller_role() { echo root; }

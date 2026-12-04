@@ -13,6 +13,7 @@ PROBLEMS=0
 SECTION=""
 LIBVIRT_STATE=""
 LIBVIRT_REPORTED=false
+SELINUX_FAILED=false
 
 section() {
   SECTION="$1${2:+|$2}"
@@ -73,15 +74,23 @@ libvirt_probe() {
 }
 
 libvirt_ready() {
-  local unit=libvirtd
+  local unit=libvirtd since
   libvirt_probe && return 0
   $LIBVIRT_REPORTED && return 1
   LIBVIRT_REPORTED=true
   ! systemctl is-enabled --quiet virtqemud.socket 2>/dev/null || unit=virtqemud
   case "$LIBVIRT_STATE" in
-  # The SELinux line counts the problem when the host was checked.
-  selinux) report "$([[ ",$ONLY," == *,host,* ]] && echo skip || echo fail)" "libvirt" "not asked: virsh waits on virtnwfilterd until the SELinux module $DCVM_SELINUX_MODULE is installed (--fix)" ;;
-  timeout) report fail "libvirt" "virsh list gave no answer in 60 s (busy applying VM filters, or hung): journalctl -u $unit -u virtnwfilterd shows why" ;;
+  # The SELinux line counts the problem when it was printed.
+  selinux) report "$($SELINUX_FAILED && echo skip || echo fail)" "libvirt" "not asked: virsh waits on virtnwfilterd until the SELinux module $DCVM_SELINUX_MODULE is installed (--fix)" ;;
+  timeout)
+    # A starting libvirt answers only once it applied every VM's filter again, tens of seconds per VM on some hosts.
+    since=$(systemctl show -P ActiveEnterTimestampMonotonic "$unit.service" virtnwfilterd.service 2>/dev/null | sort -n | tail -1)
+    if [ "${since:-0}" -gt 0 ] && since=$(($(cut -d. -f1 /proc/uptime) - since / 1000000)) && [ "$since" -lt 600 ]; then
+      report warn "libvirt" "busy: started $since s ago, it answers once it applied every VM's filter again (no answer to virsh list in 60 s): run dcvm doctor again in a few minutes"
+    else
+      report fail "libvirt" "virsh list gave no answer in 60 s (busy applying VM filters, or hung): journalctl -u $unit -u virtnwfilterd shows why"
+    fi
+    ;;
   *) report fail "libvirt" "not answering: sudo systemctl restart $unit" ;;
   esac
   return 1
@@ -95,9 +104,12 @@ check_host() {
   elif nwfilter_selinux_installed; then
     report ok "SELinux" "local policy module $DCVM_SELINUX_MODULE lets virtnwfilterd learn VMs' addresses"
   elif $FIX && install_nwfilter_selinux; then
+    # main's --vm check may have asked before the module was there.
+    LIBVIRT_STATE=""
     report fixed "SELinux" "installed the local policy module $DCVM_SELINUX_MODULE (virtnwfilterd may use its packet socket)"
   else
     report fail "SELinux" "SELinux denies virtnwfilterd the packet socket libvirt's DHCP learning needs (VMs can't start, virsh hangs): --fix installs the local policy module $DCVM_SELINUX_MODULE"
+    SELINUX_FAILED=true
   fi
 
   local u failed="" down=""
@@ -346,6 +358,9 @@ check_network() {
     report warn "Port forwards" "VM address changed for $moved: dcvm network ports setup"
   elif [ "$lost" -eq 0 ]; then
     report ok "Port forwards" "$(plural "$saved" mapping) with live rules"
+  elif libvirt_net_rules_missing; then
+    # libvirt's network chains, back above the port forwards, would reject them.
+    report warn "Port forwards" "$lost of $saved saved mappings have no rule, and go in only once libvirt's network rules are back (nftables.service or nft flush ruleset removed them): --fix restarts libvirt, then runs ports apply"
   elif $FIX && "$SCRIPT_DIR/../network/port-forward.sh" apply >/dev/null 2>&1; then
     report fixed "Port forwards" "rules restored for $(plural "$saved" mapping) (dcvm network ports apply)"
   else
