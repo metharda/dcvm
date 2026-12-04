@@ -352,7 +352,7 @@ changes any libvirt filter, from `/etc/dcvm/isolation.nft` (root's only: it
 shows which VMs share an owner). The udev rule loads that file again each
 time the bridge is created, before the bridge hands its traffic to iptables,
 and a drop-in for `nftables.service` loads it again after that service
-flushed the ruleset. While libvirt changes a running VM's filter (in
+flushed the ruleset (when it starts, reloads or stops). While libvirt changes a running VM's filter (in
 between, the VM could send with any address), `bridge dcvm` drops
 everything that VM's port sends or receives, also to the host, for the few
 seconds libvirt needs; the guest keeps its link and its DHCP lease. Without
@@ -385,6 +385,21 @@ filters, so `dcvm self-update --revert`, and `self-update --force` to a 0.9
 version, delete dcvm's nftables tables, take the filters off every VM,
 remove them, the tables' file, the drop-in and dcvm's udev rule first:
 after that VMs of different owners reach each other again.
+
+**SELinux (Fedora).** libvirt learns a VM's address from its DHCP traffic,
+which virtnwfilterd reads through a packet socket. Fedora's policy denies
+virtnwfilterd (`virtnwfilterd_t`, the modular daemons) part of that socket's
+use: selinux-policy fixed it upstream in 45.25 (RHBZ#2546569), and 44 is
+affected too. Denied, libvirt's filter driver fails to start, virtnwfilterd
+restarts over and over, and `virsh` and VM starts hang. Where SELinux is
+enabled and the loaded policy has `virtnwfilterd_t`, the installer and
+`self-update` install a local policy module, `dcvm_nwfilter`, with one rule:
+`(allow virtnwfilterd_t self (packet_socket (read write map)))`. It lets
+virtnwfilterd use only the packet sockets it opened itself; it changes no
+file context or boolean. `semodule -l` lists it; `dcvm doctor` fails without
+it and `--fix` installs it. `self-update --revert` and `uninstall` remove it
+(`semodule -r dcvm_nwfilter`). Monolithic libvirtd (`virtd_t`) is not
+affected.
 
 **Limits.**
 
@@ -430,14 +445,27 @@ after that VMs of different owners reach each other again.
   `/etc/nftables.conf` begins with `flush ruleset`) and `nft flush ruleset`
   remove dcvm's tables and libvirt's own rules wherever ebtables or iptables
   run on nftables (ebtables does on Ubuntu 20.04 too): the VMs' filters and
-  the network's NAT. The drop-in loads dcvm's tables again and restarts
-  libvirt, which applies its rules again. After `systemctl stop nftables` or
-  `nft flush ruleset`, `sudo dcvm doctor` reports the missing tables and
-  rules, and `--fix` loads the tables and restarts libvirt.
+  the network's NAT, and the port forwards. dcvm's tables are back at once:
+  the drop-in loads them again after a start, restart, reload or stop.
+  libvirt's rules and the port forwards come back within about a minute,
+  through `dcvm-boot.service`, which restarts libvirt, waits for its rules
+  and then applies the forwards; on libvirt 6.0 (Ubuntu 20.04) a libvirtd
+  stop can hang for 90 seconds first. Until then VMs run without libvirt's
+  address checks. After `nft flush ruleset`, `sudo dcvm doctor` reports the
+  missing tables and rules, and `--fix` loads the tables and restarts
+  libvirt.
 - Whenever a running VM's filter changes (when it is shared or unshared or
   changes owner, and when its owner creates or restores a VM), its traffic
-  stops for the few seconds libvirt needs (5 to 7 seconds on libvirt 11);
-  connections survive, but packets sent meanwhile are lost.
+  stops for as long as libvirt needs: from about a second to tens of
+  seconds, depending on libvirt and the host (about 25 seconds on a Fedora
+  host whose reverse DNS lookups time out). When an owner creates a VM,
+  their other running VMs pause one after another. Connections survive, but
+  packets sent meanwhile are lost.
+- A firewalld reload makes libvirt apply every VM's filter again; each VM is
+  unreachable for up to a minute or so, one after another.
+- Sharing or unsharing a VM re-applies every VM's filter on some hosts
+  (Arch Linux with libvirt 12.10), which takes about a minute with a few
+  VMs.
 - A guest can still fill the DHCP lease table by putting made-up hardware
   addresses in its DHCP requests. It can't use those addresses (the filter
   learns only replies to its own MAC), but new leases then fail for every VM

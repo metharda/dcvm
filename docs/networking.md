@@ -85,17 +85,20 @@ dcvm create web -f -p "$VM_PASSWORD" --shared
 Every change works out the filters of all VMs, one change at a time; changes
 that queue up behind a running one are applied together. `share` and
 `unshare` change only that VM's own filter and `dcvm-shared-arp`, the list of
-shared VMs' MACs, which libvirt swaps in without a gap; other VMs' filters
-are not re-applied. Connections that other users' VMs opened to a shared VM
+shared VMs' MACs, which libvirt swaps in without a gap. On some hosts (Arch
+Linux with libvirt 12.10) libvirt re-applies every VM's filter when that list
+changes, so a share or unshare takes about a minute with a few VMs. Connections that other users' VMs opened to a shared VM
 end when it is unshared. If the VM's own
 filter can't be updated, `share` and `unshare` fail (exit 1) but keep the
 choice: the next update of the filters (anyone's `create`, `share` or
 `restore`, running the command again, or `sudo dcvm doctor --fix`) applies
 it. When only other VMs' filters fail, the command succeeds with a warning
 (admins see those VMs' names). While libvirt swaps a running VM's filter,
-dcvm's `bridge dcvm` table drops that VM's traffic, for the few seconds
-libvirt needs (5 to 7 seconds on libvirt 11); the guest keeps its link and
-its DHCP lease. Without dcvm's tables its network link is down instead; a
+dcvm's `bridge dcvm` table drops that VM's traffic for as long as libvirt
+needs: from about a second to tens of seconds, depending on libvirt and the
+host (about 25 seconds on a Fedora host whose reverse DNS lookups time out).
+When an owner creates a VM, their other running VMs pause one after another.
+The guest keeps its link and its DHCP lease. Without dcvm's tables its network link is down instead; a
 link that was already down (cut by an admin or by `dhcp renew`) stays
 down.
 
@@ -286,6 +289,14 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
   example after a package update), above the forwards. Run
   `dcvm network ports apply` afterwards; after a reboot `dcvm-boot.service`
   does it.
+- **nftables.service:** its start, restart, reload and stop flush the whole
+  ruleset, the forwards included. dcvm's drop-in loads dcvm's own tables
+  again at once and starts `dcvm-boot.service`, which restarts libvirt, waits
+  until libvirt's rules are back (up to a minute, three tries), then applies
+  the forwards again. Expect about a minute without forwards, longer on
+  libvirt 6.0 (Ubuntu 20.04), whose stop can hang for 90 seconds. If libvirt's
+  rules never come back, the journal of `dcvm-boot.service` says so and
+  `sudo dcvm doctor` shows what is missing.
 - **firewalld** (Fedora): libvirt puts the dcvm bridge in its `libvirt`
   zone, which rejects NFS; the installer allows `nfs`, `rpc-bind` and
   `mountd` in it. Forwarded connections pass firewalld without extra rules.
@@ -377,4 +388,4 @@ rules stay.
 
 ## Tips
 - **Security:** Ensure your host firewall (ufw/iptables) permits traffic on the forwarded ports if you want external access.
-- **Persistence:** `dcvm-boot.service` restores the forwards after a host reboot; run `dcvm network ports apply` after a libvirt restart if forwards stop answering (see [Firewalls](#firewalls)).
+- **Persistence:** `dcvm-boot.service` restores the forwards after a host reboot and after `nftables.service` starts, reloads or stops; run `dcvm network ports apply` after a libvirt restart if forwards stop answering (see [Firewalls](#firewalls)).

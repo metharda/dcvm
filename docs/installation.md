@@ -155,12 +155,16 @@ The installer will:
    `/etc/systemd/system/nftables.service.d/dcvm.conf`, by `nftables.service`).
    Where libvirt ships `/etc/libvirt/nwfilter.conf` with `firewall_backend`
    commented out, it adds `firewall_backend = "iptables"` there
-   ([Networking](networking.md))
+   ([Networking](networking.md)). On Fedora with SELinux, where the policy
+   (selinux-policy before 45.25, and 44) denies libvirt's virtnwfilterd the
+   packet socket it learns VMs' addresses with, it installs the local policy
+   module `dcvm_nwfilter` ([Security](security.md#isolation-between-vms))
 10. Offer tab completion and the NFS share
 11. Start stopped VMs on the dcvm network (other VMs on the host are left alone)
 12. Install `datacenter-storage.timer`, which runs `dcvm storage-cleanup` and a
     quiet `dcvm doctor` hourly, `dcvm-boot.service`, which brings the dcvm
-    network and port forwards back after a reboot, `dcvm.socket` with the
+    network, libvirt's rules and the port forwards back after a reboot or
+    an `nftables.service` start, reload or stop, `dcvm.socket` with the
     `dcvm` and `dcvm-admin` groups, for users without root, and
     `dcvm-reaper.timer`, which deletes VMs whose `--ttl` has passed
 13. Offer to make the user who ran `sudo` a dcvm admin, so they can use dcvm
