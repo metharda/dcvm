@@ -6614,9 +6614,10 @@ test_doctor_libvirt_rules() {
       case "$1 $3" in
       "is-active libvirtd.service") [ -z "${MODULAR:-}" ] && [ -z "${NOACTIVE:-}" ] && [ ! -e "$t/down" ] ;;
       "is-active virtnetworkd.service") [ -n "${MODULAR:-}" ] ;;
-      # NWF_IDLE: virtnwfilterd exited idle, only its socket is active until a restart starts it.
-      "is-active virtnwfilterd.service") [ -n "${MODULAR:-}" ] && { [ -z "${NWF_IDLE:-}" ] || [ "${4:-}" = virtnwfilterd.socket ] || [ -e "$t/restarted-virtnwfilterd" ]; } ;;
-      is-active*) false ;;
+      # NWF_IDLE: virtnwfilterd exited idle, only its socket is active until a restart starts it; NWF_EXIT: it exits idle 3 s after the restart.
+      "is-active virtnwfilterd.service") [ -n "${MODULAR:-}" ] && { [ "${4:-}" = virtnwfilterd.socket ] || { { [ -z "${NWF_IDLE:-}" ] || [ -e "$t/restarted-virtnwfilterd" ]; } && { [ -z "${NWF_EXIT:-}" ] || [ "$(slept)" -lt 3 ]; }; }; } ;;
+      "is-active virtnwfilterd.socket") [ -n "${MODULAR:-}" ] ;;
+      is-active* | is-failed*) false ;;
       restart*)
         touch "$t/restarted" "$t/restarted-${2%.service}"
         # libvirt 6.0 exits 0 after its nwfilter driver failed to start: the unit ends inactive.
@@ -6640,7 +6641,7 @@ test_doctor_libvirt_rules() {
     get_port_mappings_file() { echo "$t/mappings"; }
     setup_vm_isolation() { echo setup >>"$t/calls"; }
     vm_isolation() { check_network 2>&1 | grep 'VM isolation'; }
-    calls() { grep -v is-active "$t/calls" 2>/dev/null | tr '\n' ' '; }
+    calls() { grep -v -e is-active -e is-failed "$t/calls" 2>/dev/null | tr '\n' ' '; }
     reset() { rm -f "$t/calls" "$t/flushed" "$t/restarted" "$t"/restarted-* "$t/reflushed" "$t/slept" "$t/down" "$t/dropped" "$t/probed"; }
     read_port_mappings() { [ -z "${MAPPED:-}" ] || echo 'web 10.10.10.5 2201 8001'; }
     [ "$(libvirt_rule_gaps)" = 0 ] && vm_isolation | grep -q "kept apart" && echo ok
@@ -6710,6 +6711,10 @@ test_doctor_libvirt_rules() {
     MODULAR=1 FILTERONLY=1 FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed virtnwfilterd.service systemctl restart virtnwfilterd.service ports apply " ] && echo filters-only-nwfilterd
     reset && touch "$t/flushed"
     MODULAR=1 NWF_IDLE=1 FIX=true vm_isolation | grep -q "kept apart" && grep -qx 'systemctl restart virtnwfilterd.service' "$t/calls" && echo idle-nwfilterd-restarted
+    # A virtnwfilterd that exits idle while a VM's filter stays missing has not fallen: restarting it applies every VM's filter again.
+    reset && touch "$t/flushed"
+    out=$(MODULAR=1 NWF_EXIT=1 NOFILTER=1 FIX=true check_network 2>&1)
+    grep -q "libvirt.*did not bring back its rules (1 restart, 10 minutes)" <<<"$out" && [ "$(grep -c 'restart virtnwfilterd' "$t/calls")" = 1 ] && echo idle-exit-not-fallen
     # A second flush during the wait took the filters too.
     reset && touch "$t/flushed"
     MODULAR=1 NETONLY=1 REFLUSH=1 SLOW=5 FIX=true vm_isolation | grep -q "kept apart" &&
@@ -6754,10 +6759,10 @@ test_doctor_libvirt_rules() {
     ELEMENTS=late FIX=true vm_isolation | grep -q "kept apart" &&
       [ "$(grep -n 'nft delete table bridge libvirt_nwfilter_ethernet' "$t/calls" | cut -d: -f1)" -gt "$(grep -n 'restart libvirtd' "$t/calls" | cut -d: -f1)" ] && echo emptied-late-deleted
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump shared-no-jump cut-left-named detached-named link-down-kept missing-named tables-named detached-no-gap fix-restarts ports-after-rules slow-not-restarted reflush-restarted inactive-restarted gave-up gave-up-ports-held gave-up-restarts gave-up-ports none-active-kept net-rules-restored healthy-kept net-only-networkd both-ordered filters-only-nwfilterd idle-nwfilterd-restarted reflush-adds-nwfilterd net-missing-named net-gave-up-counted ports-once explicit-nft explicit-kept old-daemon-kept left-behind-ignored left-behind-deleted pinned-in-use listed-named in-use-kept fix-pinned emptied-late-deleted " ]; then
-    log_test "PASS" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump shared-no-jump cut-left-named detached-named link-down-kept missing-named tables-named detached-no-gap fix-restarts ports-after-rules slow-not-restarted reflush-restarted inactive-restarted gave-up gave-up-ports-held gave-up-restarts gave-up-ports none-active-kept net-rules-restored healthy-kept net-only-networkd both-ordered filters-only-nwfilterd idle-nwfilterd-restarted idle-exit-not-fallen reflush-adds-nwfilterd net-missing-named net-gave-up-counted ports-once explicit-nft explicit-kept old-daemon-kept left-behind-ignored left-behind-deleted pinned-in-use listed-named in-use-kept fix-pinned emptied-late-deleted " ]; then
+    log_test "PASS" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive (not a virtnwfilterd that exited idle) or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)"
   else
-    log_test "FAIL" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive (not a virtnwfilterd that exited idle) or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -6788,6 +6793,12 @@ test_doctor_host_libvirt() {
     out=$(host)
     grep -q "SELinux denies virtnwfilterd the packet socket libvirt's DHCP learning needs (VMs can't start, virsh hangs): --fix installs the local policy module dcvm_nwfilter" <<<"$out" && echo selinux-fail
     grep -q 'virtnwfilterd failed (journalctl -u virtnwfilterd.service shows why): --fix restarts it' <<<"$out" && ! grep -q restart "$t/calls" && echo daemon-fail
+    # It keeps libvirt's own line from printing, so it names the areas skipped when libvirt does not answer either.
+    ! OFF=1 host | grep -q skipped && echo daemon-fail-answering
+    (
+      virsh() { false; }
+      OFF=1 host | grep -q 'restarts it; skipped the libvirt checks of network, vms, backups, storage, builds' && echo daemon-fail-skipped
+    )
     out=$(FIX=true host)
     grep -q 'installed the local policy module dcvm_nwfilter' <<<"$out" && grep -q 'restarted virtnwfilterd, which had failed' <<<"$out" &&
       [ "$(grep -v -e is-failed -e is-enabled "$t/calls" | tr '\n' '|')" = "systemctl reset-failed virtnwfilterd.service|systemctl restart virtnwfilterd.service|" ] && echo fixed
@@ -6795,10 +6806,10 @@ test_doctor_host_libvirt() {
     grep -q 'local policy module dcvm_nwfilter lets virtnwfilterd' <<<"$out" && ! grep -q 'failed' <<<"$out" && echo ok
     [ -z "$(OFF=1 host | grep SELinux)" ] && echo no-selinux-quiet
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "selinux-fail daemon-fail fixed ok no-selinux-quiet " ]; then
-    log_test "PASS" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed, and --fix installs the module and restarts the daemon (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "selinux-fail daemon-fail daemon-fail-answering daemon-fail-skipped fixed ok no-selinux-quiet " ]; then
+    log_test "PASS" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed (naming the areas skipped when libvirt does not answer either), and --fix installs the module and restarts the daemon (#208)"
   else
-    log_test "FAIL" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed, and --fix installs the module and restarts the daemon (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed (naming the areas skipped when libvirt does not answer either), and --fix installs the module and restarts the daemon (#208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -6887,11 +6898,15 @@ test_doctor_libvirt_probe() {
     out=$(DOWN=1 run "$stubs; check_network")
     [[ "$(calls)" != *"nft -f"* ]] && grep 'VM isolation' <<<"$out" | grep -q "dcvm's nftables tables (inet dcvm, bridge dcvm) missing while libvirt does not answer: --fix loads them" &&
       grep -qx 'problems=2' <<<"$out" && echo tables-named-libvirt-down
+    # --fix that could not load them names why instead of itself.
+    out=$(DOWN=1 FIX=true run "$stubs; bridge_script_safe() { false; }; check_network")
+    [[ "$(calls)" != *"nft -f"* ]] && grep 'VM isolation' <<<"$out" | grep -q "missing while libvirt does not answer, and not loaded: $t/isolation.nft or its folder writable by others than root, or nft refused it" &&
+      ! grep -q -- '--fix loads them' <<<"$out" && echo tables-unloaded-named
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "selinux-skipped selinux-network-counted selinux-before-host-counted installed-then-asked hang-once skipped-named hang-modular hang-starting down-modular nwf-idle-hung nwf-starting-busy probed-once fix-unbounded tables-loaded-libvirt-down tables-named-libvirt-down " ]; then
-    log_test "PASS" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting (and asks once --fix installed the module), gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses and the areas it skipped, as busy when it (or a virtnwfilterd still running) just started; dcvm's nftables tables are checked and loaded by --fix meanwhile (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "selinux-skipped selinux-network-counted selinux-before-host-counted installed-then-asked hang-once skipped-named hang-modular hang-starting down-modular nwf-idle-hung nwf-starting-busy probed-once fix-unbounded tables-loaded-libvirt-down tables-named-libvirt-down tables-unloaded-named " ]; then
+    log_test "PASS" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting (and asks once --fix installed the module), gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses and the areas it skipped, as busy when it (or a virtnwfilterd still running) just started; dcvm's nftables tables are checked and loaded by --fix meanwhile, naming why when it could not (#208)"
   else
-    log_test "FAIL" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting (and asks once --fix installed the module), gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses and the areas it skipped, as busy when it (or a virtnwfilterd still running) just started; dcvm's nftables tables are checked and loaded by --fix meanwhile (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting (and asks once --fix installed the module), gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses and the areas it skipped, as busy when it (or a virtnwfilterd still running) just started; dcvm's nftables tables are checked and loaded by --fix meanwhile, naming why when it could not (#208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }

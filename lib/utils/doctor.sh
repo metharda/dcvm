@@ -122,7 +122,7 @@ check_host() {
     SELINUX_FAILED=true
   fi
 
-  local u failed="" down=""
+  local u failed="" down="" skipped
   # Only enabled ones: virtqemud conflicts with libvirtd, so starting one the host does not use would stop libvirtd.
   for u in libvirtd virtqemud virtnetworkd virtnwfilterd; do
     ! systemctl is-failed --quiet "$u.service" 2>/dev/null || ! systemctl is-enabled --quiet "$u.service" "$u.socket" 2>/dev/null || failed+=" $u"
@@ -131,7 +131,10 @@ check_host() {
     $FIX && systemctl reset-failed "$u.service" >/dev/null 2>&1 && systemctl restart "$u.service" >/dev/null 2>&1 || down+="${down:+, }$u"
   done
   if [ -n "$down" ]; then
-    report fail "libvirt" "$down failed (journalctl -u ${down%%,*}.service shows why): --fix restarts $([ "${down#*,}" = "$down" ] && echo it || echo them)"
+    # This line stands for libvirt's own, which it keeps from printing; a libvirt that still answers skips nothing.
+    skipped=$(libvirt_skipped)
+    [ -z "$skipped" ] || ! libvirt_probe || skipped=""
+    report fail "libvirt" "$down failed (journalctl -u ${down%%,*}.service shows why): --fix restarts $([ "${down#*,}" = "$down" ] && echo it || echo them)$skipped"
   elif [ -n "$failed" ]; then
     failed=${failed# }
     report fixed "libvirt" "restarted ${failed// /, }, which had failed"
@@ -255,10 +258,12 @@ check_network() {
   if ! libvirt_ready; then
     # dcvm's tables need no libvirt; without them and libvirt's filters, VMs of different owners reach each other.
     if command_exists nft && [ -f "$DCVM_ISOLATION_NFT" ] && ! vm_isolation_table_ok; then
-      if $FIX && bridge_script_safe && nft -f "$DCVM_ISOLATION_NFT" 2>/dev/null; then
+      if ! $FIX; then
+        report fail "VM isolation" "dcvm's nftables tables (inet dcvm, bridge dcvm) missing while libvirt does not answer: --fix loads them"
+      elif bridge_script_safe && nft -f "$DCVM_ISOLATION_NFT" 2>/dev/null; then
         report fixed "VM isolation" "loaded dcvm's nftables tables (inet dcvm, bridge dcvm); libvirt's filters come back once it answers"
       else
-        report fail "VM isolation" "dcvm's nftables tables (inet dcvm, bridge dcvm) missing while libvirt does not answer: --fix loads them"
+        report fail "VM isolation" "dcvm's nftables tables (inet dcvm, bridge dcvm) missing while libvirt does not answer, and not loaded: $DCVM_ISOLATION_NFT or its folder writable by others than root, or nft refused it (nft -c -f $DCVM_ISOLATION_NFT shows why)"
       fi
     fi
     return 1
@@ -490,7 +495,10 @@ restart_libvirt() {
 
 libvirt_active() {
   local u
-  for u; do systemctl is-active --quiet "$u.service" || return 1; done
+  for u; do
+    # virtnwfilterd exits after 2 idle minutes and its socket starts it again on the next filter call.
+    systemctl is-active --quiet "$u.service" || { [ "$u" = virtnwfilterd ] && ! systemctl is-failed --quiet virtnwfilterd.service && systemctl is-active --quiet virtnwfilterd.socket; } || return 1
+  done
 }
 
 libvirt_back() {
@@ -511,7 +519,7 @@ restore_libvirt_rules() {
     if [ "$tries" = 0 ] || ! libvirt_active $up || [ "$DCVM_NFT_FLUSHED" -nt "$locks/libvirt-restore" ]; then
       [ "$tries" -lt 3 ] || break
       fell=""
-      for u in $up; do systemctl is-active --quiet "$u.service" || fell+=" $u"; done
+      for u in $up; do libvirt_active "$u" || fell+=" $u"; done
       # Decided at each restart: a new flush may have taken the filters too.
       units=$(libvirt_units_to_restart $fell)
       [ -n "$units" ] || [ "$tries" != 0 ] || return 1
