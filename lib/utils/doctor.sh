@@ -11,6 +11,8 @@ ONLY="host,network,vms,backups,storage,builds"
 VM_FILTER=""
 PROBLEMS=0
 SECTION=""
+LIBVIRT_STATE=""
+LIBVIRT_REPORTED=false
 
 section() {
   SECTION="$1${2:+|$2}"
@@ -53,9 +55,41 @@ vm_permissions() {
   fi
 }
 
+# virsh has no call timeout and waits forever on a daemon whose driver failed to start (virtnwfilterd without the SELinux module).
+libvirt_probe() {
+  if [ -z "$LIBVIRT_STATE" ] && ! nwfilter_selinux_ok; then
+    LIBVIRT_STATE=selinux
+  elif [ -z "$LIBVIRT_STATE" ]; then
+    # Unbounded with --fix: it waits for libvirt applying every VM's filter again, and dcvm-boot.service has its own timeout.
+    # shellcheck disable=SC2046 # no command prefix with --fix
+    $($FIX || echo timeout 60) virsh list >/dev/null 2>&1
+    case $? in
+    0) LIBVIRT_STATE=ok ;;
+    124) LIBVIRT_STATE=timeout ;;
+    *) LIBVIRT_STATE=down ;;
+    esac
+  fi
+  [ "$LIBVIRT_STATE" = ok ]
+}
+
+libvirt_ready() {
+  local unit=libvirtd
+  libvirt_probe && return 0
+  $LIBVIRT_REPORTED && return 1
+  LIBVIRT_REPORTED=true
+  ! systemctl is-enabled --quiet virtqemud.socket 2>/dev/null || unit=virtqemud
+  case "$LIBVIRT_STATE" in
+  # The SELinux line counts the problem when the host was checked.
+  selinux) report "$([[ ",$ONLY," == *,host,* ]] && echo skip || echo fail)" "libvirt" "not asked: virsh waits on virtnwfilterd until the SELinux module $DCVM_SELINUX_MODULE is installed (--fix)" ;;
+  timeout) report fail "libvirt" "virsh list gave no answer in 60 s (busy applying VM filters, or hung): journalctl -u $unit -u virtnwfilterd shows why" ;;
+  *) report fail "libvirt" "not answering: sudo systemctl restart $unit" ;;
+  esac
+  return 1
+}
+
 check_host() {
   section "Host"
-  # Before virsh, which hangs while virtnwfilterd crash-loops.
+  # Before virsh, which waits forever while virtnwfilterd's driver fails to start.
   if ! nwfilter_selinux_needed; then
     :
   elif nwfilter_selinux_installed; then
@@ -84,11 +118,9 @@ check_host() {
   if [ ! -e /dev/kvm ]; then
     report fail "KVM" "/dev/kvm missing: enable virtualization in the firmware, or nested KVM on a VM host"
   elif [ -n "$down" ]; then
-    :
-  elif virsh list >/dev/null 2>&1; then
+    LIBVIRT_REPORTED=true
+  elif libvirt_ready; then
     report ok "KVM" "/dev/kvm present, libvirt answering"
-  else
-    report fail "libvirt" "not answering: systemctl start libvirtd"
   fi
 
   local cmd missing=() pkgs=()
@@ -198,6 +230,7 @@ check_host() {
 
 check_network() {
   section "Network" "$NETWORK_NAME"
+  libvirt_ready || return
   local info active autostart
   if ! info=$(virsh net-info "$NETWORK_NAME" 2>/dev/null); then
     report fail "$NETWORK_NAME" "does not exist: sudo bash $SCRIPT_DIR/../installation/install-dcvm.sh --network-only"
@@ -236,6 +269,60 @@ check_network() {
       echo -e "      ${DIM}/etc/sysctl.conf sets it, but systemd-sysctl does not read that file at boot${NC}"
   fi
 
+  local status="${DNSMASQ_DIR:-/var/lib/libvirt/dnsmasq}/${BRIDGE_NAME}.status" stale=0
+  if [ -s "$status" ] && command_exists jq; then
+    stale=$(stale_leases 2>/dev/null | grep -c .)
+  fi
+  if [ "${stale:-0}" -eq 0 ]; then
+    report ok "DHCP leases" "no stale leases"
+  elif $FIX && "$SCRIPT_DIR/../network/dhcp.sh" cleanup >/dev/null 2>&1; then
+    report fixed "DHCP leases" "$(plural "$stale" "stale lease") released"
+  else
+    report warn "DHCP leases" "$(plural "$stale" "stale lease") (MAC of no VM): --fix releases them"
+  fi
+
+  local filters bare="" missing gaps=0 cut="" tables=""
+  filters=$(virsh nwfilter-list 2>/dev/null)
+  while read -r vm; do
+    [ -n "$vm" ] && [ -n "$(vm_network_macs "$vm" "$NETWORK_NAME")" ] || continue
+    virsh dumpxml --inactive -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || bare+="${bare:+, }$vm"
+  done < <(virsh list --all --name 2>/dev/null)
+  missing=$(isolation_missing)
+  nwfilter_on_nftables || gaps=$(libvirt_rule_gaps)
+  ! ports_left_cut || cut=1
+  if [ -n "$missing" ]; then
+    report fail "VM isolation" "needs libvirt's clean-traffic filter and ebtables: install $missing, then dcvm doctor --fix"
+  elif $FIX && fix_vm_isolation; then
+    # Always re-derived with --fix: a filter can be there with parameters from before a change.
+    report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
+  elif [ -z "$bare" ] && [ "$gaps" = 0 ] && [ -z "$cut" ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables; then
+    report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
+  elif nwfilter_on_nftables && nwfilter_pinned; then
+    report fail "VM isolation" "libvirt still filters VMs with nftables, though $DCVM_NWFILTER_CONF says iptables: --fix restarts libvirt and deletes the tables it leaves behind ($(nwfilter_nft_tables | awk '{ printf "%snft delete table %s %s", (NR > 1 ? "; " : ""), $1, $2 }'))"
+  elif nwfilter_on_nftables; then
+    # Before the bare VMs: --fix has just given them filters, which this backend makes useless.
+    report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt, then dcvm doctor --fix deletes the tables it leaves behind ($(nwfilter_nft_tables | awk '{ printf "%snft delete table %s %s", (NR > 1 ? "; " : ""), $1, $2 }'))"
+  elif [ -n "$bare" ]; then
+    report fail "VM isolation" "no owner filter on $bare: other users' VMs can reach them: --fix sets it up"
+  elif [ "$gaps" != 0 ]; then
+    ! command_exists nft || vm_isolation_table_ok || tables="dcvm's nftables tables (inet dcvm, bridge dcvm)"
+    report fail "VM isolation" "libvirt's filter rules are missing on $(plural "$gaps" VM)${tables:+, and $tables too} (nftables.service or nft flush ruleset removed them): --fix ${tables:+loads the tables and }restarts libvirt"
+  elif [ -n "$cut" ]; then
+    report fail "VM isolation" "VMs' ports left cut off by an interrupted filter change have no network: --fix lets them through again"
+  elif ! command_exists nft; then
+    report fail "VM isolation" "dcvm's nftables tables need nft: install $(package_for nft), then dcvm doctor --fix"
+  elif ! vm_isolation_table_ok; then
+    report fail "VM isolation" "dcvm's nftables tables (inet dcvm, bridge dcvm) missing or changed: nftables.service stopped or nft flush ruleset run$([ ! -f "$DCVM_ISOLATION_NFT.failed" ] || echo ", or nft refused them (nft -c -f $DCVM_ISOLATION_NFT.failed shows why)"): --fix sets it up"
+  else
+    report fail "VM isolation" "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule, $DCVM_BRIDGE_SCRIPT or the nftables.service drop-in missing or changed, that script, $DCVM_ISOLATION_NFT or their folder writable by others than root, or dcvm's filters missing: --fix sets it up"
+  fi
+
+  local vm tap
+  # No --fix: the port lost its filter, and putting it back on the bridge would let the VM send unchecked.
+  while read -r vm tap; do
+    report fail "VM ports" "libvirt took $tap of $vm off $BRIDGE_NAME after a failed filter: sudo ip link set $tap master $BRIDGE_NAME up, then dcvm doctor --fix"
+  done < <(detached_taps)
+
   local vm ip ssh_port http_port rules fwd saved=0 lost=0 moved=""
   rules=$(iptables -w -t nat -S PREROUTING 2>/dev/null)
   fwd=$(iptables -w -S FORWARD 2>/dev/null)
@@ -264,59 +351,6 @@ check_network() {
   else
     report warn "Port forwards" "$lost of $saved saved mappings have no rule (usually after a reboot): --fix runs ports apply"
   fi
-
-  local status="${DNSMASQ_DIR:-/var/lib/libvirt/dnsmasq}/${BRIDGE_NAME}.status" stale=0
-  if [ -s "$status" ] && command_exists jq; then
-    stale=$(stale_leases 2>/dev/null | grep -c .)
-  fi
-  if [ "${stale:-0}" -eq 0 ]; then
-    report ok "DHCP leases" "no stale leases"
-  elif $FIX && "$SCRIPT_DIR/../network/dhcp.sh" cleanup >/dev/null 2>&1; then
-    report fixed "DHCP leases" "$(plural "$stale" "stale lease") released"
-  else
-    report warn "DHCP leases" "$(plural "$stale" "stale lease") (MAC of no VM): --fix releases them"
-  fi
-
-  local filters bare="" missing gaps=0 cut=""
-  filters=$(virsh nwfilter-list 2>/dev/null)
-  while read -r vm; do
-    [ -n "$vm" ] && [ -n "$(vm_network_macs "$vm" "$NETWORK_NAME")" ] || continue
-    virsh dumpxml --inactive -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || bare+="${bare:+, }$vm"
-  done < <(virsh list --all --name 2>/dev/null)
-  missing=$(isolation_missing)
-  nwfilter_on_nftables || gaps=$(libvirt_rule_gaps)
-  ! ports_left_cut || cut=1
-  if [ -n "$missing" ]; then
-    report fail "VM isolation" "needs libvirt's clean-traffic filter and ebtables: install $missing, then dcvm doctor --fix"
-  elif $FIX && fix_vm_isolation; then
-    # Always re-derived with --fix: a filter can be there with parameters from before a change.
-    report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
-  elif [ -z "$bare" ] && [ "$gaps" = 0 ] && [ -z "$cut" ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables; then
-    report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
-  elif nwfilter_on_nftables && nwfilter_pinned; then
-    report fail "VM isolation" "libvirt still filters VMs with nftables, though $DCVM_NWFILTER_CONF says iptables: --fix restarts libvirt and deletes the tables it leaves behind ($(nwfilter_nft_tables | awk '{ printf "%snft delete table %s %s", (NR > 1 ? "; " : ""), $1, $2 }'))"
-  elif nwfilter_on_nftables; then
-    # Before the bare VMs: --fix has just given them filters, which this backend makes useless.
-    report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt, then dcvm doctor --fix deletes the tables it leaves behind ($(nwfilter_nft_tables | awk '{ printf "%snft delete table %s %s", (NR > 1 ? "; " : ""), $1, $2 }'))"
-  elif [ -n "$bare" ]; then
-    report fail "VM isolation" "no owner filter on $bare: other users' VMs can reach them: --fix sets it up"
-  elif [ "$gaps" != 0 ]; then
-    report fail "VM isolation" "libvirt's filter rules are missing on $(plural "$gaps" VM) (nftables.service or nft flush ruleset removed them): --fix restarts libvirt"
-  elif [ -n "$cut" ]; then
-    report fail "VM isolation" "VMs' ports left cut off by an interrupted filter change have no network: --fix lets them through again"
-  elif ! command_exists nft; then
-    report fail "VM isolation" "dcvm's nftables tables need nft: install $(package_for nft), then dcvm doctor --fix"
-  elif ! vm_isolation_table_ok; then
-    report fail "VM isolation" "dcvm's nftables tables (inet dcvm, bridge dcvm) missing or changed: nftables.service stopped or nft flush ruleset run$([ ! -f "$DCVM_ISOLATION_NFT.failed" ] || echo ", or nft refused them (nft -c -f $DCVM_ISOLATION_NFT.failed shows why)"): --fix sets it up"
-  else
-    report fail "VM isolation" "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule, $DCVM_BRIDGE_SCRIPT or the nftables.service drop-in missing or changed, that script, $DCVM_ISOLATION_NFT or their folder writable by others than root, or dcvm's filters missing: --fix sets it up"
-  fi
-
-  local vm tap
-  # No --fix: the port lost its filter, and putting it back on the bridge would let the VM send unchecked.
-  while read -r vm tap; do
-    report fail "VM ports" "libvirt took $tap of $vm off $BRIDGE_NAME after a failed filter: sudo ip link set $tap master $BRIDGE_NAME up, then dcvm doctor --fix"
-  done < <(detached_taps)
 }
 
 tap_up_on_bridge() {
@@ -433,10 +467,10 @@ restore_libvirt_rules() {
       tries=$((tries + 1))
     fi
     sleep 1
-    # libvirt empties its old nftables maps only while it applies the filters again.
-    remove_stale_nwfilter_tables
     # shellcheck disable=SC2086 # word list
     if libvirt_back $up; then
+      # libvirt empties its old nftables maps only once it applied every VM's filter again.
+      remove_stale_nwfilter_tables
       [ ! -s "$(get_port_mappings_file)" ] || "$SCRIPT_DIR/../network/port-forward.sh" apply >/dev/null 2>&1
       return 0
     fi
@@ -549,6 +583,7 @@ check_vms() {
   section "VMs"
   local vm disk base state ip st kind sym rows="" age pid cpu0 cpu1 err noip=()
   local entry stale=() defined
+  libvirt_ready || return
   # Without libvirt every record would look stale, and --fix would drop the owners of live VMs.
   if defined=$(virsh list --all --name 2>/dev/null); then
     for entry in "${DCVM_STATE_DIR:-/var/lib/dcvm}"/vms/*; do
@@ -645,6 +680,7 @@ check_backups() {
   done
   report ok "Records" "$recorded with a base record, $legacy from before 0.9.9 (matched by a file system check when restored)"
   [ -n "$missing" ] && report warn "Base builds" "not on this host for $missing (restore fetches them from the archive if they are there)"
+  libvirt_ready || return 0
   while read -r vm; do
     newest=$(ls -1d "${DATACENTER_BASE}/backups/$vm"-????????_?????? 2>/dev/null | sort | tail -1)
     if [ -z "$newest" ]; then
@@ -677,8 +713,9 @@ check_storage() {
   fi
 
   local orphans="" d
+  # Without libvirt every VM folder would look orphaned.
   for d in "$DATACENTER_BASE"/vms/*/; do
-    [ -d "$d" ] || continue
+    [ -d "$d" ] && libvirt_ready || continue
     d=${d%/}
     check_vm_exists "${d##*/}" || orphans+="${orphans:+, }${d##*/}"
   done
@@ -724,6 +761,7 @@ check_storage() {
 check_builds() {
   section "Builds" "$(builds_dir)"
   local removed b users rows="" pending
+  libvirt_ready || return 0
   if $FIX; then
     removed=$(prune_builds)
     [ -n "$removed" ] && report fixed "Removed" "unused builds: $(echo $removed)"
@@ -813,7 +851,7 @@ main() {
     return 0
   fi
   # A typo'd name would otherwise match no VM and report a healthy host; a libvirt that is down is doctor's to report.
-  if [ -n "$VM_FILTER" ] && virsh list --all --name >/dev/null 2>&1 && ! check_vm_exists "$VM_FILTER"; then
+  if [ -n "$VM_FILTER" ] && libvirt_probe && ! check_vm_exists "$VM_FILTER"; then
     die not-found "VM '$VM_FILTER' does not exist"
   fi
 

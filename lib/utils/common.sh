@@ -1990,15 +1990,13 @@ EOF
 nft_dropin() {
   # dcvm-boot.service restarts libvirt and waits for its rules before the port forwards; --no-block, as nftables.service's own job is still running; \$\$ is systemd's \$.
   # The mark: a start merges into a dcvm-boot.service run already going, which must then restart libvirt again.
-  local restore="/bin/sh -c '[ \"\$\$(systemctl is-system-running)\" = stopping ] || { mkdir -p ${DCVM_NFT_FLUSHED%/*}; touch $DCVM_NFT_FLUSHED; systemctl --no-block start dcvm-boot.service; }'"
+  # dcvm's tables still there: nothing was flushed (Fedora's start), and a request would only wake an idle virtnwfilterd, which applies every VM's filter again.
+  local restore="/bin/sh -c 'nft list table inet dcvm >/dev/null 2>&1 && nft list table bridge dcvm >/dev/null 2>&1 && exit 0; nft -f $DCVM_ISOLATION_NFT; [ \"\$\$(systemctl is-system-running)\" = stopping ] || { mkdir -p ${DCVM_NFT_FLUSHED%/*}; touch $DCVM_NFT_FLUSHED; systemctl --no-block start dcvm-boot.service; }'"
   cat <<EOF
 # dcvm: load dcvm's VM isolation tables again after nftables.service flushed the ruleset, then bring back libvirt's rules and the port forwards
 [Service]
-ExecStartPost=-nft -f $DCVM_ISOLATION_NFT
 ExecStartPost=-$restore
-ExecReload=-nft -f $DCVM_ISOLATION_NFT
 ExecReload=-$restore
-ExecStopPost=-nft -f $DCVM_ISOLATION_NFT
 ExecStopPost=-$restore
 EOF
 }
