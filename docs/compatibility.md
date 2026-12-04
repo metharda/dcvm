@@ -332,7 +332,7 @@ version that not every supported host has:
 | `/var/lib/dcvm/backups/` | Versions `self-update` replaced, for `--revert` |
 | `/etc/dcvm/isolation.nft` | dcvm's nftables tables (`inet dcvm`, `bridge dcvm`) as last loaded, root's only (mode 0600); contents not stable |
 | `/etc/dcvm/isolation.nft.failed` | The last batch nft refused, root's only (mode 0600), removed once a batch loads; contents not stable |
-| `/etc/systemd/system/nftables.service.d/dcvm.conf` | Drop-in that loads `/etc/dcvm/isolation.nft` again when `nftables.service` starts, reloads or stops, then marks the flush in `/run/dcvm/nftables-flushed` and starts `dcvm-boot.service`, which brings back libvirt's rules and the port forwards |
+| `/etc/systemd/system/nftables.service.d/dcvm.conf` | Drop-in that loads `/etc/dcvm/isolation.nft` again when `nftables.service` starts, reloads or stops and that removed dcvm's tables, then marks the flush in `/run/dcvm/nftables-flushed` and starts `dcvm-boot.service`, which brings back libvirt's rules and the port forwards |
 | SELinux module `dcvm_nwfilter` | Only where SELinux is enabled and its policy knows `virtnwfilterd_t` (Fedora): lets virtnwfilterd use its own packet sockets (`semodule -l` lists it) |
 | `/run/dcvm/dcvm.sock` | The socket (group `dcvm`, mode 0660) |
 | `/var/log/dcvm/audit.log` | One JSON line per socket request (format not stable) |

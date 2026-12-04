@@ -34,8 +34,8 @@ Host
 Network  datacenter-net
   ✓ datacenter-net  active, autostart, bridge virbr-dc, DHCP running
   ! IP forwarding   on but not persisted (off after a reboot): --fix turns it on
-  · Port forwards   none saved
   ✓ DHCP leases     no stale leases
+  · Port forwards   none saved
 
 VMs
   VM       STATE      IP           BASE                                                 STATUS
@@ -66,11 +66,11 @@ It takes a few seconds; `--fast` skips the two slow checks.
 
 | Check | Problem it finds |
 | :---- | :--------------- |
-| KVM | `/dev/kvm` missing (virtualization off in the firmware, or no nested KVM), or libvirt not answering |
+| KVM | `/dev/kvm` missing (virtualization off in the firmware, or no nested KVM) |
 | Tools | Missing `qemu-img`, `virsh`, `virt-install`, `jq`, `dhcp_release`, `iptables`, `ebtables`, `nft`, `aria2c`, `guestfish`, `virt-customize`, `xz`, `curl`, `python3`, `lsof` (for `fix-lock`) or `genisoimage`, with the `apt install` / `pacman -S` / `dnf install` command for your distribution. `dcvm self-update` replaces dcvm's files and installs only the packages VM isolation needs (`ebtables`, `nftables`, libvirt's nwfilter configuration) and `lsof`, so updated hosts can miss other tools a release needs |
 | Shell alias | An `alias dcvm=…` line in `.bashrc`, `.zshrc`, `.profile`, … of root or the user who ran sudo. Installs before 0.9 added it; it hides `/usr/local/bin/dcvm` and every command fails with `no such file or directory` |
 | SELinux | Where SELinux is enabled and its policy knows libvirt's `virtnwfilterd_t` (Fedora): the local policy module `dcvm_nwfilter` missing, without which SELinux denies virtnwfilterd the packet socket libvirt's DHCP address learning needs (VMs can't start, `virsh` hangs). See [Security](security.md#isolation-between-vms) |
-| libvirt | An enabled libvirt daemon (`libvirtd`, `virtqemud`, `virtnetworkd`, `virtnwfilterd`) in the failed state, named with the `journalctl` command that shows why. Checked before `virsh`, which hangs while virtnwfilterd restarts over and over |
+| libvirt | An enabled libvirt daemon (`libvirtd`, `virtqemud`, `virtnetworkd`, `virtnwfilterd`) in the failed state, named with the `journalctl` command that shows why; libvirt not answering `virsh list` within 60 seconds (busy applying VM filters, or hung; `--fix` waits without a limit), after which doctor skips its libvirt checks. Without the SELinux module above it skips them without asking: libvirt's filter driver then fails to start, and virtnwfilterd exits cleanly and is started again on the next request, so it never shows as failed while `virsh` waits forever |
 | Services | `datacenter-storage.timer`, `dcvm-boot.service`, the socket for users without root (`dcvm.socket`) or the `--ttl` timer (`dcvm-reaper.timer`) missing, disabled or from an older version (see [Automatic runs](#automatic-runs)) |
 | Install | dcvm's files, `/etc/dcvm-install.conf` or a folder above them (such as a group-writable `/usr/local`) changeable by a non-root user, who could then run code as root through dcvm |
 | Users | Members of `dcvm` who are also in `libvirt`, `disk` or `docker`, which is root on the host and bypasses dcvm's limits |
@@ -84,10 +84,10 @@ It takes a few seconds; `--fast` skips the two slow checks.
 | :---- | :--------------- |
 | The dcvm network | Not defined, inactive or without autostart; its bridge missing; its DHCP server (dnsmasq) not running |
 | IP forwarding | Off (VMs have no internet), or on but not applied at boot. dcvm asks systemd which files it loads: Debian 13 no longer reads `/etc/sysctl.conf` |
-| Port forwards | Saved mappings without live iptables rules, as after every reboot; a VM whose address changed since the mapping was saved |
 | DHCP leases | Leases that expired or belong to VMs that no longer exist |
 | VM isolation | libvirt's `clean-traffic` filter and `ebtables`, dcvm's `dcvm-*` filters, bridge filtering on dcvm's bridge (`br_netfilter` loaded, the bridge's `nf_call_iptables`, dcvm's udev rule and its script, which only root may be able to change), dcvm's nftables tables (`inet dcvm`, `bridge dcvm`; missing after `systemctl stop nftables` or `nft flush ruleset`, or without the `nftables` package, for which it names the install command; when nft refused them, it names `/etc/dcvm/isolation.nft.failed`, the refused batch, for `nft -c -f`), their file `/etc/dcvm/isolation.nft` (root's only) and the `nftables.service` drop-in, libvirt filtering VMs with its iptables backend (it fails when libvirt uses nftables: set `firewall_backend = "iptables"` in `/etc/libvirt/nwfilter.conf` and restart libvirt; once that file says iptables, the empty `libvirt_nwfilter_*` tables libvirt leaves behind don't count), libvirt's own rules for every running VM (its `libvirt-I-`/`libvirt-O-` ebtables chains and, for a private VM, the `libvirt-out` jump in iptables' FORWARD chain, which a start, restart or reload of `nftables.service` or `nft flush ruleset` removes), no VM's traffic left dropped by a filter change that was interrupted (a port in `bridge dcvm`'s `cut` set while no refresh runs) and an owner filter on every VM's NIC ([Isolation between owners](networking.md#isolation-between-owners)). libvirt's journal hint `echo 1 > /proc/sys/net/bridge/bridge-nf-call-iptables` is expected with dcvm; don't follow it, as it sends every bridge through iptables |
 | VM ports | A running VM's port that libvirt took down or off dcvm's bridge after its filter failed to apply (not a link set down with `virsh domif-setlink`); every later filter change on it fails too. Reported only, with the `ip link set <port> master <bridge> up` that puts it back: `--fix` leaves it, as the port has no filter |
+| Port forwards | Saved mappings without live iptables rules, as after every reboot; a VM whose address changed since the mapping was saved. Checked after VM isolation, so `--fix` applies the forwards only once libvirt's rules are back above them |
 
 ### VMs
 
@@ -184,7 +184,7 @@ dcvm runs the doctor by itself where problems usually show up:
 | When | What runs | Why |
 | :--- | :-------- | :-- |
 | After `dcvm self-update` | `--quiet --fast --only host,vms` | Self-update replaces the files and installs dcvm's services when they are missing or old; this shows the rest: tools a release needs and VMs to pin |
-| At boot (`dcvm-boot.service`) | `--fix --quiet --only network` | iptables rules are not saved across reboots: the network and port forwards come back on their own. Also started after `nftables.service` starts, reloads or stops; stopped after 30 minutes, so a hung `virsh` doesn't hold it |
+| At boot (`dcvm-boot.service`) | `--fix --quiet --only network` | iptables rules are not saved across reboots: the network and port forwards come back on their own. Also started after `nftables.service` starts, reloads or stops when that removed dcvm's tables (Fedora's start flushes nothing); stopped after 30 minutes, so a hung `virsh` doesn't hold it |
 | `dcvm start`, `restart` or a restore fails | `--quiet --fast --only host,network,vms --vm <vm>` | The reason (lock, base image, network) and the fix, right after the error |
 | `dcvm create` fails | `--quiet --fast --only host,network,storage` | Missing tools, network or disk space |
 | `dcvm status` | `--summary` | One line when something needs attention |

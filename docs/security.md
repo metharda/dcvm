@@ -392,7 +392,8 @@ which virtnwfilterd reads through a packet socket. Fedora's policy denies
 virtnwfilterd (`virtnwfilterd_t`, the modular daemons) part of that socket's
 use: selinux-policy fixed it upstream in 45.25 (RHBZ#2546569), and 44 is
 affected too. Denied, libvirt's filter driver fails to start, virtnwfilterd
-restarts over and over, and `virsh` and VM starts hang. Where SELinux is
+exits and is started again on the next request, and `virsh` and VM starts
+hang; `dcvm doctor` then skips its libvirt checks. Where SELinux is
 enabled and the loaded policy has `virtnwfilterd_t`, the installer and
 `self-update` install a local policy module, `dcvm_nwfilter`, with one rule:
 `(allow virtnwfilterd_t self (packet_socket (read write map)))`, inside an
@@ -448,7 +449,8 @@ affected.
   remove dcvm's tables and libvirt's own rules wherever ebtables or iptables
   run on nftables (ebtables does on Ubuntu 20.04 too): the VMs' filters and
   the network's NAT, and the port forwards. dcvm's tables are back at once:
-  the drop-in loads them again after a start, restart, reload or stop.
+  the drop-in loads them again after a start, restart, reload or stop that
+  removed them (Fedora's start flushes nothing, so then nothing runs).
   libvirt's rules and the port forwards come back within about a minute,
   through `dcvm-boot.service`, which restarts libvirt, waits for its rules
   and then applies the forwards; on libvirt 6.0 (Ubuntu 20.04) a libvirtd

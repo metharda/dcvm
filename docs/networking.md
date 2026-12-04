@@ -290,8 +290,9 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
   `dcvm network ports apply` afterwards; after a reboot `dcvm-boot.service`
   does it.
 - **nftables.service:** its start, restart, reload and stop flush the whole
-  ruleset, the forwards included. dcvm's drop-in loads dcvm's own tables
-  again at once and starts `dcvm-boot.service`, which restarts libvirt, waits
+  ruleset, the forwards included (Fedora's start flushes nothing). When
+  dcvm's own tables are gone, dcvm's drop-in loads them again at once and
+  starts `dcvm-boot.service`, which restarts libvirt, waits
   until libvirt's rules are back (up to 10 minutes; it restarts libvirt again,
   up to three times in all, only when a daemon stopped or nftables.service
   flushed again meanwhile), then applies the forwards again. Expect about a
