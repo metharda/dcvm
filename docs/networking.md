@@ -292,11 +292,14 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
 - **nftables.service:** its start, restart, reload and stop flush the whole
   ruleset, the forwards included. dcvm's drop-in loads dcvm's own tables
   again at once and starts `dcvm-boot.service`, which restarts libvirt, waits
-  until libvirt's rules are back (up to a minute, three tries), then applies
-  the forwards again. Expect about a minute without forwards, longer on
-  libvirt 6.0 (Ubuntu 20.04), whose stop can hang for 90 seconds. If libvirt's
-  rules never come back, the journal of `dcvm-boot.service` says so and
-  `sudo dcvm doctor` shows what is missing.
+  until libvirt's rules are back (up to 10 minutes; it restarts libvirt again,
+  up to three times in all, only when a daemon stopped or nftables.service
+  flushed again meanwhile), then applies the forwards again. Expect about a
+  minute without forwards, longer with many VMs on hosts where libvirt takes
+  long per filter, and on libvirt 6.0 (Ubuntu 20.04), whose stop can hang for
+  90 seconds. If libvirt's rules never come back, `dcvm-boot.service` still
+  applies the forwards once the network's own rules are back, its journal
+  says what failed and `sudo dcvm doctor` shows what is missing.
 - **firewalld** (Fedora): libvirt puts the dcvm bridge in its `libvirt`
   zone, which rejects NFS; the installer allows `nfs`, `rpc-bind` and
   `mountd` in it. Forwarded connections pass firewalld without extra rules.

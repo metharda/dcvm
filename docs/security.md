@@ -378,7 +378,8 @@ reject port forwards), and adds `firewall_backend = "iptables"` to
 `/etc/libvirt/nwfilter.conf` where libvirt ships that file with the setting
 commented out, then restarts libvirt, which reads that file only when it
 starts; it and `dcvm doctor --fix` delete the empty `libvirt_nwfilter_*`
-tables libvirt keeps from its nftables backend. A backend the admin set
+tables libvirt keeps from its nftables backend, once the libvirt daemon
+running has started after that setting (doctor restarts an older one). A backend the admin set
 there stays, and `dcvm doctor` reports libvirt filtering VMs with nftables,
 which dcvm's filters are not made for. Older versions never update the
 filters, so `dcvm self-update --revert`, and `self-update --force` to a 0.9
@@ -394,9 +395,10 @@ affected too. Denied, libvirt's filter driver fails to start, virtnwfilterd
 restarts over and over, and `virsh` and VM starts hang. Where SELinux is
 enabled and the loaded policy has `virtnwfilterd_t`, the installer and
 `self-update` install a local policy module, `dcvm_nwfilter`, with one rule:
-`(allow virtnwfilterd_t self (packet_socket (read write map)))`. It lets
-virtnwfilterd use only the packet sockets it opened itself; it changes no
-file context or boolean. `semodule -l` lists it; `dcvm doctor` fails without
+`(allow virtnwfilterd_t self (packet_socket (read write map)))`, inside an
+`optional` block, so a later policy without `virtnwfilterd_t` still builds
+and the rule just drops out. It lets virtnwfilterd use only the packet
+sockets it opened itself; it changes no file context or boolean. `semodule -l` lists it; `dcvm doctor` fails without
 it and `--fix` installs it. `self-update --revert` and `uninstall` remove it
 (`semodule -r dcvm_nwfilter`). Monolithic libvirtd (`virtd_t`) is not
 affected.
@@ -450,7 +452,10 @@ affected.
   libvirt's rules and the port forwards come back within about a minute,
   through `dcvm-boot.service`, which restarts libvirt, waits for its rules
   and then applies the forwards; on libvirt 6.0 (Ubuntu 20.04) a libvirtd
-  stop can hang for 90 seconds first. Until then VMs run without libvirt's
+  stop can hang for 90 seconds first, and with many VMs on a host where
+  libvirt takes long per filter it can take minutes (dcvm waits up to 10).
+  A VM port libvirt took down after a failed filter gets no rules back;
+  `dcvm doctor` reports it. Until then VMs run without libvirt's
   address checks. After `nft flush ruleset`, `sudo dcvm doctor` reports the
   missing tables and rules, and `--fix` loads the tables and restarts
   libvirt.
