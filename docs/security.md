@@ -461,6 +461,10 @@ affected.
   6.0 (Ubuntu 20.04) a libvirtd stop can hang for 90 seconds first, and
   with many VMs on a host where libvirt takes long per filter it can take
   minutes (dcvm waits up to 10).
+  A VM whose address libvirt learns from DHCP gets its full rules back from
+  the lease libvirt kept; one with no unexpired lease (a stopped DHCP
+  client) passes only DHCP until its guest asks again, and dcvm does not
+  wait for it.
   A VM port libvirt took down after a failed filter gets no rules back;
   `dcvm doctor` reports it. Until then VMs run without libvirt's
   address checks. After `nft flush ruleset`, `sudo dcvm doctor` reports the
