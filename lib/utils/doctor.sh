@@ -432,22 +432,28 @@ nwfilter_on_nftables() {
   [ -n "$tables" ] && { ! nwfilter_pinned || nwfilter_daemon_predates_pin || awk '$3 > 0 { f = 1 } END { exit !f }' <<<"$tables"; }
 }
 
+# libvirt restores a learned address at start only from an unexpired lease of this "<uuid>-<mac>" in its leases file (nwfilter_dhcpsnoop.c).
+nwfilter_leased() {
+  awk -v k="${1,,}" -v now="$(date +%s)" '$2 == k { if ($1 == 0) delete ip[$3]; else if ($1 > now) ip[$3] = 1 } END { for (a in ip) exit 0; exit 1 }' "$DCVM_NWFILTER_LEASES" 2>/dev/null
+}
+
 # nftables.service's flush ruleset also takes libvirt's own rules (ebtables-nft, iptables-nft); only a libvirt restart puts them back.
 libvirt_rule_gaps() {
-  local eb fwd vm tap f n=0
+  local eb fwd out vm tap mac f n=0
   eb=$(ebtables -t nat -L 2>/dev/null)
   fwd=$(iptables -w -S FORWARD 2>/dev/null)
+  out=$(iptables -w -S libvirt-out 2>/dev/null)
   while read -r vm; do
     [ -n "$vm" ] && f=$(virsh dumpxml -- "$vm" 2>/dev/null | grep -oE "<filterref filter=['\"]dcvm-(private|shared)['\"]") || continue
-    for tap in $(virsh domiflist -- "$vm" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
+    while read -r tap mac; do
       # libvirt filters only a port that is up; detached_taps reports the others, which no restart brings back.
       tap_up_on_bridge "$tap" || continue
-      # libvirt adds its iptables chains only for a filter with iptables rules, and dcvm-shared has none.
-      { [[ "$f" != *private* ]] || grep -qxF -- '-A FORWARD -j libvirt-out' <<<"$fwd"; } && grep -qE "^Bridge chain: libvirt-[IO]-$tap," <<<"$eb" || {
+      # dcvm-shared has no iptables rules, and a VM learning its address gets its FO- chain only from a lease libvirt restores, so one without would be waited for in vain.
+      { [[ "$f" != *private* ]] || { grep -qxF -- '-A FORWARD -j libvirt-out' <<<"$fwd" && { grep -qE -- "^-A libvirt-out .*--physdev-out $tap .*-g FO-$tap\$" <<<"$out" || ! nwfilter_leased "$vm-$mac"; }; }; } && grep -qE "^Bridge chain: libvirt-[IO]-$tap," <<<"$eb" || {
         n=$((n + 1))
         break
       }
-    done
+    done < <(virsh domiflist -- "$vm" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1, $5 }')
   done < <(virsh list --uuid 2>/dev/null)
   echo "$n"
 }

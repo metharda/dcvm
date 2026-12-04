@@ -2469,8 +2469,9 @@ EOF
 
   printf '[{"ip-address": "10.10.10.11", "mac-address": "52:54:00:AB:00:01"}, {"ip-address": "fd00::2", "mac-address": "52:54:00:00:00:02"}]\n' >"$t/br.status"
   out=$(source "$SCRIPT_DIR/dcvm-completion.sh" && DNSMASQ_DIR="$t" BRIDGE_NAME=br _dcvm_lease_macs | tr '\n' ' ')
+  # libvirt's nwfilter.leases is its DHCP learning state, not dnsmasq's leases.
   if [ "$out" = "52:54:00:00:00:02 52:54:00:ab:00:01 " ] &&
-    ! grep -rlF '.leases' "$lib" --include='*.sh' | grep -v test-suite.sh | grep -q .; then
+    ! grep -rF '.leases' "$lib" --include='*.sh' | grep -v '^[^:]*test-suite\.sh:' | grep -qvF nwfilter.leases; then
     log_test "PASS" "completion reads lease MACs from the .status file; nothing reads .leases (#43)"
   else
     log_test "FAIL" "completion reads lease MACs from the .status file; nothing reads .leases (#43)" "macs '$out'; $(grep -rlF '.leases' "$lib" --include='*.sh' | grep -v test-suite.sh | tr '\n' ' ')"
@@ -2589,7 +2590,7 @@ test_dhcp_cleanup_nits() {
   else
     log_test "FAIL" "no dnsmasq SIGHUP reload left in dhcp.sh, common.sh or delete-vm.sh (37-12)" "$(grep -nE 'kill -HUP|reload_dnsmasq' "$lib/network/dhcp.sh" "$lib/utils/common.sh" "$lib/core/delete-vm.sh" | head -3 | tr '\n' ';')"
   fi
-  if ! grep -qF '.leases' "$lib/utils/common.sh" "$lib/core/delete-vm.sh" && ! (
+  if ! grep -hF '.leases' "$lib/utils/common.sh" "$lib/core/delete-vm.sh" | grep -qvF nwfilter.leases && ! (
     source "$lib/network/dhcp.sh" >/dev/null 2>&1
     declare -f clear_all_leases clear_stale_leases clear_vm_lease clear_lease_by_mac
   ) | grep -qF '.leases'; then
@@ -6557,7 +6558,7 @@ test_doctor_libvirt_rules() {
     source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
     nwfilter_selinux_ok() { :; }
     TERM=dumb QUIET=false FIX=false NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_NWFILTER_CONF="$t/nwfilter.conf" SCRIPT_DIR="$t/utils" DNSMASQ_DIR=/nonexistent DCVM_STATE_DIR="$t/state"
-    DCVM_NFT_FLUSHED="$t/nftables-flushed"
+    DCVM_NFT_FLUSHED="$t/nftables-flushed" DCVM_NWFILTER_LEASES="$t/nwfilter.leases"
     timeout() { shift && "$@"; }
     ps() { echo "${ETIMES:-0}"; }
     for c in pgrep enable_ip_forwarding ip_forwarding_persisted read_port_mappings isolation_missing bridge_filtering_on vm_isolation_table_ok; do eval "$c() { :; }"; done
@@ -6763,6 +6764,75 @@ test_doctor_libvirt_rules() {
     log_test "PASS" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive (not a virtnwfilterd that exited idle) or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)"
   else
     log_test "FAIL" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive (not a virtnwfilterd that exited idle) or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC2329 # globals and stubs read by doctor's check
+test_doctor_libvirt_learning() {
+  local t r now key
+  t=$(mktemp -d)
+  now=$(date +%s)
+  key=0f1e2d3c-0000-4000-8000-00000000000a-52:54:00:ab:00:01
+  mkdir -p "$t/utils" "$t/network"
+  printf '#!/bin/sh\necho "ports $*" >>"%s/calls"\n' "$t" >"$t/network/port-forward.sh"
+  chmod +x "$t/network/port-forward.sh"
+  echo '10.10.10.5 web' >"$t/mappings"
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc SCRIPT_DIR="$t/utils" DCVM_STATE_DIR="$t/state" DCVM_NFT_FLUSHED="$t/nftables-flushed" DCVM_NWFILTER_LEASES="$t/nwfilter.leases"
+    for c in remove_stale_nwfilter_tables report flock libvirt_active; do eval "$c() { :; }"; done
+    for c in nwfilter_on_nftables libvirt_net_rules_missing systemctl; do eval "$c() { false; }"; done
+    libvirt_units_to_restart() { echo virtnwfilterd; }
+    restart_libvirt() { touch "$t/restarted"; }
+    timeout() { shift && "$@"; }
+    get_port_mappings_file() { echo "$t/mappings"; }
+    slept() { grep -c . "$t/slept" 2>/dev/null || :; }
+    sleep() { echo s >>"$t/slept"; }
+    ip() { echo "5: $5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq master virbr-dc state UNKNOWN"; }
+    virsh() {
+      case "$1" in
+      list) [ "${2:-}" != --uuid ] || echo 0f1e2d3c-0000-4000-8000-00000000000a ;;
+      dumpxml) echo "<interface><filterref filter='dcvm-${KIND:-private}'/></interface>" ;;
+      domiflist) printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:ab:00:01\n' ;;
+      esac
+    }
+    # After the flush, libvirt's restart brings the learning-state filter back at once and the full one (FO- chain) at LEARN_AT seconds.
+    filtered() { [ ! -e "$t/flushed" ] || [ -e "$t/restarted" ]; }
+    learned() { filtered && { [ -n "${LEARNED:-}" ] || { [ -n "${LEARN_AT:-}" ] && [ "$(slept)" -ge "$LEARN_AT" ]; }; }; }
+    ebtables() { ! filtered || printf 'Bridge chain: libvirt-I-vnet0, entries: 48, policy: ACCEPT\nBridge chain: libvirt-O-vnet0, entries: 3, policy: ACCEPT\n'; }
+    iptables() {
+      case "$*" in
+      # Another VM's full filter adds the FORWARD jump while this one still learns.
+      "-w -S FORWARD") ! filtered || printf -- '-P FORWARD ACCEPT\n-A FORWARD -j libvirt-in\n-A FORWARD -j libvirt-out\n' ;;
+      "-w -S libvirt-out") ! learned || printf -- '-N libvirt-out\n-A libvirt-out -m physdev %s -g FO-vnet0\n' "${PHYSDEV:---physdev-out vnet0 --physdev-is-bridged}" ;;
+      esac
+    }
+    leases() { printf '%s\n' "$@" >"$t/nwfilter.leases"; }
+    leases "$((now + 3600)) $key 10.10.10.5 10.10.10.1"
+    [ "$(LEARNED=1 libvirt_rule_gaps)" = 0 ] && [ "$(LEARNED=1 PHYSDEV='--physdev-is-bridged --physdev-out vnet0' libvirt_rule_gaps)" = 0 ] && echo learned
+    # libvirt restores this unexpired lease, so the learning-state filter is not yet the VM's.
+    [ "$(libvirt_rule_gaps)" = 1 ] && echo learning-gap
+    [ "$(KIND=shared libvirt_rule_gaps)" = 0 ] && echo shared-no-fo
+    # Without a lease libvirt restores, the VM stays learning until its guest asks DHCP: no gap to wait for.
+    rm -f "$t/nwfilter.leases"
+    [ "$(libvirt_rule_gaps)" = 0 ] && echo no-lease
+    leases "$((now - 60)) $key 10.10.10.5 10.10.10.1"
+    [ "$(libvirt_rule_gaps)" = 0 ] && echo expired
+    leases "$((now + 3600)) $key 10.10.10.5 10.10.10.1" "0 $key 10.10.10.5 10.10.10.1"
+    [ "$(libvirt_rule_gaps)" = 0 ] && echo released
+    leases "$((now + 3600)) 0f1e2d3c-0000-4000-8000-00000000000b-52:54:00:ab:00:01 10.10.10.5 10.10.10.1" "$((now + 3600)) 0f1e2d3c-0000-4000-8000-00000000000a-52:54:00:ab:00:02 10.10.10.6 10.10.10.1"
+    [ "$(libvirt_rule_gaps)" = 0 ] && echo other-key
+    leases "$((now + 3600)) $key 10.10.10.5 10.10.10.1"
+    touch "$t/flushed"
+    LEARN_AT=4 restore_libvirt_rules && [ "$(slept)" = 4 ] && grep -q 'ports apply' "$t/calls" && echo waited-full-filter
+    rm -f "$t/restarted" "$t/slept" "$t/calls" "$t/nwfilter.leases"
+    restore_libvirt_rules && [ "$(slept)" = 1 ] && grep -q 'ports apply' "$t/calls" && echo no-lease-not-waited
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "learned learning-gap shared-no-fo no-lease expired released other-key waited-full-filter no-lease-not-waited " ]; then
+    log_test "PASS" "A private VM whose IP libvirt restores from an unexpired lease in nwfilter.leases counts as filtered only with its own FO- jump, so dcvm-boot waits past its learning-state filter, while one with no, an expired or a released lease is not waited for (#208)"
+  else
+    log_test "FAIL" "A private VM whose IP libvirt restores from an unexpired lease in nwfilter.leases counts as filtered only with its own FO- jump, so dcvm-boot waits past its learning-state filter, while one with no, an expired or a released lease is not waited for (#208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -11373,6 +11443,7 @@ test_common_functions() {
   test_doctor_report
   test_doctor_vm_filters
   test_doctor_libvirt_rules
+  test_doctor_libvirt_learning
   test_doctor_host_libvirt
   test_doctor_libvirt_probe
   test_doctor_lock_checks

@@ -1957,6 +1957,7 @@ DCVM_BRIDGE_SCRIPT=/etc/dcvm/bridge-netfilter
 DCVM_ISOLATION_NFT=/etc/dcvm/isolation.nft
 DCVM_NFT_DROPIN=/etc/systemd/system/nftables.service.d/dcvm.conf
 DCVM_NWFILTER_CONF=/etc/libvirt/nwfilter.conf
+DCVM_NWFILTER_LEASES=/run/libvirt/network/nwfilter.leases
 DCVM_NFT_FLUSHED=/run/dcvm/nftables-flushed
 
 # Not a libvirt hook: under SELinux virtnetworkd may not run one, and a hook that fails stops every network.
