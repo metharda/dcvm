@@ -7937,6 +7937,7 @@ test_isolation_packages_and_refusal() {
   t=$(mktemp -d)
   out=$(
     exec 2>&1
+    unset DEBIAN_FRONTEND
     eval "$(sed -n '/^install_isolation_packages()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
     virsh() { :; }
     command_exists() { false; }
