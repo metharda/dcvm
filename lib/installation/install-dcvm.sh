@@ -3,12 +3,67 @@ set -euo pipefail
 
 DCVM_REPO_SLUG="${DCVM_REPO_SLUG:-metharda/dcvm}"
 DCVM_REPO_BRANCH="${DCVM_REPO_BRANCH:-main}"
+NETWORK_ONLY=0
+NETWORK_NAME_ARG=""
+
+show_usage() {
+  cat <<EOF
+dcvm installer - set up this host for dcvm (run it as root)
+
+Usage: install-dcvm.sh [option]
+
+Options:
+  --network-only        Only create the dcvm network and turn on IP forwarding
+  --network-name NAME   With --network-only: create the network NAME instead
+                        (also --network-name=NAME)
+  -h, --help            Show this help
+
+Environment:
+  DCVM_REPO_SLUG     owner/repo to install from (default: metharda/dcvm)
+  DCVM_REPO_BRANCH   branch to install from (default: main)
+EOF
+}
+
+# Runs before anything is read, fetched or written, so --help, a typo or a run without root changes nothing.
+preflight() {
+  while [ $# -gt 0 ]; do
+    case $1 in
+    -h | --help)
+      show_usage
+      exit 0
+      ;;
+    --network-only) NETWORK_ONLY=1 ;;
+    --network-name=*) NETWORK_NAME_ARG="${1#*=}" ;;
+    --network-name)
+      [[ -n "${2:-}" && "$2" != -* ]] || {
+        echo "error: --network-name requires a value" >&2
+        exit 2
+      }
+      NETWORK_NAME_ARG="$2"
+      shift
+      ;;
+    *)
+      echo "error: unknown argument: $1" >&2
+      show_usage >&2
+      exit 2
+      ;;
+    esac
+    shift
+  done
+  if [ "$(id -u)" != 0 ]; then
+    echo "error: the dcvm installer must run as root: sudo bash install-dcvm.sh, or run it from a root shell (sudo -i)" >&2
+    exit 77
+  fi
+}
+if [[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]] || [[ -z "${BASH_SOURCE[0]:-}" ]]; then
+  preflight "$@"
+fi
 
 # Root runs and installs the checkout this script sits in, so it is used only
-# when no other user can write to it; anything else (the one-liner, a
-# downloaded copy in /tmp) installs from the repository.
+# when no other user can write to it, and the install stops otherwise; anything
+# else (the one-liner, a downloaded copy in /tmp) installs from the repository.
 checkout_root() {
-  local real root d owner mode bad uid=0
+  local real root d owner mode bad hint uid=0
   [[ "${SUDO_UID:-}" =~ ^[0-9]+$ ]] && uid=$SUDO_UID
   [ -f "${1:-}" ] || return 1
   real=$(readlink -f -- "$1") || return 1
@@ -23,13 +78,19 @@ checkout_root() {
     [ -n "$d" ] || break
     d=${d%/*}
   done
+  # This script is the checkout's: with another version's files fetched instead, it would fail halfway.
   if [ -n "$bad" ]; then
-    echo "warning: not using the checkout in ${root:-/}: other users can write to it (${bad}); installing from $DCVM_REPO_SLUG@$DCVM_REPO_BRANCH" >&2
-    return 1
+    owner=$(stat -c %u -- "$bad" 2>/dev/null)
+    hint="chmod -R go-w ${root:-/}"
+    [[ "$bad/" == "${root:-}/"* ]] || hint="move it to a folder only root or you can write to"
+    # Run as root without sudo (su -, doas), uid is 0 and the cloning user's own files count as another user's.
+    [[ "$hint" != chmod* ]] || [ "$owner" = 0 ] || [ "$owner" = "$uid" ] || hint="it belongs to uid $owner: run it with sudo as that user, or chown -R root: ${root:-/}"
+    echo "error: not installing from ${root:-/}: other users can write to it (${bad}); $hint, then run it again" >&2
+    return 2
   fi
   echo "${root:-/}"
 }
-DCVM_CHECKOUT=$(checkout_root "${BASH_SOURCE[0]:-}") || DCVM_CHECKOUT=""
+DCVM_CHECKOUT=$(checkout_root "${BASH_SOURCE[0]:-}") || [ $? -ne 2 ] || exit 1
 
 # The output helpers are lib/utils/common.sh: from the checkout, or fetched
 # from the commit the branch points to now, like the rest of dcvm.
@@ -59,13 +120,11 @@ CONFIG_FILE="/etc/dcvm-install.conf"
 LOG_FILE="/var/log/datacenter-startup.log"
 NETWORK_NAME="datacenter-net"
 BRIDGE_NAME="virbr-dc"
-NETWORK_ONLY=0
-NETWORK_NAME_ARG=""
 SOURCE_DIR=""
 TMP_WORKDIR=""
 STARTED_VMS=()
 
-touch "$LOG_FILE" 2>/dev/null || LOG_FILE="/tmp/dcvm-install.log"
+(umask 077 && touch "$LOG_FILE") 2>/dev/null || LOG_FILE="/tmp/dcvm-install.log"
 
 print_status() {
   local status=$1
@@ -332,10 +391,10 @@ prompt_yes_no() {
 install_required_packages() {
   print_status "INFO" "Checking and installing required packages..."
 
-  local debian_packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc guestfish libguestfs-tools jq dnsmasq-utils iptables aria2 python3 ovmf)
-  local arch_packages=(qemu-full libvirt bridge-utils virt-install wget curl nfs-utils cdrtools dnsmasq ebtables iptables dmidecode bc util-linux guestfish libguestfs-tools jq aria2 python edk2-ovmf)
+  local debian_packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients bridge-utils virtinst wget curl nfs-kernel-server uuid-runtime genisoimage bc libguestfs-tools jq dnsmasq-utils iptables ebtables nftables aria2 python3 ovmf lsof)
+  local arch_packages=(qemu-full libvirt virt-install wget curl nfs-utils cdrtools dnsmasq iptables nftables dmidecode bc util-linux libguestfs guestfs-tools jq aria2 python edk2-ovmf lsof)
 
-  local fedora_packages=(qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network libvirt-client bridge-utils virt-install wget curl nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils iptables-nft aria2 xz python3 edk2-ovmf)
+  local fedora_packages=(qemu-system-x86 qemu-img libvirt-daemon-kvm libvirt-daemon-config-network libvirt-daemon-config-nwfilter libvirt-client bridge-utils virt-install wget curl nfs-utils util-linux genisoimage bc libguestfs guestfs-tools jq dnsmasq dnsmasq-utils iptables-nft nftables aria2 xz python3 edk2-ovmf lsof)
 
   local family manager
   family=$(distro_family)
@@ -363,15 +422,6 @@ install_required_packages() {
   esac
 }
 
-check_root() {
-  if [[ $EUID -ne 0 ]]; then
-    print_status "ERROR" "This script must be run as root"
-    exit 1
-  else
-    print_status "INFO" "Running as root user."
-  fi
-}
-
 check_kvm_support() {
   print_status "INFO" "Checking KVM support..."
 
@@ -388,15 +438,6 @@ check_kvm_support() {
   fi
 }
 
-# libvirt's nftables backend rejects forwarded connections no iptables rule can accept.
-use_iptables_backend() {
-  local conf=/etc/libvirt/network.conf
-  command -v iptables >/dev/null 2>&1 && [ -f "$conf" ] && grep -q 'firewall_backend' "$conf" || return 1
-  grep -qE '^[[:space:]]*firewall_backend[[:space:]]*=[[:space:]]*"iptables"' "$conf" && return 1
-  sed -i -E '/^[[:space:]]*firewall_backend[[:space:]]*=/d' "$conf"
-  echo 'firewall_backend = "iptables"' >>"$conf"
-}
-
 start_libvirtd() {
   print_status "INFO" "Checking libvirtd service..."
 
@@ -406,7 +447,14 @@ start_libvirtd() {
     # The restart puts libvirt's rules above the saved port forwards.
     [ -s "$(get_port_mappings_file)" ] && dcvm network ports apply >/dev/null 2>&1 || true
   fi
+  # Before libvirt starts with nft installed, which would make it filter VMs with nftables.
+  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then
+    print_status "INFO" "libvirt's VM filters stay on iptables, which dcvm's filters are made for"
+    systemctl try-restart libvirtd virtnwfilterd 2>/dev/null || true
+  fi
+  install_nwfilter_selinux || print_status "WARNING" "Could not install the SELinux module $DCVM_SELINUX_MODULE: virtnwfilterd may fail to start (sudo dcvm doctor shows it)"
 
+  enable_libvirt_at_boot || print_status "WARNING" "Could not enable libvirtd at boot: systemctl enable libvirtd"
   if systemctl is-active --quiet libvirtd; then
     print_status "INFO" "libvirtd is already running."
   else
@@ -418,6 +466,8 @@ start_libvirtd() {
       exit 1
     }
   fi
+  # After the restarts above: asked before it answers, libvirt makes VM isolation look unavailable.
+  wait_for_libvirt 300 || print_status "WARNING" "libvirt is not answering after 5 minutes: sudo dcvm doctor shows why"
 }
 
 start_datacenter_network() {
@@ -539,7 +589,7 @@ check_directory_structure() {
     print_status_log "ERROR" "Could not make the folders in $DATACENTER_BASE root-owned"
     return 1
   }
-  chmod 700 "$DATACENTER_BASE/backups"
+  chmod 700 "$DATACENTER_BASE/backups" "$DATACENTER_BASE/config/network"
   # Search only: libvirt reaches each VM's folder by name, other users cannot list the VM names.
   chmod 711 "$DATACENTER_BASE/vms"
 
@@ -651,6 +701,7 @@ create_network() {
 
   if virsh net-info "$net_name" >/dev/null 2>&1; then
     print_status_log "INFO" "Network '$net_name' already exists."
+    network_ignore_clid "$net_name" || print_status_log "WARNING" "Could not add dhcp-ignore-clid to '$net_name' (needs dnsmasq 2.81 or later)"
     if [ "$(virsh net-info "$net_name" 2>/dev/null | awk '/^Active:/ { print $2 }')" != yes ]; then
       print_status_log "INFO" "Starting existing network '$net_name'..."
       if ! virsh net-start "$net_name" >/dev/null; then
@@ -692,6 +743,7 @@ EOF
   fi
   rm -f "$network_config"
   print_status_log "SUCCESS" "Network '$net_name' defined"
+  network_ignore_clid "$net_name" || print_status_log "WARNING" "Could not add dhcp-ignore-clid to '$net_name' (needs dnsmasq 2.81 or later)"
 
   if ! virsh net-start "$net_name" >/dev/null; then
     print_status_log "ERROR" "Network '$net_name' defined but could not start (${subnet}.0/24 or bridge $bridge_name in use?): virsh net-start $net_name"
@@ -911,12 +963,10 @@ install_dcvm_command() {
 main() {
   print_status_log "INFO" "dcvm installer is starting..." >&2
 
-  touch "$LOG_FILE" 2>/dev/null || LOG_FILE="/tmp/dcvm-install.log"
+  (umask 077 && touch "$LOG_FILE") 2>/dev/null || LOG_FILE="/tmp/dcvm-install.log"
   echo "$(date) - Installation started" >>"$LOG_FILE" 2>/dev/null || true
 
   print_status_log "INFO" "Starting dcvm installation..."
-
-  check_root
 
   if [[ "$NETWORK_ONLY" == "1" ]]; then
     install_required_packages
@@ -947,7 +997,9 @@ main() {
   fi
 
   ui_title "Installing dcvm" "${DCVM_REPO_SLUG}@${DCVM_REPO_BRANCH} ${SYM_DOT} $DATACENTER_BASE"
-  local log_start installed
+  local log_start installed eol
+  eol=$(host_eol)
+  [ -z "$eol" ] || step warn "Host" "$eol"
   log_start=$(($(wc -l <"$LOG_FILE" 2>/dev/null || echo 0) + 1))
   if UI_RUN_DETAIL=package_progress run_step "Packages" install_required_packages; then
     installed=$(tail -n +"$log_start" "$LOG_FILE" 2>/dev/null |
@@ -980,6 +1032,11 @@ main() {
   fi
   install_step "IP forwarding" "on, persisted in /etc/sysctl.d/90-dcvm.conf" enable_ip_forwarding
   install_step "Network" "$NETWORK_NAME, ${NETWORK_SUBNET:-10.10.10}.0/24, DHCP .10-.200" create_datacenter_network
+  if run_step "VM isolation" setup_vm_isolation; then
+    step ok "VM isolation" "each owner's VMs kept apart from the others', no address spoofing"
+  else
+    step warn "VM isolation" "not set up: VMs of different users can reach each other (sudo dcvm doctor --fix)"
+  fi
   install_completion
   [ -n "${COMPLETION_RESULT:-}" ] && step "${COMPLETION_RESULT%%|*}" "Tab completion" "${COMPLETION_RESULT#*|}"
   start_nfs_server
@@ -1059,27 +1116,11 @@ dcvm_init() {
   fi
 
   NFS_EXPORT_PATH="$DATACENTER_BASE/nfs-share"
-
-  while [ $# -gt 0 ]; do
-    case $1 in
-    --network-only) NETWORK_ONLY=1 ;;
-    --network-name=*) NETWORK_NAME_ARG="${1#*=}" ;;
-    --network-name)
-      [[ -n "${2:-}" && "$2" != -* ]] || {
-        echo "Error: --network-name requires a value" >&2
-        exit 1
-      }
-      NETWORK_NAME_ARG="$2"
-      shift
-      ;;
-    esac
-    shift
-  done
   echo ""
   print_status_log "INFO" "Executing dcvm installer..." >&2
   main
 }
 
 if [[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]] || [[ -z "${BASH_SOURCE[0]:-}" ]]; then
-  dcvm_init "$@"
+  dcvm_init
 fi

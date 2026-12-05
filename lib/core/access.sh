@@ -3,11 +3,9 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/common.sh"
 
-json_str() { printf '"%s"' "$(sed 's/\\/\\\\/g; s/"/\\"/g' <<<"$1")"; }
-
 show_whoami() {
   if [ "${1:-}" = --json ]; then
-    printf '{"user":%s,"uid":%s,"role":%s}\n' "$(json_str "$(caller_user)")" "$(caller_uid)" "$(json_str "$(caller_role)")"
+    printf '{"api":%s,"user":%s,"uid":%s,"role":%s}\n' "$DCVM_API" "$(json_str "$(caller_user)")" "$(caller_uid)" "$(json_str "$(caller_role)")"
     return 0
   fi
   echo ""
@@ -15,11 +13,16 @@ show_whoami() {
   echo ""
 }
 
+# dominfo fails while libvirt is down too; a caller must not read that as the VM being gone.
+no_such_vm() {
+  virsh list --all --name >/dev/null 2>&1 || die libvirt-unavailable "libvirt is not answering; an admin can check: dcvm doctor"
+  die not-found "No VM named $1"
+}
+
 show_info() {
-  local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created
+  local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created shared
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    no_such_vm "$vm"
   fi
   state=$(get_vm_state "$vm")
   # dcvm ssh/exec/cp connect to this address; a guest agent could name another VM's.
@@ -31,17 +34,19 @@ show_info() {
   expires=$(registry_get "$vm" expires)
   protected=$(registry_get "$vm" protected)
   created=$(registry_get "$vm" created)
+  shared=$(registry_get "$vm" shared)
   if [ "$json" = --json ]; then
-    printf '{"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s}\n' \
-      "$(json_str "$vm")" "$(json_str "$state")" "$([ -n "$ip" ] && json_str "$ip" || echo null)" \
+    printf '{"api":%s,"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s,"shared":%s}\n' \
+      "$DCVM_API" "$(json_str "$vm")" "$(json_str "$state")" "$([ -n "$ip" ] && json_str "$ip" || echo null)" \
       "$(login=$(vm_login "$vm") && [ -n "$login" ] && json_str "$login" || echo null)" "$(json_str "${owner:-root}")" "${cpus:-null}" "${mem:-null}" \
-      "$([ "$protected" = 1 ] && echo true || echo false)" "${expires:-null}" "${created:-null}"
+      "$([ "$protected" = 1 ] && echo true || echo false)" "${expires:-null}" "${created:-null}" "$([ "$shared" = 1 ] && echo true || echo false)"
     return 0
   fi
   echo ""
   ui_kv "VM" "$vm" "State" "$state" "IP" "${ip:-none yet}" "Login" "$(vm_login "$vm" | grep . || echo "not known to dcvm (an ISO install, or a VM without its cloud-init files)")" \
     "Owner" "${owner:-root}" "Resources" "${cpus:-?} vCPU, ${mem:-?} MB" \
     "Protected" "$([ "$protected" = 1 ] && echo yes || echo no)" \
+    "Shared" "$([ "$shared" = 1 ] && echo "yes, every user's VMs may connect to it" || echo "no, only its owner's VMs reach it")" \
     "Expires" "$([ -n "$expires" ] && date -d "@$expires" '+%Y-%m-%d %H:%M' || echo never)"
   echo ""
 }
@@ -49,8 +54,7 @@ show_info() {
 set_protected() {
   local vm="$1" value="$2"
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    no_such_vm "$vm"
   fi
   [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
   registry_set "$vm" "protected=$value"
@@ -61,29 +65,79 @@ set_protected() {
   fi
 }
 
+set_shared() {
+  local vm="$1" value="$2"
+  if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
+    no_such_vm "$vm"
+  fi
+  lock_vm_name "$vm" || return
+  [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
+  registry_set "$vm" "shared=$value" || return 1
+  # The flag stays on failure: every refresh applies the registry, so a later one finishes the change.
+  if ! refresh_vm_filters "$vm"; then
+    print_error "$vm is $([ "$value" = 1 ] || echo "no longer ")marked shared, but its network filter is not updated yet: that happens at the next filter refresh (run this again, or an admin runs dcvm doctor --fix)"
+    return 1
+  fi
+  if [ "$value" = 1 ]; then
+    ui_done ok "$vm is shared" "every user's VMs may connect to it; it still can't open connections to theirs (dcvm unshare $vm)"
+  else
+    ui_done ok "$vm is no longer shared" "only VMs of its owner can reach it"
+  fi
+}
+
+vm_ttl() {
+  local vm="$1" value="$2" json="$3" secs expires
+  if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
+    no_such_vm "$vm"
+  fi
+  if [ -n "$value" ]; then
+    if [ "$value" = off ]; then
+      expires=""
+    elif secs=$(ttl_seconds "$value"); then
+      expires=$(($(date +%s) + secs))
+    else
+      die invalid-argument "The TTL must look like 90m, 2h or 3d (at most 3650d), or off"
+    fi
+    lock_vm_name "$vm" || return
+    [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
+    registry_set "$vm" "expires=$expires" || return 1
+  else
+    expires=$(registry_get "$vm" expires)
+  fi
+  if [ "$json" = --json ]; then
+    printf '{"api":%s,"name":%s,"expires":%s}\n' "$DCVM_API" "$(json_str "$vm")" "${expires:-null}"
+  elif [ -z "$value" ]; then
+    echo ""
+    ui_kv "VM" "$vm" "Expires" "$([ -n "$expires" ] && date -d "@$expires" '+%Y-%m-%d %H:%M' || echo never)"
+    echo ""
+  elif [ -n "$expires" ]; then
+    ui_done ok "$vm expires $(date -d "@$expires" '+%Y-%m-%d %H:%M')" "then the reaper deletes it, even if protected; renew with: dcvm ttl $vm <duration>"
+  else
+    ui_done ok "$vm no longer expires"
+  fi
+}
+
 reap_expired() {
-  local f vm expires now count=0
+  local f vm expires lockfd count=0
+  local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
+  locks=${locks:-/run/dcvm/locks}
   # Without libvirt every VM looks gone, and its folder and record would be lost.
   virsh list --all --name >/dev/null 2>&1 || {
     echo "dcvm reap: libvirt is not answering; trying again next run" >&2
     return 1
   }
-  now=$(date +%s)
+  mkdir -p -m 700 "$locks" || return 1
   for f in "${DCVM_STATE_DIR:-/var/lib/dcvm}"/vms/*; do
     [ -f "$f" ] || continue
     vm=${f##*/}
-    expires=$(registry_get "$vm" expires)
-    [[ "$expires" =~ ^[0-9]+$ ]] && [ "$expires" -le "$now" ] || continue
-    if [ "$(registry_get "$vm" protected)" = 1 ]; then
-      continue
-    fi
-    # The server holds this lock while a user works on the VM; a busy VM waits for the next run.
-    # delete-vm.sh also clears what a VM already gone from libvirt left: folder, static IP, port forwards.
-    mkdir -p -m 700 /run/dcvm/locks
-    if flock -n "/run/dcvm/locks/vm-$vm" "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
+    ttl_ended "$vm" || continue
+    # Waits past the service's 300 s TMOUT, so a looping user's next question can't take the lock first; checked again under it, so a dcvm ttl renewal meanwhile wins.
+    exec {lockfd}>>"$locks/vm-$vm"
+    if flock -w 330 "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) && DCVM_VM_LOCKS="$vm" "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
       count=$((count + 1))
       log_to_file "/var/log/dcvm-reaper.log" "deleted $vm (ttl ended $(date -d "@$expires" -Is))" 2>/dev/null
     fi
+    exec {lockfd}>&-
   done
   [ "$count" -gt 0 ] && echo "dcvm reap: deleted $(plural "$count" VM) whose time ran out"
   return 0
@@ -93,8 +147,7 @@ require_admin() {
   case "$(caller_role)" in
   root | admin) return 0 ;;
   esac
-  print_error "This needs a dcvm admin"
-  exit 1
+  die denied "This needs a dcvm admin"
 }
 
 # Ownership is a UID: VMs left to a removed account would pass to whoever gets its UID next.
@@ -116,15 +169,19 @@ manage_users() {
   local action="${1:-list}" name="${2:-}" member uid n
   case "$action" in
   add)
-    [ -n "$name" ] && uid=$(id -u "$name" 2>/dev/null) || {
-      print_error "No such user: ${name:-<user>}"
+    [ -n "$name" ] || die invalid-argument "Usage: dcvm user add <user> [--admin]"
+    uid=$(id -u "$name" 2>/dev/null) || {
+      print_error "No such user: $name"
       return 1
     }
     ensure_dcvm_groups || return 1
     usermod -aG "$DCVM_USER_GROUP" "$name" || return 1
     n=0
     [ "$uid" != 0 ] && n=$(hand_vms_to_root "$uid" "$name")
-    [ "$n" -gt 0 ] && print_warning "$(plural "$n" VM) of an earlier account with UID $uid moved to root"
+    if [ "$n" -gt 0 ]; then
+      print_warning "$(plural "$n" VM) of an earlier account with UID $uid moved to root"
+      refresh_vm_filters || print_warning "Could not update the VMs' network filters: dcvm doctor --fix"
+    fi
     if [ "${3:-}" = --admin ]; then
       usermod -aG "$DCVM_ADMIN_GROUP" "$name" || return 1
       ui_done ok "$name is a dcvm admin" "admins can do everything root can; it takes effect at their next login"
@@ -133,10 +190,7 @@ manage_users() {
     fi
     ;;
   remove)
-    [ -n "$name" ] || {
-      print_error "Usage: dcvm user remove <user>"
-      return 1
-    }
+    [ -n "$name" ] || die invalid-argument "Usage: dcvm user remove <user>"
     member=false
     gpasswd -d "$name" "$DCVM_ADMIN_GROUP" >/dev/null 2>&1 && member=true
     gpasswd -d "$name" "$DCVM_USER_GROUP" >/dev/null 2>&1 && member=true
@@ -146,9 +200,11 @@ manage_users() {
     fi
     n=0
     uid=$(id -u "$name" 2>/dev/null) && [ "$uid" != 0 ] && n=$(hand_vms_to_root "$uid")
+    [ "$n" -eq 0 ] || refresh_vm_filters || print_warning "Could not update the VMs' network filters: dcvm doctor --fix"
     ui_done ok "$name can no longer use dcvm" "$(plural "$n" VM) of theirs moved to root; dcvm owner <vm> <user> hands them to someone else"
     ;;
   list)
+    [ $# -le 1 ] || die invalid-argument "Usage: dcvm user list"
     {
       printf 'USER\tROLE\tVMS\n'
       for member in $(getent group "$DCVM_USER_GROUP" "$DCVM_ADMIN_GROUP" | cut -d: -f4 | tr ',' '\n' | sort -u); do
@@ -159,10 +215,7 @@ manage_users() {
       done
     } | ui_table
     ;;
-  *)
-    print_error "Usage: dcvm user add <user> [--admin] | remove <user> | list"
-    return 1
-    ;;
+  *) die invalid-argument "Usage: dcvm user add <user> [--admin] | remove <user> | list" ;;
   esac
 }
 
@@ -170,8 +223,7 @@ set_owner() {
   require_admin
   local vm="$1" name="$2" uid
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
-    print_error "No VM named $vm"
-    return 1
+    no_such_vm "$vm"
   fi
   uid=$(id -u "$name" 2>/dev/null) || {
     print_error "No such user: $name"
@@ -183,6 +235,7 @@ set_owner() {
     return 1
   fi
   registry_set "$vm" "owner_uid=$uid" "owner=$name"
+  refresh_vm_filters || print_warning "Could not update the VMs' network filters: dcvm doctor --fix"
   ui_done ok "$vm now belongs to $name" "its existing backups stay with their owner"
   echo -e "      ${DIM}The VM still holds only the previous owner's SSH key: $name logs in with the VM's password (dcvm console $vm) and adds their key to ~/.ssh/authorized_keys.${NC}"
 }
@@ -192,7 +245,9 @@ usage() {
   info) echo "Usage: dcvm info <vm> [--json]     State, IP, login user, owner, resources, expiry" ;;
   whoami) echo "Usage: dcvm whoami [--json]        Your dcvm user and role (root, admin or user)" ;;
   protect | unprotect) echo "Usage: dcvm protect <vm> | dcvm unprotect <vm>    A protected VM refuses delete and restore" ;;
-  reap) echo "Usage: dcvm reap                  Delete VMs whose --ttl has passed (admins; the timer runs it every 5 minutes)" ;;
+  share | unshare) echo "Usage: dcvm share <vm> | dcvm unshare <vm>    Let every user's VMs connect to it, or only its owner's (the default)" ;;
+  ttl) echo "Usage: dcvm ttl <vm> [<90m|2h|3d>|off] [--json]    Show the VM's expiry, renew it from now, or remove it; the reaper deletes the VM then, even if protected" ;;
+  reap) echo "Usage: dcvm reap                  Delete VMs whose TTL has passed, protected or not (admins; the timer runs it every 5 minutes)" ;;
   user) echo "Usage: dcvm user add <user> [--admin] | remove <user> | list    Who may use dcvm without root (admins)" ;;
   owner) echo "Usage: dcvm owner <vm> <user>     Hand a VM to another user (admins)" ;;
   esac
@@ -207,22 +262,47 @@ main() {
   fi
   load_dcvm_config
   case "$cmd" in
-  whoami) show_whoami "$@" ;;
-  info)
-    [ -n "${1:-}" ] || {
-      print_error "Usage: dcvm info <vm> [--json]"
-      return 1
-    }
-    show_info "$@"
+  whoami)
+    [ $# -le 1 ] && [ "${1:---json}" = --json ] || die invalid-argument "Usage: dcvm whoami [--json]"
+    show_whoami "$@"
     ;;
-  protect) set_protected "${1:?Usage: dcvm protect <vm>}" 1 ;;
-  unprotect) set_protected "${1:?Usage: dcvm unprotect <vm>}" 0 ;;
+  info)
+    local a args=() json=""
+    for a in "$@"; do
+      if [ "$a" = --json ]; then json=--json; else args+=("$a"); fi
+    done
+    [ ${#args[@]} -eq 1 ] || die invalid-argument "Usage: dcvm info <vm> [--json]"
+    show_info "${args[0]}" "$json"
+    ;;
+  protect | unprotect | share | unshare)
+    [ $# -eq 1 ] || die invalid-argument "Usage: dcvm $cmd <vm>"
+    case "$cmd" in
+    protect) set_protected "$1" 1 ;;
+    unprotect) set_protected "$1" 0 ;;
+    share) set_shared "$1" 1 ;;
+    unshare) set_shared "$1" 0 ;;
+    esac
+    ;;
+  ttl)
+    local a args=() json=""
+    for a in "$@"; do
+      if [ "$a" = --json ]; then json=--json; else args+=("$a"); fi
+    done
+    if [ ${#args[@]} -lt 1 ] || [ ${#args[@]} -gt 2 ]; then
+      die invalid-argument "Usage: dcvm ttl <vm> [<90m|2h|3d>|off] [--json]"
+    fi
+    vm_ttl "${args[0]}" "${args[1]:-}" "$json"
+    ;;
   reap)
+    [ $# -eq 0 ] || die invalid-argument "Usage: dcvm reap"
     require_admin
     reap_expired
     ;;
   user) manage_users "$@" ;;
-  owner) set_owner "${1:?Usage: dcvm owner <vm> <user>}" "${2:?Usage: dcvm owner <vm> <user>}" ;;
+  owner)
+    [ $# -eq 2 ] || die invalid-argument "Usage: dcvm owner <vm> <user>"
+    set_owner "$1" "$2"
+    ;;
   esac
 }
 

@@ -14,6 +14,70 @@ remove_units() {
     systemctl daemon-reload >/dev/null 2>&1 && ! systemctl is-active --quiet dcvm.socket dcvm-reaper.timer
 }
 
+# Prints each NIC of the domain XML on stdin that has a dcvm filter, without it, one per line.
+strip_dcvm_filterrefs() {
+  python3 -I -S -c '
+import sys, xml.etree.ElementTree as ET
+for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
+    ref = nic.find("filterref")
+    if ref is None or not (ref.get("filter") or "").startswith("dcvm-"):
+        continue
+    nic.remove(ref)
+    for el in nic.iter():
+        el.tail = None
+        if el.text is not None and not el.text.strip():
+            el.text = None
+    print(ET.tostring(nic, encoding="unicode"))
+'
+}
+
+# Versions before 1.0 never update the dcvm filters: their peer lists would go stale, and a VM left on dcvm-new has no network.
+remove_vm_filters() {
+  local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}" vms vm flag xml nic tmp lockfd rc=0
+  locks=${locks:-/run/dcvm/locks}
+  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" || return 1
+  # By UUID: virsh may read a 0.9 name as another domain's ID or UUID.
+  flock -w 60 "$lockfd" && vms=$(virsh list --all --uuid 2>/dev/null) && tmp=$(mktemp) || {
+    # Left open, the lock would block setup_vm_isolation's own flock on nic-filters in this process.
+    exec {lockfd}>&-
+    return 1
+  }
+  while read -r vm; do
+    [ -n "$vm" ] || continue
+    for flag in --config --live; do
+      [ "$flag" = --config ] || [ "$(get_vm_state "$vm")" = running ] || continue
+      if ! xml=$(virsh dumpxml $([ "$flag" = --config ] && echo --inactive) -- "$vm" 2>/dev/null); then
+        check_vm_exists "$vm" && rc=1
+        continue
+      fi
+      while read -r nic; do
+        [ "$nic" != FAILED ] || rc=1
+        [[ "$nic" == "<interface"* ]] || continue
+        printf '%s\n' "$nic" >"$tmp"
+        virsh update-device "$flag" -- "$vm" "$tmp" >/dev/null 2>&1 || ! check_vm_exists "$vm" || rc=1
+      done < <(strip_dcvm_filterrefs <<<"$xml" || echo FAILED)
+    done
+  done <<<"$vms"
+  rm -f "$tmp"
+  [ "$rc" = 0 ] && undefine_vm_filters
+  exec {lockfd}>&-
+  return $rc
+}
+
 require_root
 
-remove_units
+remove_units || exit 1
+if [ -f /etc/dcvm-install.conf ]; then
+  load_dcvm_config
+  if ! remove_isolation_tables; then
+    print_error "Could not delete dcvm's nftables tables: nft delete table inet dcvm; nft delete table bridge dcvm"
+    exit 1
+  fi
+  if ! remove_vm_filters; then
+    print_error "Could not take dcvm's network filters off every VM"
+    setup_vm_isolation >/dev/null 2>&1
+    exit 1
+  fi
+  remove_bridge_hook
+  remove_nwfilter_selinux
+fi

@@ -6,37 +6,59 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
 
 ## Test something in a fresh VM
 
-    dcvm create t1 -o 4 --ttl 2h --wait --json     # stdout: {"name","state","ip","user","expires","ready","display_password"}
-    dcvm cp ./project t1:/home/ubuntu/project
-    dcvm exec t1 -- 'cd project && make test'      # exits with the command's status
-    dcvm delete t1 --yes
+    dcvm create vm1 -o 4 --ttl 2h --wait --json     # stdout: {"api","name","state","ip","user","expires","ready","display_password","created"}
+    dcvm cp ./project vm1:/home/ubuntu/project
+    dcvm exec vm1 -- 'cd project && make test'      # exits with the command's status
+    dcvm delete vm1 --yes
 
 - Set the password in `DCVM_PASSWORD`; `-p` works too, but other users can see
   it in `ps`. Without a terminal dcvm never asks questions: a missing value is
   an error that names the option, and defaults are used for the rest.
 - `--wait` returns once SSH accepts connections, with `"ready":true`; you can
-  log in then, but packages from `-k` may still be installing
-  (`dcvm exec t1 -- cloud-init status --wait` waits for them). If SSH doesn't
-  answer within 10 minutes it exits 1 with `"ready":false`; the VM still exists.
+  log in then, but packages from `-k` may still be installing. This waits for
+  them and fails only if cloud-init itself failed:
+
+      dcvm exec vm1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'
+
+  `cloud-init status --wait` exits 2 when it finished with warnings
+  ("degraded", as on every Debian 13 VM), so don't treat 2 as a failure. If
+  SSH doesn't answer within 10 minutes `--wait` exits 1 with `"ready":false`;
+  the VM still exists. A VM that is shut off or crashed makes `--wait` fail
+  at once the same way: start it first.
 - `--ttl` deletes the VM by itself (`90m`, `2h`, `3d`), so a crashed run leaves
-  nothing behind. The reaper runs every 5 minutes.
+  nothing behind. The reaper runs every 5 minutes and deletes protected VMs
+  too. `dcvm ttl vm1 2h` renews it from now, `dcvm ttl vm1 off` removes it (unless
+  an admin set `max_ttl`), `dcvm ttl vm1 --json` shows `{"name","expires"}`.
+  Once the TTL has ended, `ttl`, `info` and `delete` still work; `start`,
+  `stop`, `backup`, a `create` retry and the other commands on the VM are
+  refused with `denied` (77) until you renew it with `dcvm ttl`.
+  `exec`, `ssh` and `cp` still reach a running VM until the reaper deletes it.
+- `start`, `restart`, `backup create` (it shuts a running VM down for the
+  copy and starts it again) and `backup restore` return before SSH answers
+  and have no `--wait`. Wait by retrying `dcvm exec vm1 -- true` until it
+  exits 0; until then it exits 1 (not running, no IP yet) or 255 (SSH not up):
+
+      for i in $(seq 60); do dcvm exec vm1 -- true && break; sleep 10; done
+
+  `dcvm info vm1 --json` shows `state` and `ip`, not whether SSH answers.
 - `dcvm exec`, `dcvm ssh` and `dcvm cp` use your own SSH key (`~/.ssh`); dcvm
   creates one if you have none. `exec` joins its arguments into one remote
   command line, so quote it as one string. `cp` of a folder into a folder
   that already exists puts it inside; copy to a new path when you retry.
-- stdout carries only results (JSON with `--json`); messages and errors go to
-  stderr.
+- With `--json`, stdout carries only the JSON result; progress, messages and
+  errors go to stderr. Without `--json`, progress text goes to stdout too, so
+  parse output only with `--json`.
 
 ## Operating systems (`-o`)
 
 1 Debian 13, 2 Debian 12, 3 Debian 11, 4 Ubuntu 24.04 (default),
 5 Ubuntu 22.04, 6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44.
 The login user is the OS name (`ubuntu`, `debian`, `archlinux`, `kali`, `fedora`),
-or `-u`. Packages on first boot: `-k nginx,docker.io`.
+or `-u` (lowercase). Packages on first boot: `-k nginx,docker.io`.
 
 ## Your own image (ISO)
 
-    dcvm create-iso r1 --iso ./runner.iso -u runner --uefi --ttl 4h --wait --json
+    dcvm create-iso runner1 --iso ./runner.iso -u runner --uefi --ttl 4h --wait --json
 
 The ISO must install itself (an unattended or autoinstall ISO) and set up
 SSH with your public key for the user you name with `-u`; dcvm doesn't
@@ -47,33 +69,61 @@ to 30 minutes for SSH. The JSON adds `"display"` (e.g. `vnc://127.0.0.1:1`) and
 
 ## Read state as JSON
 
-    dcvm list --json          # [{"name","owner","state","ip","vcpus","memory_mb"}]
-    dcvm info t1 --json       # adds "user", "protected", "expires", "created"
+    dcvm list --json          # [{"api","name","owner","state","ip","vcpus","memory_mb"}]
+    dcvm info vm1 --json      # adds "user", "protected", "expires", "created", "shared"
     dcvm whoami --json
+    dcvm version --json       # {"api","version","extensions"}: check "extensions" for a feature
+
+Every JSON object has `"api": 1`. A `--json` command that fails prints
+`{"api":1,"error":{"code":"not-found","message":"..."}}` on stdout instead.
+Only `create`, `create-iso`, `list`, `info`, `delete`, `ttl`, `whoami` and
+`version` print JSON; any other command refuses `--json` (exit 2,
+`invalid-argument`) and runs nothing.
 
 ## Other commands you may use on your own VMs
 
 start, stop, restart (a VM name or --all; `stop <vm> --force` powers off a guest
 that ignores shutdown), console, backup create|list|restore|delete|export,
-protect / unprotect (refuses delete and restore), network ports add|remove|show
-(forward SSH and HTTP from the host), network vnc enable|disable|status (VNC with a
-password), fix-lock.
+protect / unprotect (refuses delete and restore), share / unshare (other users'
+VMs may connect to it; by default only your own VMs reach each other), network ports add|remove|show
+(forward SSH and HTTP from the host: the `host:port` it prints works from
+other machines, not from this host itself, since the forwarding rules only
+see connections arriving from outside; here use `dcvm exec`/`ssh` or the
+VM's IP), network vnc enable|disable|status (VNC with a
+password), fix-lock. `backup list` prints backup IDs for people only; its
+STABLE ID (`YYYYMMDD_HHMMSS`) doesn't change when other backups are deleted.
+A `--json` form comes in 1.1.
 
 ## Exit codes
 
-0 success; 77 not allowed (the message says why: no such VM of yours, quota,
-an option users may not pass, --yes missing); 70 the dcvm service failed or
-isn't running; 130 interrupted. Anything else is the command's own failure
-(usually 1): a bad value, a VM that isn't running, `--wait` timing out.
+These stay the same through 1.x (error codes in brackets, as `--json` prints
+them):
+
+    0    success
+    1    failed: no such VM of yours [not-found], name taken [exists], a VM
+         that isn't running, `--wait` timing out or the VM not running [failed]
+    2    bad argument or usage [invalid-argument]: fix the command
+    69   libvirt is not answering [libvirt-unavailable]
+    70   the dcvm service isn't running or failed [service-unavailable,
+         internal], or is another version [version-mismatch]
+    75   busy: another command holds the VM, or another create is claiming
+         the same --ip [busy]; retry later
+    77   not allowed, the VM's TTL has ended, or over a quota [denied,
+         quota-exceeded]
+    130  interrupted [interrupted]
+
 `dcvm exec` exits with the remote command's status, or 255 if SSH failed.
 
-Retrying is safe: deleting a VM that is already gone exits 77 ("you have no VM
-named ..."), and a create whose name is taken exits 77 too; check with
-`dcvm info <vm> --json` before creating again.
+Retrying after a lost answer is safe. The same `create` again returns your
+VM with `"created": false` (exit 0) instead of making a second one; the name
+taken by another VM fails with `exists`, your own VM made with other options
+or another password with `exists-different`. `dcvm delete vm1 --yes --json` of
+a VM that is already gone prints `"deleted": false` and exits 0.
 
 ## Limits
 
 Each user has quotas (VMs, vCPUs, memory, disk; `/etc/dcvm/limits.conf`). You
 see and change only your own VMs and backups. `delete`, and `backup restore` over
-an existing VM, need `--yes` without a terminal. Admins (`dcvm-admin`) can do
+an existing VM, need `--yes` without a terminal; without it they exit 2
+(`invalid-argument`) and change nothing. Admins (`dcvm-admin`) can do
 everything.

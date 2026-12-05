@@ -13,7 +13,7 @@ before.
 - [Agents](#agents)
 - [How it works](#how-it-works)
 - [Audit log](#audit-log)
-- [Upgrading from 0.9.9](#upgrading-from-099)
+- [Upgrading](#upgrading)
 
 See also: [Security](security.md#users-without-root) ·
 [Usage](usage.md) · [Architecture](architecture.md)
@@ -49,12 +49,14 @@ On their own VMs:
 
 | Command | Notes |
 | :------ | :---- |
-| `create`, `create-iso` | Options are checked against an allowlist (`--graphics` only `none`, `vnc` or `spice`; `--boot` only `cdrom,hd` or `hd,cdrom`). An ISO must be a file the user can read: `-o ./debian.iso`. One VM per command |
-| `list`, `status`, `info`, `whoami` | Only their VMs; `--json` for scripts |
+| `create`, `create-iso` | Options are checked against an allowlist (`--graphics` only `none`, `vnc` or `spice`; `--boot` only `cdrom,hd` or `hd,cdrom`). An ISO must be a file the user can read: `-o ./debian.iso`. `-u` follows the same rule as for root: lowercase only, and system accounts such as `daemon` or `www-data` are refused ([Usage](usage.md#custom-configuration)). One VM per command |
+| `list`, `status`, `info`, `whoami` | Only their VMs; `list`, `info` and `whoami` take `--json` for scripts |
 | `start`, `stop`, `restart` | One VM, or `--all` of theirs; `stop <vm> --force` powers off a guest that ignores the shutdown request |
-| `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key |
+| `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key: they offer ssh `id_ed25519`, `id_ecdsa` and `id_rsa` from `$HOME/.ssh`, the folder `create` takes the key from |
 | `delete` | Without a terminal it needs `--yes` |
-| `protect`, `unprotect` | A protected VM refuses `delete` and `restore` |
+| `protect`, `unprotect` | A protected VM refuses `delete` and `restore`; its TTL still deletes it |
+| `share`, `unshare` | A shared VM accepts connections from every user's VMs; by default only the owner's VMs reach it. `create --shared` too. Known limit: `share`, `unshare` and every create work out the network filter of every VM again, so on a busy host with many VMs they can take minutes; commands that arrive meanwhile are merged into one refresh and wait up to 15 minutes for it. Batching is planned for 1.1 |
+| `ttl` | `ttl <vm>` shows the expiry, `ttl <vm> 2h` renews it from now, `ttl <vm> off` removes it (refused under `max_ttl`); `--json` |
 | `backup create`, `list`, `delete`, `restore`, `export` | Only their own backups. `delete <vm>` picks from a list (needs a terminal); `delete <vm> <id>` takes a backup ID or `latest` and doesn't ask; restoring over a VM without a terminal needs `--yes`. `export` writes to a file in the user's own folder and keeps the VM's `authorized_keys` (root never opens a user's disk) |
 | `network ports add`, `remove`, `show` | Forwards SSH and HTTP for one VM from dcvm's port ranges; `add` and `remove` take `--dry-run` |
 | `network vnc enable`, `disable`, `status` | VNC gets a random password, shown only to the VM's owner |
@@ -66,8 +68,13 @@ Admin only: `network` (start, stop, config, DHCP), `ports setup`/`rules`/`test`/
 `restore --base`, `storage`, `doctor`, `self-update`, `uninstall`, `user`, `owner`, `reap`,
 `fix-lock --all`, `delete --all`, and several VMs in one `create`.
 
-A user who tries anything else gets exit status 77 and a message that says why.
+A user who tries anything else is refused with a message that says why: exit
+status 77 when the role may not do it or a quota is in the way, 2 for a bad
+argument (all statuses and error codes: [Compatibility](compatibility.md#errors)).
 A VM that isn't theirs gets the same answer as one that doesn't exist.
+Other host users can still see VM names and options in the process list
+(`ps`) and in some of libvirt's and systemd's files; see
+[Security › Users without root](security.md#users-without-root).
 `dcvm <command> --help` works for everyone and never runs the command.
 
 ## Ownership
@@ -79,11 +86,20 @@ they own. Root and admins see an OWNER column in `dcvm list` and
 `sudo dcvm owner <vm> <user>` hands one over to a dcvm user. VM names stay global: two users
 can't both have a VM called `web`.
 
+The owner also decides who reaches a VM on the network: VMs of different
+owners can't connect to each other, a user's own VMs can (and root's can),
+unless the owner shares the VM (`dcvm share`). `dcvm owner` and `dcvm user
+remove` move the VM into its new owner's group at once. This keeps VMs apart
+from each other only: from a shell on the host, any account (a dcvm user or
+not) can connect to any VM's ports, other users' VMs included. See
+[Isolation between VMs](security.md#isolation-between-vms).
+
 Backups record the owner of the VM they were taken from, in an `owner` file
 next to the backup. A later VM with the same name never sees, restores or
 rotates away the previous owner's backups. `dcvm owner` doesn't move them
 either: the previous owner keeps the VM's existing backups (they can still
-list, export and delete them, and restore them under a new name), and they
+list, export and delete them, and restore them under a new name, or under the
+old one once that VM is gone), and they
 stay on that owner's disk quota until deleted.
 
 ## Quotas
@@ -100,37 +116,62 @@ disk_gb=200
 # one user
 user.alice.vms=10
 user.alice.memory_mb=32768
+
+# optional: every VM of a user must expire within this time
+max_ttl=7d
+user.alice.max_ttl=30d
 ```
 
-The values above are the defaults when the file doesn't exist. A request that
+The values above are the defaults when the file doesn't exist (`max_ttl` is
+unset by default: users may create VMs that never expire). A request that
 would go over a limit is refused before anything is created.
+
+`max_ttl` takes a duration like `--ttl` (`90m`, `2h`, `3d`). With it set, a
+user's `create` and `create-iso` need a `--ttl` of at most that,
+`dcvm ttl <vm> <duration>` is capped at it, and `dcvm ttl <vm> off` is refused.
+A backup a user restores as a new VM (`backup restore <vm> <id> <new-name>`)
+expires after `max_ttl`; a restore over an existing VM keeps its expiry. It doesn't change VMs that already exist: one created without a TTL before
+`max_ttl` was set keeps none until its owner or an admin sets one. Admins and
+root are not limited.
 
 `disk_gb` covers a user's backups too: the VMs' disk sizes plus what their
 backups take on disk (compressed, rounded up to whole GB). `dcvm backup create`
 needs room for the VM disk's allocated size until the backup is written (the
 finished backup is usually much smaller), and is checked before the oldest
 backup is rotated away. When it doesn't fit, free space with
-`dcvm backup delete <vm>`.
+`dcvm backup delete <vm>`. The installer ISO of a `create-iso` VM stays in the
+VM's folder and counts as well, also after the VM is restored.
 
 ## Agents
 
 `dcvm help agents` prints a short guide written for agents. The usual flow:
 
 ```bash
-dcvm create t1 --ttl 2h --wait --json        # returns once SSH accepts connections
-dcvm cp ./project t1:/home/ubuntu/project
-dcvm exec t1 -- 'cd project && make test'    # exits with the test's status
-dcvm delete t1 --yes
+dcvm create vm1 --ttl 2h --wait --json        # returns once SSH accepts connections
+dcvm cp ./project vm1:/home/ubuntu/project
+dcvm exec vm1 -- 'cd project && make test'    # exits with the test's status
+dcvm delete vm1 --yes
 ```
 
 - Without a terminal dcvm never asks: a missing value is an error that names
   the option. The password comes from `DCVM_PASSWORD`.
 - `--ttl` (`90m`, `2h`, `3d`) deletes the VM by itself; `dcvm-reaper.timer`
   checks every 5 minutes, so a crashed agent leaves nothing behind (a
-  protected VM is skipped, and a VM busy with another command waits for the
-  next run).
+  protected VM is deleted too, and for a VM busy with another command the
+  reaper waits up to 330 seconds for that command to end). `dcvm ttl <vm> 2h`
+  renews the lease from now. Once the TTL has ended, `ttl`, `info`, `delete`,
+  `exec`, `ssh` and `cp` still work; other commands on the VM are refused
+  with `denied` until you renew it.
 - `dcvm list --json`, `dcvm info <vm> --json` and `dcvm whoami --json` give
-  state for scripts.
+  state for scripts. Every JSON object has `"api": 1`; a failed `--json`
+  command prints `{"api":1,"error":{"code":...,"message":...}}` instead, and
+  the exit status and code are stable ([Compatibility](compatibility.md)).
+  `dcvm version --json` lists the optional features (`extensions`).
+  With `--json` stdout has only the JSON; without it, progress text goes to
+  stdout too. `backup list` has no `--json` yet (1.1).
+- To wait for `-k` packages after `--wait`, accept exit 0 and 2 of
+  `cloud-init status --wait` (2 means it finished with warnings, as on
+  Debian 13): `dcvm exec vm1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'`.
 - An agent in a sandbox that blocks `sudo` (the "no new privileges" flag)
   still works: dcvm talks to a socket, not to sudo.
 - An agent on another machine can log in to the host over SSH with an
@@ -144,7 +185,8 @@ dcvm delete t1 --yes
 process (`dcvm@.service`, `lib/server/dcvm-server.py`) that:
 
 1. learns who is calling from the kernel (`SO_PEERCRED`), not from anything
-   the client says;
+   the client says, and refuses a client that speaks another protocol
+   version ([Socket protocol](compatibility.md#socket-protocol));
 2. checks every argument against what that role may do, the VM's owner,
    protection and quotas;
 3. takes a lock on the VM;
@@ -158,10 +200,18 @@ read or write anyway, never a path root opens. Passwords and Tailscale keys
 travel inside the request and reach the script through a pipe, never as
 command-line arguments. The user's terminal is passed through, so prompts
 and progress look the same as for root; Ctrl-C asks the server to stop, and
-a command that changes a VM finishes safely first.
+a command that changes a VM finishes safely first. Without a terminal, a
+`create --wait` or `create-iso --wait` whose client goes away (Ctrl-C, killed)
+finishes making the VM, then stops waiting for SSH and frees the VM; the
+client exits 130 after Ctrl-C, or 128+N when killed by signal N (143 for
+SIGTERM, 129 for SIGHUP, 137 for SIGKILL; see
+[compatibility.md](compatibility.md#exit-statuses)). A question that holds a VM's lock (an in-place restore,
+`network vnc enable` of a running VM) waits at most 5 minutes for an answer;
+then the command stops there and exits 130 (`interrupted`).
 
 Root doesn't use the socket: `sudo -i` then `dcvm …` runs the scripts
-directly, as before.
+directly, as before. They take the same per-VM locks, so root's create,
+restore or import waits for a user's command on that VM.
 
 ## Audit log
 
@@ -175,10 +225,17 @@ sudo tail -f /var/log/dcvm/audit.log
 journalctl -u 'dcvm@*' --since today
 ```
 
-## Upgrading from 0.9.9
+## Upgrading
 
-`sudo dcvm self-update` installs 0.9.10 and runs its setup: the `dcvm` and
-`dcvm-admin` groups, the socket and the `--ttl` timer. Existing VMs belong to
-root. Then add users with `sudo dcvm user add`. `dcvm self-update --revert`
-removes the socket before going back, so an older version never runs behind
-it.
+From 0.9.9, `sudo dcvm self-update` sets up the `dcvm` and `dcvm-admin`
+groups, the socket and the `--ttl` timer. Existing VMs belong to root. Then
+add users with `sudo dcvm user add`. `dcvm self-update --revert` removes the
+socket before going back to 0.9.9, so an older version never runs behind it,
+and from 1.0 also the VMs' network filters, which older versions don't keep
+up to date (VMs of different owners then reach each other again).
+
+From 0.9.10-0.9.13 to 1.0, VMs of different owners stop reaching each other
+as soon as the update has run: share the ones other users' VMs need
+(`dcvm share <vm>`). Scripts should branch on the exit statuses and JSON error
+codes now fixed in [Compatibility](compatibility.md#errors); a missing VM
+exits 1 for group users, where it used to exit 77.

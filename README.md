@@ -38,7 +38,8 @@ ordinary libvirt domain.
   ISOs install without anyone watching. (Windows 11's TPM and Secure Boot
   are not set up.)
 - **For you and your agents, without root.** Members of the `dcvm` group
-  run dcvm from their own accounts and see only their own VMs, within quotas.
+  run dcvm from their own accounts and see only their own VMs, within quotas;
+  VMs of different users can't reach each other on the network.
   `--wait`, `--json`, `--ttl` and `dcvm exec` let an agent create a VM, test
   something in it and throw it away ([Users and agents](docs/users.md)).
 - **No lock-in.** No resident daemon; `virsh` and virt-manager keep working on
@@ -149,7 +150,7 @@ backup puts the VM back exactly as it was.
 | Task | Command |
 | :--- | :------ |
 | Create (wizard / one line) | `dcvm create myvm` · `dcvm create myvm -f -p "$PASS" -o 1 -m 4096 -c 4 -d 50G` |
-| Several at once (root and admins) | `dcvm create web,db,cache -f -p "$PASS"` |
+| Several at once (root and admins) | `dcvm create web,api,cache -f -p "$PASS"` |
 | From an installer ISO | `dcvm create-iso win --iso /isos/windows.iso -m 8192 -d 100G` |
 | List / overview | `dcvm list` · `dcvm status` |
 | Start, stop, restart (one or all) | `dcvm start web` · `dcvm stop --all` · `dcvm restart web` · `dcvm stop web --force` |
@@ -159,7 +160,7 @@ backup puts the VM back exactly as it was.
 | Back up and restore | `dcvm backup create web` · `dcvm backup list` · `dcvm backup restore web` |
 | Cloud images | `dcvm template status` · `dcvm template download -a` |
 | Use a VM over SSH | `dcvm ssh web` · `dcvm exec web -- make test` · `dcvm cp ./app web:app` |
-| Throwaway VM for a script | `dcvm create t1 --ttl 2h --wait --json` · `dcvm delete t1 --yes` |
+| Throwaway VM for a script | `dcvm create vm1 --ttl 2h --wait --json` · `dcvm ttl vm1 2h` · `dcvm delete vm1 --yes` |
 | Let others in without sudo | `sudo dcvm user add alice` · `dcvm whoami` |
 | Health check | `dcvm doctor` · `dcvm doctor --fix` |
 | Delete | `dcvm delete web` |
@@ -172,7 +173,8 @@ Linux, `9` Fedora 44. Defaults are 2048 MB RAM, 2 vCPUs and a 30G disk (Kali nee
 
 > [!WARNING]
 > `dcvm delete` does not ask for confirmation; it removes the VM, its disk,
-> DHCP lease and port forwards right away. Backups are kept.
+> DHCP lease and port forwards right away. Backups are kept. `dcvm protect <vm>`
+> makes delete and restore refuse a VM.
 
 ## Requirements
 
@@ -221,12 +223,17 @@ DCVM_REPO_SLUG=you/dcvm DCVM_REPO_BRANCH=my-branch \
 - Port forwarding covers SSH (22) and HTTP (80) for each running VM, uses
   host ports 2221-2299 and 8081-8179, and is reapplied after a host reboot
   by `dcvm-boot.service` (`dcvm network ports apply` does it by hand).
-- VMs share one bridge and can reach each other, including VMs of different
-  users; the optional NFS share is one folder for every VM.
+- VMs share one bridge. A user's own VMs reach each other; VMs of different
+  users don't, unless the owner shares one (`dcvm share`). Forwarded ports and
+  the optional NFS share are open to every VM.
 - Cloud images are checked against the checksum files their publishers put
   next to them on the official server (SHA256SUMS, SHA512SUMS); signatures
   are not checked, and a download is refused when that server gives no
   checksum.
+
+Planned for 1.x, all additive: an ownership-checked SSH relay, host keys known
+before first boot (`dcvm known-hosts`), an MCP server for agents,
+`dcvm wait --ready`, per-VM resource limits and egress control.
 
 ## How it compares
 
@@ -257,6 +264,8 @@ control over libvirt options.
 | [Operations](docs/operations.md) | Reading the checks, reboots, updates, logs, settings, troubleshooting |
 | [Security](docs/security.md) | Threat model, credentials, network exposure, hardening |
 | [Architecture](docs/architecture.md) | Components, the create flow, design decisions |
+| [Compatibility](docs/compatibility.md) | What stays stable through 1.x: commands, flags, JSON, exit statuses and error codes, config, files, the socket protocol |
+| [Non-goals](docs/non-goals.md) | What dcvm will not become, and what to use instead |
 | [Development](docs/development.md) | Repository layout, workflow, re-recording these demos |
 | [Examples](docs/examples/) | Web, database, Docker and networking walkthroughs |
 | [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) | Release notes and how to contribute |

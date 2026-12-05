@@ -6,13 +6,23 @@ Complete guide for using DCVM to manage virtual machines.
 
 ```bash
 dcvm <command> [options] [arguments]
+dcvm version --json      # {"api":1,"version":"...","extensions":["dry-run","ttl"]}
 ```
+
+Commands with `--json` print JSON on stdout, every object with `"api": 1`; on
+failure they print `{"api":1,"error":{"code":"...","message":"..."}}` instead.
+The other commands refuse `--json` (`invalid-argument`, exit 2) and run nothing.
+Exit statuses, error codes and everything else that stays stable through 1.x
+are listed in [Compatibility](compatibility.md).
 
 ## Virtual Machine Management
 
 ### Creating a VM
 
-VM names must be 3-64 characters: letters, numbers, `_` and `-`.
+VM names must be 3-64 characters: letters, numbers, `_` and `-`, not
+all digits and not shaped like a UUID (virsh would read those as another
+VM's ID or UUID). `all`, `latest` and `help` are reserved: commands read them
+as every VM, the newest backup or a request for help.
 
 #### Interactive Mode (Default)
 ```bash
@@ -40,19 +50,29 @@ or an agent run by a user), dcvm never asks: a missing value is an error that
 names the option, and the password can come from `DCVM_PASSWORD`.
 
 ```bash
-dcvm create t1 --ttl 2h --wait --json    # deleted after 2 hours; returns once SSH accepts connections
+dcvm create vm1 --ttl 2h --wait --json    # deleted after 2 hours; returns once SSH accepts connections
 ```
 
 - `--ttl 90m|2h|3d` deletes the VM when the time is up (at most 3650d;
-  checked every 5 minutes by `dcvm-reaper.timer`).
-- `--wait` returns only once the VM answers on SSH.
-- `--json` prints one JSON object per VM on stdout (`name`, `state`, `ip`,
-  `user`, `expires`, `ready`); progress goes to stderr.
+  checked every 5 minutes by `dcvm-reaper.timer`), even if it is protected.
+  `dcvm ttl` changes it later (see [Time to live](#time-to-live)).
+- `--wait` returns only once the VM answers on SSH. Ctrl-C stops the wait
+  (exit 130); the VM stays. If the VM is shut off or has crashed, `--wait`
+  fails at once with `"ready": false` (exit 1): start it first.
+- `--json` prints one JSON object per VM on stdout (`api`, `name`, `state`,
+  `ip`, `user`, `expires`, `ready`, `display_password`, `created`); progress
+  goes to stderr.
+- Running the same `create -f` again is safe: if you already have a VM of that
+  name made with the same options and password, dcvm prints it and exits 0
+  (`"created": false` in JSON) instead of making another. A name taken by
+  another VM fails with `exists`, your own VM made with other options with
+  `exists-different`. See [Retries](compatibility.md#retries) for exactly what
+  is compared.
 
 #### Custom Configuration
 ```bash
 dcvm create myvm \
-  -u admin \
+  -u dbadmin \
   -p securepass123 \
   -m 4096 \
   -c 4 \
@@ -63,13 +83,14 @@ dcvm create myvm \
 ```
 
 **Options:**
-- `-u, --username`: VM username (default: depends on OS, e.g., 'ubuntu', 'debian'). 3-32 characters, starting with a letter or `_`; `admin`, `administrator`, `sysadmin`, `user` and `guest` are reserved. `root` configures root login (root access on, one password from `-p`, SSH key in `/root/.ssh`; `-r` must be omitted or equal `-p`)
+- `-u, --username`: VM username (default: depends on OS, e.g., 'ubuntu', 'debian'). 3-32 characters: lowercase letters, digits, `_` and `-`, starting with a letter or `_` (the same rule for root and users); `admin`, `administrator`, `sysadmin`, `user` and `guest` are reserved, and the cloud images' system accounts (such as `daemon`, `bin`, `nobody`, `sshd` or `www-data`) are refused (exit 2), since they can't log in. `root` configures root login (root access on, one password from `-p`, SSH key in `/root/.ssh`; `-r` must be omitted or equal `-p`)
 - `-p, --password`: User password (required in force mode). 4-128 characters with no line breaks (`\n`, `\r`, U+0085, U+2028, U+2029); every other character is taken literally. The user and root passwords are set once, at first boot, so a password changed later inside the VM with `passwd` is kept.
 - `-m, --memory`: Memory in MB (default: 2048)
 - `-c, --cpus`: Number of CPUs (default: 2)
 - `-d, --disk`: Disk size (default: 30G)
 - `-o, --os`: OS choice (1=Debian13, 2=Debian12, 3=Debian11, 4=Ubuntu24.04, 5=Ubuntu22.04, 6=Ubuntu20.04, 7=ArchLinux, 8=KaliLinux, 9=Fedora44)
 - `--ip`: Static IP address (e.g., 10.10.10.50) - uses DHCP if not specified
+- `--shared`: Other users' VMs may connect to this VM (see [Sharing a VM](#sharing-a-vm)); also for `create-iso`
 
 Note about multiple VMs and `--ip`:
 
@@ -88,7 +109,7 @@ Be careful to choose a base IP with enough free addresses in your subnet. If DCV
 - `--tailscale-authkey`: Tailscale auth key for automatic VPN connection (also installs Tailscale if not in `-k`)
 - `--with-ssh-key`: Enable SSH key authentication
 - `--without-ssh-key`: Disable SSH key (password only)
-- `--graphics`: Graphics mode - `vnc`, `spice` or `none` (default: auto based on OS). Admins may add options such as `vnc,listen=127.0.0.1`; for users the display always listens on `127.0.0.1`
+- `--graphics`: Graphics mode - `vnc`, `spice` or `none` (default: auto based on OS; Kali and Debian 13 need a display, so `none` is refused for them with exit 2). Admins may add options such as `vnc,listen=127.0.0.1`; for users the display always listens on `127.0.0.1`
 - `-f, --force`: Force mode (no prompts)
 
 ### Creating a VM from Custom ISO
@@ -152,7 +173,9 @@ dcvm create-iso archvm --iso /path/to/archlinux.iso \
 **How the ISO boots:** the VM boots its disk first and falls back to the ISO
 while the disk is empty. The installer runs on first boot, and when it
 reboots, the VM keeps running and boots the installed OS. The ISO stays
-attached until the VM is deleted; backups and restored copies leave it out.
+attached until the VM is deleted. Backups leave it out; restoring the VM in
+place attaches its staged copy (`installer.iso`) again, a restored copy under
+another name has none.
 
 **Connecting to Installer:**
 ```bash
@@ -206,8 +229,11 @@ dcvm stop myvm --force    # power it off when the guest ignores the shutdown req
 ```
 
 `start`, `stop` and `restart` need a VM name, or `--all` for every dcvm VM
-(for a user, every VM of theirs), without asking. A VM named `all` is just a
-name: `dcvm stop all` stops that VM.
+(for a user, every VM of theirs), without asking. `all` without the dashes is
+not a VM name: `dcvm stop all` fails instead of stopping every VM. With
+`--all`, a VM another command is using (a backup copying its disk, say) is
+skipped and named, and the command exits 1; run it again once that command is
+done.
 
 ### Restarting a VM
 
@@ -231,8 +257,13 @@ VMs in the port mappings file.
 
 ```bash
 dcvm delete myvm
-dcvm delete --all    # every dcvm VM; asks you to type yes and a random number
+dcvm delete myvm --yes --json   # {"api":1,"name":"myvm","deleted":true}
+dcvm delete --all    # every dcvm VM (admin only); asks you to type yes and a random number
 ```
+
+With `--json`, a VM that doesn't exist (for a user: that isn't theirs) prints
+`"deleted": false` and exits 0, so a delete retried after a lost answer
+doesn't fail. Without `--json` it stays an error (`not-found`, exit 1).
 
 > [!WARNING]
 > `dcvm delete <vm>` does not ask for confirmation. It stops the VM and removes
@@ -242,7 +273,63 @@ dcvm delete --all    # every dcvm VM; asks you to type yes and a random number
 > with its disk, without its forwards and lease, and delete exits 1 with
 > libvirt's reason.
 
+```bash
+dcvm protect myvm      # delete and restore refuse it
+dcvm unprotect myvm
+```
+
+Protection doesn't stop the VM's TTL.
+
+### Time to live
+
+```bash
+dcvm ttl myvm            # when it expires (or never)
+dcvm ttl myvm 2h         # expires 2 hours from now, whatever it was before
+dcvm ttl myvm off        # never expires
+dcvm ttl myvm 3d --json  # {"api":1,"name":"myvm","expires":1767225600}
+```
+
+The duration is `90m`, `2h` or `3d` (at most 3650d), counted from now, so an
+agent or CI job renews its lease by running the same command again. A VM
+created without `--ttl` gets one this way too. `expires` is a Unix time, or
+`null` when the VM never expires; `dcvm info` shows it as well.
+
+`dcvm-reaper.timer` deletes an expired VM within 5 minutes, even when it is
+protected: `protect` guards against a manual `delete` or `restore`, not
+against the TTL. When another command holds the VM, the reaper waits for it
+(up to 330 seconds, else until the next run) and deletes the VM once it
+ends, unless a renewal finished first. `sudo dcvm reap` runs the same check
+at once; it takes no arguments.
+
+Once a VM's TTL has ended, users and admins can still renew it (`dcvm ttl`),
+look at it (`dcvm info`) or delete it. Commands that work on it through the
+dcvm service, such as `start`, `stop`, `backup`, `share` or `network ports`,
+are refused with `denied` (exit 77) until it is renewed, and so is running
+the same `create` again. `dcvm exec`, `ssh` and `cp` still reach a running
+VM until the reaper deletes it. Root is not refused.
+
+Users can do this on their own VMs. When an admin sets `max_ttl` in
+`/etc/dcvm/limits.conf`, a user's renewal is capped at it and `off` is
+refused (see [users.md](users.md#quotas)).
+
+### Sharing a VM
+
+```bash
+dcvm share myvm      # every user's VMs may connect to myvm
+dcvm unshare myvm    # only VMs of its owner again (the default)
+```
+
+VMs of different owners can't reach each other on the dcvm network; a
+user's own VMs, and root's, can. A shared VM accepts connections from every
+VM, but it still can't open connections to other users' VMs. Users can
+share their own VMs; `dcvm info` shows whether a VM is shared. Details:
+[Isolation between owners](networking.md#isolation-between-owners).
+
 ## Network Management
+
+`dcvm network` itself, `network ports setup` and `network dhcp` are for admins
+(root or `dcvm-admin`). Users have `network ports add`, `remove` and `show` and
+`network vnc` for their own VMs; see [Users](users.md#what-a-user-can-do).
 
 ### View Network Information
 
@@ -255,6 +342,10 @@ Shows:
 - Bridge status
 - VM IP addresses
 - DHCP leases
+
+`dcvm network show`, `status` and `leases` take no arguments, and
+`dcvm network ip-forwarding` takes only `on`, `off` or `show`; anything else
+exits 2.
 
 ### Setup Port Forwarding
 
@@ -296,6 +387,9 @@ dcvm network vnc enable myvm
 - When you only need SSH/console access
 - To conserve VNC ports for other VMs
 
+Kali and Debian 13 need a display: `vnc disable` refuses them unless they
+also have a SPICE display (exit 2).
+
 **Note:** Disabling/enabling VNC requires the VM to be stopped. The command will offer to stop it automatically.
 
 ## Storage and Backup
@@ -325,7 +419,15 @@ dcvm backup restore myvm latest myvm-copy
 
 Restores a backup as a new VM named `myvm-copy` and leaves `myvm` as is. `backup_date` is `YYYYMMDD_HHMMSS`, `dd.mm.yyyy[-N]`, the `<vm>-dd.mm.yyyy[-N]` ID from `backup list`, `latest` or `''`. See [backups.md](backups.md#restore) for what changes in the copy.
 
+`dcvm backup list [<vm>]` shows two IDs for each backup. ID
+(`<vm>-dd.mm.yyyy-N`) numbers the backups of one day, so it changes when an
+earlier backup of that day is deleted. STABLE ID (`YYYYMMDD_HHMMSS`) never
+changes; use it in scripts.
+
 ### Base images and `dcvm doctor`
+
+`template download` and `doctor` are for admins; users can run `template list`
+and `template status`.
 
 ```bash
 dcvm template download ubuntu-24.04-server-cloudimg-amd64.img -f   # newest build; VMs move onto it
@@ -342,10 +444,14 @@ running ones the next time dcvm stops, restarts or backs them up. See
 
 ### Storage check
 
+For admins only.
+
 ```bash
 dcvm storage           # same as storage-cleanup
 dcvm storage-cleanup   # also run hourly by datacenter-storage.timer
 ```
+
+It takes no arguments (exit 2 otherwise).
 
 Connects over SSH to each running VM root created (users' VMs are skipped:
 root's key is not in them) and prints its root file system
@@ -400,6 +506,9 @@ dcvm cp ./app web:/home/ubuntu/app     # to the VM (folders too)
 dcvm cp web:/var/log/syslog .          # from the VM
 ```
 
+A local path with a colon needs `./` or a full path in front
+(`./a:b.txt`); otherwise dcvm reads the part before the colon as a VM name.
+
 ### Using SCP
 
 ```bash
@@ -421,7 +530,7 @@ sftp ubuntu@<vm-ip>
 If you enabled the NFS share when installing (the installer asks; the default
 is no), VMs mount `$DATACENTER_BASE/nfs-share` at `/mnt/shared`. Every user
 of every VM reads and writes there as one unprivileged account (`dcvm-nfs`),
-so any VM can change or delete any file in it. On the host the folder
+so any VM can change or delete any file in it, also across users. On the host the folder
 belongs to `dcvm-nfs` with mode 700, so no other host user can read it. Read [Security](security.md#network-exposure) before
 enabling it.
 
@@ -624,6 +733,8 @@ For advanced topics, see:
 
 ## Updating DCVM
 
+For admins only.
+
 ### Check for Updates
 
 ```bash
@@ -652,22 +763,18 @@ back.
 
 ## Uninstalling DCVM
 
-To completely remove DCVM from your system:
+For admins only.
 
 ```bash
 dcvm uninstall
 ```
 
 > [!WARNING]
-> **Uninstalling DCVM is destructive and cannot be undone.** `dcvm uninstall` asks for confirmation first, then will:
->
-> - **Permanently delete every DCVM VM** (all VMs attached to the dcvm network, `datacenter-net` by default), including their disks under the install directory. Disks or ISOs a VM uses from elsewhere on the host are left in place.
-> - **Remove the entire `DATACENTER_BASE` directory** (`rm -rf "$DATACENTER_BASE"`), which includes **all VM backups** stored in `$DATACENTER_BASE/backups`.
-> - Remove the dcvm network, port-forwarding rules, DHCP leases, the storage service, the `dcvm` command/libraries, and `/etc/dcvm-install.conf`.
-> - Delete `/var/log/datacenter-startup.log`.
-> - Remove `alias dcvm` and `dcvm-completion.sh` lines from `~/.bashrc`, `~/.zshrc`, `~/.bash_profile`, and `~/.profile` (leaving `.bak` copies), and remove the bash completion scripts.
->
-> To keep a VM, either detach it from the dcvm network before uninstalling (uninstall only deletes VMs attached to it), or save its definition (`virsh dumpxml <vm>`) and copy its disk images off the host. Copy any backups you want out of `$DATACENTER_BASE/backups`.
+> **Uninstalling is destructive and cannot be undone.** After a confirmation it
+> deletes every VM on the dcvm network with its disks, and the whole
+> `DATACENTER_BASE` folder with **all backups**. Copy out what you want to
+> keep first. What it removes and what it leaves is listed in
+> [Installation › Uninstallation](installation.md#uninstallation).
 
 ## Getting Help
 
@@ -675,10 +782,12 @@ dcvm uninstall
 # General help
 dcvm help
 
-# Command-specific help
+# Command-specific help (shows help only, never runs the command)
 dcvm create --help
-dcvm create-iso --help
-dcvm self-update --help
+dcvm network ports --help
+
+# A short guide for AI agents
+dcvm help agents
 ```
 
 ## Next Steps

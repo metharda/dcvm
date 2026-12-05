@@ -6,8 +6,18 @@ This guide explains DCVM networking and how to operate it.
 - Default libvirt NAT network: name `datacenter-net`, bridge `virbr-dc`, CIDR `10.10.10.0/24`.
 - Host IP on the bridge: `10.10.10.1`.
 - DHCP range: `10.10.10.10` – `10.10.10.200` (dnsmasq, run by libvirt).
+  dnsmasq hands out leases by MAC and ignores the DHCP client-id
+  (`dhcp-ignore-clid`), so a VM can no longer get and use several addresses
+  by sending different client-ids. Networks created before 1.0 get the
+  option in their saved config at `self-update`, so it applies from the
+  network's next start (a reboot): restarting the network would cut every VM
+  off. It needs dnsmasq 2.81 or later; with an older one (Ubuntu 20.04
+  without updates) dcvm leaves it out and warns; after a dnsmasq upgrade,
+  `sudo dcvm self-update --force` adds it.
 - VMs reach the internet through NAT on the host. Nothing outside the host
   can reach a VM until you [forward a port](#port-forwarding).
+- VMs of different owners can't reach each other; a user's own VMs can
+  ([Isolation between owners](#isolation-between-owners)).
 
 See also: [Architecture](architecture.md#networking) ·
 [Security](security.md#network-exposure)
@@ -40,9 +50,124 @@ dcvm create myvm -f -p password123 --ip 10.10.10.50
   DHCP range; `dcvm delete` removes the reservation. VMs created by older
   versions have no reservation: prefer addresses outside the DHCP range (`.2`-`.9` or
   `.201`-`.254`) for them.
+- While a create is claiming an address, another create naming the same one
+  is refused; run it again once the first is done.
 
 ### Custom ISO VMs
 For custom ISO installations, static IP is noted during creation but must be configured manually inside the VM during OS installation.
+Set the same address you gave with `--ip`: the VM's network filter lets it
+use only that address, or one the host's DHCP leased to it. A guest
+configured by hand without `--ip` has no network; use DHCP in it instead.
+
+## Isolation between owners
+
+Every VM's network card carries a libvirt network filter (`virsh
+nwfilter-list` shows dcvm's eight, all named `dcvm-*`). With it:
+
+| From \ to | the host | own VMs | other owners' VMs | a shared VM |
+| :--- | :--- | :--- | :--- | :--- |
+| a VM | yes (host firewall decides) | yes | no (not even ARP) | yes |
+| a shared VM | yes | yes (its owner's) | only replies to their connections | yes |
+| the host, port forwards | | yes | yes | yes |
+
+Root's VMs are one owner; each admin and each user is another. Every VM is
+also held to its own MAC and IP (from `--ip`, else from its DHCP lease),
+receives only frames addressed to its own MAC plus broadcasts and
+multicasts, and everything but IPv4 and ARP is dropped, IPv6 included.
+
+```bash
+dcvm share web       # every user's VMs may connect to web
+dcvm unshare web     # only its owner's again (the default)
+dcvm create web -f -p "$VM_PASSWORD" --shared
+```
+
+`dcvm info <vm>` shows whether a VM is shared (`"shared"` in `--json`).
+Every change works out the filters of all VMs, one change at a time; changes
+that queue up behind a running one are applied together. `share` and
+`unshare` change only that VM's own filter and `dcvm-shared-arp`, the list of
+shared VMs' MACs, which libvirt swaps in without a gap. On some hosts (Arch
+Linux with libvirt 12.10) libvirt re-applies every VM's filter when that list
+changes, so a share or unshare takes about a minute with a few VMs. Connections that other users' VMs opened to a shared VM
+end when it is unshared. If the VM's own
+filter can't be updated, `share` and `unshare` fail (exit 1) but keep the
+choice: the next update of the filters (anyone's `create`, `share` or
+`restore`, running the command again, or `sudo dcvm doctor --fix`) applies
+it. When only other VMs' filters fail, the command succeeds with a warning
+(admins see those VMs' names). While libvirt swaps a running VM's filter,
+dcvm's `bridge dcvm` table drops that VM's traffic for as long as libvirt
+needs: from about a second to tens of seconds, depending on libvirt and the
+host (about 25 seconds on a Fedora host whose reverse DNS lookups time out).
+When an owner creates a VM, their other running VMs pause one after another.
+The guest keeps its link and its DHCP lease. Without dcvm's tables its network link is down instead; a
+link that was already down (cut by an admin or by `dhcp renew`) stays
+down.
+
+**Requirements.** libvirt's nwfilter driver with its standard filters
+(`clean-traffic`; package `libvirt-daemon-config-nwfilter` on Debian, Ubuntu
+and Fedora), `ebtables`, and bridge filtering on dcvm's bridge:
+`/sys/class/net/virbr-dc/bridge/nf_call_iptables` set to 1. A udev rule,
+`/etc/udev/rules.d/90-dcvm-bridge.rules`, sets it each time the bridge is
+created (boot, `virsh net-start`, `dcvm network restart`) by running
+`/etc/dcvm/bridge-netfilter`; the installer, `self-update` and
+`dcvm doctor --fix` also set it on the bridge that is up. Only root may be
+able to change that script and its folder, as udev runs it as root: doctor
+reports a folder or script owned by another user, writable by a group or
+others, or a symlink. The script also loads `br_netfilter` if nothing has.
+Loading it turns the host-wide switches (`net.bridge.bridge-nf-call-iptables`,
+`-ip6tables`, `-arptables`) on, which would send every bridge's traffic
+through iptables; when it was dcvm that loaded the module, the script turns
+them back off, unless the host's own sysctl.d sets them. When something else
+loaded it first (Docker does, and sets `bridge-nf-call-iptables=1` itself),
+dcvm leaves them alone. Without bridge filtering only the address checks
+work, and traffic between owners passes. `sudo dcvm doctor` checks all of it
+("VM isolation") and `--fix` sets it up and re-applies every VM's filter.
+libvirt checks only the host-wide switch, so its journal may say "To enable
+iptables filtering for the VM do 'echo 1 >
+/proc/sys/net/bridge/bridge-nf-call-iptables'": that is expected, and don't
+follow it, as it sends every bridge of the host through iptables.
+`br_netfilter` is deprecated upstream, but dcvm's own `inet dcvm` table also
+sees traffic between VMs only through it, and libvirt's filters stay on
+their iptables backend (`firewall_backend = "iptables"` in
+`/etc/libvirt/nwfilter.conf` where libvirt ships that file with the setting
+commented out). The tables need the `nftables` package; without it create
+and restore refuse new VMs.
+`self-update --revert` to 0.9 and `uninstall` remove the rule and the script,
+delete dcvm's nftables tables with their file
+`/etc/dcvm/isolation.nft` and the drop-in
+`/etc/systemd/system/nftables.service.d/dcvm.conf`, and set the bridge's flag
+back to 0.
+If the nwfilter package or `ebtables` is missing, the installer,
+`self-update` and `doctor --fix` leave every VM as it is and name the
+packages to install. They do the same, saying libvirt is not answering,
+while libvirt does not answer; after restarting libvirt, the installer and
+`self-update` first wait up to 5 minutes for it, as a restarted libvirt
+answers only once it applied every VM's filter again.
+
+**Upgrading from 0.9.** `dcvm self-update` puts every existing VM under its
+filter, running VMs included, without a restart. A running guest on DHCP
+keeps the address the host leased it: its filter gets that address until
+the VM's next start, or until a later filter change finds that lease
+expired, so libvirt needn't learn it. Only a guest with no known
+lease has its link cut for 5 seconds so that it asks for one (a guest whose
+DHCP client ignores that, such as ifupdown's dhclient on Debian 11, has no
+network until its lease renews or it restarts). A VM whose guest set its
+address by hand (not from `--ip`) loses its network then. Either switch the
+guest to DHCP, or record the address it uses (outside the DHCP range,
+`.2`-`.9` or `.201`-`.254`) and re-apply the filters:
+
+```bash
+echo 'IP="10.10.10.5"' | sudo tee /srv/datacenter/config/network/<vm>.conf
+sudo chmod 600 /srv/datacenter/config/network/<vm>.conf
+sudo dcvm doctor --fix
+```
+
+**When a VM has no network.** A new or restored VM starts on the filter
+`dcvm-new`, which drops everything, until dcvm gives it its own. If that
+failed (dcvm says so), `sudo dcvm doctor --fix` repairs it.
+`virsh dumpxml <vm> | grep -A12 filterref` shows a VM's filter and its
+parameters: `DCVM_PEERS` (its owner's VMs' MACs, private VMs only), and
+`IP` or `CTRL_IP_LEARNING=dhcp`. The shared VMs' MACs are kept in one filter
+that every private VM uses: `virsh nwfilter-dumpxml dcvm-shared-arp`.
 
 ## VNC Management
 
@@ -59,7 +184,8 @@ When VNC is enabled (either by default for those OS types or via `--graphics vnc
   `dcvm network vnc enable`), whether root or a user sets them up, because
   any local account could otherwise connect to `127.0.0.1`. The create output
   (and `"display_password"` in its JSON) shows it; `dcvm network vnc status
-  <vm>` shows it again to root and the VM's owner
+  <vm>` shows it again to the VM's owner, root and dcvm admins (admins are
+  trusted operators and see every user's)
 - This is a security feature to prevent unauthorized access
 
 ### Graphics Mode During Creation
@@ -73,6 +199,9 @@ dcvm create myvm -f -p pass123 --graphics vnc,listen=127.0.0.1
 # Headless mode (no VNC, console only)
 dcvm create myvm -f -p pass123 --graphics none
 ```
+
+Kali and Debian 13 need a display: `--graphics none` is refused for them
+(`invalid-argument`, exit 2); use `vnc` or `spice`.
 
 By default, DCVM automatically selects the graphics mode:
 - **Kali Linux and Debian 13**: VNC enabled (required for graphical installers)
@@ -93,7 +222,7 @@ dcvm network vnc enable <vm_name>
 dcvm network vnc disable <vm_name>
 ```
 
-**Note:** Disabling VNC frees up system resources and potential attack surfaces. Use `dcvm console <vm_name>` for text-based access when VNC is disabled.
+**Note:** Disabling VNC frees up system resources and potential attack surfaces. Use `dcvm console <vm_name>` for text-based access when VNC is disabled. Kali and Debian 13 VMs need a display, so `vnc disable` refuses them unless they also have a SPICE display (`invalid-argument`, exit 2).
 
 ## Port Forwarding
 
@@ -106,8 +235,9 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
     network the next pair of host ports, starting at 2221 (to the VM's port
     22) and 8081 (to port 80). Run it again after starting or adding VMs.
     Ports something on the host already listens on are skipped.
-    `SSH_PORT_START` and `HTTP_PORT_START` in the environment change the
-    starting ports; dcvm uses 79 SSH and 99 HTTP ports from there.
+    `SSH_PORT_START` and `HTTP_PORT_START` in the environment of root or an
+    admin (1024 to 65000) change the starting ports; dcvm uses 79 SSH and 99
+    HTTP ports from there.
     ```bash
     dcvm network ports setup
     ```
@@ -137,12 +267,24 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
     dcvm network ports apply
     ```
 
+5.  **Reserved addresses:**
+    A forward leads to an address, so while a VM has forwards dcvm reserves
+    that address for the VM's MAC in the network's DHCP (`ip-dhcp-host`, as
+    for `--ip`). Once the VM stops and its lease runs out, dnsmasq still
+    won't give the address to another VM, which would then receive the
+    forwarded traffic. `ports remove` and `dcvm delete` drop the reservation
+    (a `--ip` VM keeps its own); `ports clear` keeps it, since the mappings
+    stay. `dcvm self-update` to 1.0 reserves the addresses of existing
+    forwards, and warns about a forward whose address another VM holds by
+    then (`dcvm network ports setup` gives that VM's forwards its new
+    address).
+
 ### Firewalls
 
 - **libvirt's firewall backend:** dcvm's forwards are iptables rules. Where
   libvirt uses nftables for its networks (the default on Fedora and Arch),
   it rejects forwarded connections to VMs in its own table, and no iptables
-  rule can let them through. The installer therefore sets
+  rule can let them through. The installer and `self-update` therefore set
   `firewall_backend = "iptables"` in `/etc/libvirt/network.conf`, as libvirt
   already does on Debian and Ubuntu. If that setting is lost (for example by
   a libvirt upgrade), `ports test` and `dcvm doctor` say so.
@@ -150,6 +292,21 @@ DCVM provides a robust port forwarding system to expose VM services to the host 
   example after a package update), above the forwards. Run
   `dcvm network ports apply` afterwards; after a reboot `dcvm-boot.service`
   does it.
+- **nftables.service:** its start, restart, reload and stop flush the whole
+  ruleset, the forwards included (Fedora's start flushes nothing). When
+  dcvm's own tables are gone (a saved ruleset that holds them hides the
+  flush: see docs/security.md), dcvm's drop-in loads them again at once and
+  starts `dcvm-boot.service`, which restarts the libvirt daemon whose rules
+  are gone (with the modular daemons `virtnetworkd` for the network's rules,
+  `virtnwfilterd` for the VMs' filters), waits until libvirt's rules are
+  back (up to 10 minutes; it restarts libvirt again, up to three times in
+  all, only when a daemon stopped or nftables.service flushed again
+  meanwhile), then applies the forwards again. Expect about a minute
+  without forwards, longer with many VMs on hosts where libvirt takes
+  long per filter, and on libvirt 6.0 (Ubuntu 20.04), whose stop can hang for
+  90 seconds. If libvirt's rules never come back, `dcvm-boot.service` still
+  applies the forwards once the network's own rules are back, its journal
+  says what failed and `sudo dcvm doctor` shows what is missing.
 - **firewalld** (Fedora): libvirt puts the dcvm bridge in its `libvirt`
   zone, which rejects NFS; the installer allows `nfs`, `rpc-bind` and
   `mountd` in it. Forwarded connections pass firewalld without extra rules.
@@ -241,4 +398,4 @@ rules stay.
 
 ## Tips
 - **Security:** Ensure your host firewall (ufw/iptables) permits traffic on the forwarded ports if you want external access.
-- **Persistence:** Run `dcvm network ports apply` after a host reboot or a libvirt restart if forwards stop answering (see [Firewalls](#firewalls)).
+- **Persistence:** `dcvm-boot.service` restores the forwards after a host reboot and after `nftables.service` starts, reloads or stops; run `dcvm network ports apply` after a libvirt restart if forwards stop answering (see [Firewalls](#firewalls)).

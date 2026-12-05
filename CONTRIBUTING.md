@@ -1,463 +1,139 @@
-# Contributing to DCVM
+# Contributing to dcvm
 
-Thank you for your interest in contributing to DCVM! This guide will help you understand the project structure and development workflow.
+Read [Architecture](docs/architecture.md) for how dcvm works and
+[Development](docs/development.md) for the repository layout, the workflow
+and the shared helpers. This page holds the rules a change has to follow.
+[Compatibility](docs/compatibility.md) lists what 1.x must not break, and
+[Non-goals](docs/non-goals.md) what dcvm won't take on.
 
-## Project Structure
+## Code
 
-DCVM follows a modular architecture. See [docs/architecture.md](docs/architecture.md) for how it works and [docs/development.md](docs/development.md) for the repository layout and workflow.
+- **Match the surrounding code**: naming, idiom, the way the module parses
+  its arguments, the output helpers (`ui_*`, `print_*`). No new abstraction
+  for a single use.
+- **Shared helpers go in `lib/utils/common.sh`.** Look there before writing
+  a function; a helper used by more than one script belongs there, not in a
+  copy in each script.
+- **Errors.** Fail with `die <code> <message>`, or with
+  `print_error <message> <code>` and a return, using the error codes in
+  [Compatibility](docs/compatibility.md#error-codes); the code decides the
+  exit status and the `--json` error envelope. Add a code only when none
+  fits, and then list it in compatibility.md, in the status tables of
+  `common.sh`, `dcvm-server.py` and `dcvm-client.py`, and in the test.
+- **Stable surfaces only grow.** Command names, flags, `--json` fields, exit
+  statuses, error codes, config keys, the on-disk layout and the socket
+  protocol may gain things in 1.x, never lose or change them. Human output is
+  not stable.
+- **Untrusted input.** Everything a guest or a non-root caller controls (VM
+  names, guest-reported addresses, archive contents, paths) is validated at
+  the boundary with the `validate_*` helpers; root never follows a path a
+  user can swap.
+- **virsh options go before `--`.** After `--` virsh takes every word as
+  data, so `virsh domifaddr -- "$vm" --source lease` silently ignores
+  `--source`. Write `virsh domifaddr --source lease -- "$vm"`.
+- **Bash 5.1.** Code must parse and run on bash 5.1 (Ubuntu 22.04, Debian
+  12). For example, a one-line `case ... esac` inside `$( )` doesn't parse
+  there.
 
-## Development Setup
-
-### Prerequisites
-
-- Linux system (Ubuntu 20.04+, Debian 11+)
-- KVM/QEMU virtualization support
-- Root/sudo access
-- Git
-
-### Clone and Setup
-
-```bash
-git clone https://github.com/metharda/dcvm.git
-cd dcvm
-```
-
-## Code Organization
-
-### Adding New Features
-
-1. **Determine the correct location:**
-   - Core VM operations → `lib/core/`
-   - Network features → `lib/network/`
-   - Storage/backup → `lib/storage/`
-   - Utilities → `lib/utils/`
-
-2. **Create your script:**
-   ```bash
-   # Example: Adding a new network feature
-   touch lib/network/my-feature.sh
-   chmod +x lib/network/my-feature.sh
-   ```
-
-3. **Script template:**
-   ```bash
-   #!/bin/bash
-   #
-   # Description of what this script does
-   #
-
-   set -euo pipefail
-
-   # Source common utilities
-   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-   source "$SCRIPT_DIR/../utils/common.sh"
-
-   # Load configuration
-   load_dcvm_config
-
-   # Your code here
-   main() {
-       print_info "Starting my feature..."
-       # Implementation
-       print_success "Feature completed!"
-   }
-
-   main "$@"
-   ```
-
-4. **Add route in `dcvm`:**
-   ```bash
-   # In the case statement
-   my-feature)
-       exec "$LIB_DIR/network/my-feature.sh" "$@"
-       ;;
-   ```
-
-5. **Update documentation:**
-   - Add command to `docs/usage.md`
-   - Create example in `docs/examples/` if needed
-   - Update README.md if it's a major feature
-
-## Coding Standards
-
-### Bash Best Practices
-
-1. **Use strict mode:**
-   ```bash
-   set -euo pipefail
-   ```
-
-2. **Quote variables:**
-   ```bash
-   # Good
-   echo "$variable"
-
-   # Bad
-   echo $variable
-   ```
-
-3. **Use functions:**
-   ```bash
-   my_function() {
-       local param="$1"
-       # Implementation
-   }
-   ```
-
-4. **Error handling:**
-   ```bash
-   if ! some_command; then
-       print_error "Command failed"
-       return 1
-   fi
-   ```
-
-5. **Use common utilities:**
-   ```bash
-   # Instead of echo
-   print_info "Information message"
-   print_success "Success message"
-   print_warning "Warning message"
-   print_error "Error message"
-
-   # Instead of manual checks
-   require_root
-   check_dependencies virsh qemu-img
-   validate_vm_name "$name"
-   ```
-
-### File Naming
-
-- Use lowercase with hyphens: `my-script.sh`
-- Be descriptive: `setup-port-forwarding.sh`
-- Use `.sh` extension for shell scripts
-
-### Comments
+A new script under `lib/` starts like the others:
 
 ```bash
-# Single-line comment
+#!/usr/bin/env bash
 
-# Multi-line comment explaining
-# complex logic or important notes
-# about the implementation
-
-#
-# Section header for major parts
-#
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../utils/common.sh"
 ```
 
-## Testing
+and its `main` answers `--help` (`wants_help`, `ui_help`) before it calls
+`load_dcvm_config` or changes anything. A new command also needs a route and
+a line in `show_usage` in `dcvm`, and bash completion in
+`lib/utils/dcvm-completion.sh`.
 
-### Manual Testing
+## Comments
+
+Only a one-line comment, and only for a "why" the code can't show: a
+security reason, a tool or libvirt quirk, an ordering constraint.
 
 ```bash
-# Run a library script from your clone directly
-bash lib/core/your-script.sh
-
-# Test through main CLI (see the warning below if DCVM is installed)
-./dcvm your-command
+# dcvm ssh/exec/cp connect to this address; a guest agent could name another VM's.
+ip=$(get_vm_ip_trusted "$vm")
 ```
 
-### Warning: `./dcvm` from a clone may run the installed code
+No function descriptions that restate the name, no file headers, no section
+banners, no narration of what the next line does, and no comment longer than
+one line. If it needs a paragraph, it belongs in a doc or the commit message.
 
-When `./dcvm` starts, it checks for `/etc/dcvm-install.conf`. If that file
-exists (any machine where DCVM is installed), `./dcvm` sources it and sets
-`LIB_DIR` to `${DCVM_LIB_DIR:-/usr/local/lib/dcvm}`. It then runs the installed
-scripts under `/usr/local/lib/dcvm`, not the `lib/` directory of your clone,
-unless you override `DCVM_LIB_DIR`.
+## Checks
 
-The installer never writes `DCVM_LIB_DIR` into `/etc/dcvm-install.conf`, so an
-environment variable you set survives `source` and overrides the default. To
-test your working copy on a machine with DCVM installed:
+Run these before you push. CI runs the same, but GitHub's shellcheck is newer
+than most distributions' and flags things a local one doesn't, and the other
+way round, so run the local one too:
 
 ```bash
-DCVM_LIB_DIR="$PWD/lib" ./dcvm your-command
-sudo DCVM_LIB_DIR="$PWD/lib" ./dcvm your-command
+shfmt -i 2 -d dcvm $(git ls-files -- '*.sh')
+shellcheck -S error dcvm $(git ls-files -- '*.sh')
+python3 -m py_compile lib/server/*.py
+bash lib/utils/test-suite.sh --quick      # no root, no VMs; what CI runs
 ```
 
-You can also run a changed script directly, e.g. `bash lib/core/create-vm.sh ...`
-or `bash lib/network/network-manager.sh ...`. Note that most library scripts call
-`load_dcvm_config`, which exits if `/etc/dcvm-install.conf` is missing. Commands
-that only need the entry point (such as `dcvm version` and `dcvm help`) do not
-load that config.
+`shfmt -i 2 -w` rewrites files in place. Note that shfmt 3.8 drops a
+leading `(` from case patterns.
 
-### Repository Test Suite
+## Tests
 
-`lib/utils/test-suite.sh` is the project's test runner. Supported options:
+Every new behaviour or fix comes with a test in `lib/utils/test-suite.sh`,
+in its existing style: stub `virsh`, `iptables` and the like, one
+`log_test PASS`/`FAIL` per behaviour, registered next to similar tests. A
+test must fail when the change is reverted, and must pass as a non-root user
+on a machine without `/etc/dcvm-install.conf` (CI runs it that way). For
+changes the suite can't cover (libvirt, the network, real VMs), say in the
+pull request how you tested them on a host.
 
-| Flag | What it runs |
-|------|--------------|
-| `--quick` | Syntax checks, shellcheck, configuration, dependency and `common.sh` function tests. No VM creation, no root required. This is what CI runs. |
-| `--full` | Everything in the default run plus the VM lifecycle tests (create, start, stop, delete). Needs root and a working libvirt/QEMU host. |
-| `--syntax` | `bash -n` syntax checks and shellcheck only. |
-| `--unit` | `common.sh` function tests only (`validate_*`, `format_*`, `generate_*`, `print_*`, `command_exists`, `default_username`, `get_vm_username`). |
-| `--integration` | libvirt, network, storage, VM listing and VM lifecycle tests. Requires root; the lifecycle tests are skipped unless `--full` is also given. |
-| `--verbose`, `-v` | Show detailed output. |
-| `--help`, `-h` | Show usage. |
+## Testing on a host with dcvm installed
 
-With no flag, the suite runs the quick tests plus the libvirt, directory
-structure, CLI, VM listing, network, storage, mirror/template, self-update,
-fix-lock and error-handling tests.
-It does not run the VM lifecycle tests.
+On a host with `/etc/dcvm-install.conf`, `./dcvm` from a clone loads the
+*installed* libraries in `/usr/local/lib/dcvm`, not your `lib/`. Point it at
+the clone:
 
 ```bash
-# Syntax + shellcheck checks
-bash lib/utils/test-suite.sh --syntax
-
-# Quick tests (same as CI)
-bash lib/utils/test-suite.sh --quick
-
-# Full tests (root + libvirt/qemu host; creates and deletes a test VM)
-sudo bash lib/utils/test-suite.sh --full
+sudo DCVM_LIB_DIR="$PWD/lib" ./dcvm <command>
 ```
 
-Notes:
-
-- If test dependencies `openssl` or `genisoimage` are missing, the suite tries
-  to install those with `apt-get` (as root, or via `sudo`). It does not
-  auto-install `shellcheck` or `bc`.
-- Suite shellcheck uses `shellcheck --severity=error` on `lib/**/*.sh` only
-  (not the top-level `dcvm` entry point). Missing `shellcheck` skips that
-  section.
-- VM lifecycle tests (`--full`) skip silently when no templates are present
-  under `$DATACENTER_BASE/storage/templates`. The create call uses `-o 5` (Ubuntu 22.04).
-
-### Requirement: Tests for New Features
-
-All new features or behavioral changes MUST include tests demonstrating the intended behavior.
-
-- Add unit-style checks for small utilities or pure functions (see `test_common_functions` in `lib/utils/test-suite.sh`).
-- For CLI behavior, add tests that call the command non-interactively (use `-f`/`--force` where appropriate) and check the expected exit codes and output.
-- For changes that touch libvirt/network or storage and cannot run on CI-hosted runners, document how you tested them manually in the PR.
-
-Include the tests in your PR and reference them in the PR description. CI must pass for the PR to be merged.
-
-## CI Rules
-
-Every pull request goes through the GitHub Actions workflows in `.github/workflows/`:
-
-1. **Version bump required** (`version-bump.yaml`, runs on every PR). The
-   `dcvm` file must be modified, and the `Version: X.Y.Z` string in
-   `show_version()` must be higher than on the base branch. Raising the patch
-   number by at least one is enough; raising the minor or major number also
-   passes. This applies to documentation-only PRs as well. `dcvm self-update`
-   compares this string to decide whether an update is available, so a change
-   merged without a bump never reaches existing installs.
-
-   ```bash
-   # in dcvm
-   show_version() {
-     echo "dcvm - a VM manager"
-     echo "Version: X.Y.Z"   # bump this
-     ...
-   }
-   ```
-
-   The README version badge (`https://img.shields.io/badge/version-X.Y.Z-...`)
-   is static. Update it to the same `X.Y.Z` in the same PR.
-
-   If two open PRs bump to the same version, the second one to merge must be
-   rebased onto the updated `main` and bumped again. Treat that as a manual
-   rule: CI does not re-run the version check when `main` moves after your PR
-   was opened.
-
-2. **Lint** (`lint.yaml`, on PRs touching `dcvm` or `*.sh`). CI runs
-   `bash -n` and `shellcheck -S error` on `dcvm` and every tracked `*.sh`
-   file (errors fail the job; warnings are allowed). Run the same checks
-   locally before pushing:
-
-   ```bash
-   (
-     rc=0
-     while IFS= read -r -d '' f; do
-       bash -n "$f" || rc=1
-     done < <(git ls-files -z -- dcvm '*.sh')
-     git ls-files -z -- dcvm '*.sh' | xargs -0 shellcheck -S error || rc=1
-     exit "$rc"
-   )
-   ```
-
-3. **Formatting** (`format.yaml`, on PRs touching `dcvm` or `*.sh`). CI runs
-   `shfmt -i 2 -d` (check-only diff, read-only permissions, no automatic
-   commits). Format locally with `shfmt -i 2 -w` before pushing so the check
-   stays green:
-
-   ```bash
-   shfmt -i 2 -w dcvm $(git ls-files -- '*.sh')
-   # or verify without writing:
-   shfmt -i 2 -d dcvm $(git ls-files -- '*.sh')
-   ```
-
-4. **Quick tests** (`test.yaml`, on PRs touching `dcvm` or `*.sh`). Runs
-   `bash lib/utils/test-suite.sh --quick` on `ubuntu-latest`, `ubuntu-22.04`
-   and in a `debian:bookworm` container.
-
-When you release, also add your changes to `CHANGELOG.md`. A release PR links
-`[X.Y.Z]` to `compare/vPREV...vX.Y.Z` and `[Unreleased]` to
-`compare/vX.Y.Z...HEAD`. Tag `vX.Y.Z` on the merge commit right after merge;
-the new links return 404 until that tag is pushed.
-
-## Documentation
-
-### Required Documentation
-
-1. **Code comments** - Explain complex logic
-2. **Function descriptions** - What each function does
-3. **Usage examples** - How to use your feature
-4. **README updates** - If it's a major feature
-
-### Documentation Guidelines
-
-- Keep language simple and clear
-- Include examples for complex features
-- Update existing docs if behavior changes
-- Add screenshots if relevant (for UI features)
-
-## Pull Request Process
-
-### Before Submitting
-
-1. Test your changes thoroughly and bump the version in `dcvm` (see [CI Rules](#ci-rules))
-2. Run `shfmt -i 2 -d` (or `-w`) and `shellcheck -S error` on changed scripts
-3. Update relevant documentation and `CHANGELOG.md`
-4. Check for conflicts with main branch
-
-### PR Template
-
-```markdown
-## Description
-Brief description of what this PR does.
-
-## Type of Change
-- [ ] Bug fix
-- [ ] New feature
-- [ ] Documentation update
-- [ ] Performance improvement
-- [ ] Code refactoring
-
-## Testing
-Describe how you tested your changes.
-
-## Documentation
-- [ ] Updated relevant documentation
-- [ ] Added examples if needed
-- [ ] Updated README if major feature
-
-## Checklist
-- [ ] Code follows project style
-- [ ] Comments added for complex logic
-- [ ] No new warnings generated
-- [ ] Tested on supported platforms
-```
-
-## Common Tasks
-
-### Adding a New VM Operation
-
-1. Create script in `lib/core/`:
-   ```bash
-   vim lib/core/my-operation.sh
-   ```
-
-2. Add route in `dcvm`:
-   ```bash
-   my-operation)
-       exec "$LIB_DIR/core/my-operation.sh" "$@"
-       ;;
-   ```
-
-3. Document in `docs/usage.md`
-
-### Adding a Configuration Option
-
-1. Document the option and how it is stored. Installed hosts keep settings in
-   `/etc/dcvm-install.conf` with these keys written by the installer:
-   `DATACENTER_BASE`, `NETWORK_NAME`, `BRIDGE_NAME`, and `NETWORK_SUBNET`.
-2. Document in `docs/installation.md`
-3. Use in scripts via `load_dcvm_config`
-
-### Creating Documentation
-
-1. Determine the right location:
-   - Installation → `docs/installation.md`
-   - Usage → `docs/usage.md`
-   - Examples → `docs/examples/`
-   - Architecture → `docs/architecture.md`; layout and workflow → `docs/development.md`
-
-2. Use clear Markdown formatting
-3. Include code examples
-4. Add to README navigation if needed
-
-## Git Workflow
-
-### Branches
-
-```bash
-# Create feature branch
-git checkout -b feature/my-feature
-
-# Create bugfix branch
-git checkout -b fix/bug-description
-```
-
-### Commits
-
-```bash
-# Use descriptive commit messages
-git commit -m "Add port forwarding for HTTPS"
-git commit -m "Fix VM deletion error handling"
-git commit -m "Update usage documentation"
-```
-
-### Commit Message Format
-
-```
-<type>: <subject>
-
-<body>
-
-<footer>
-```
-
-**Types:**
-
-- `feat:` New feature
-- `fix:` Bug fix
-- `docs:` Documentation
-- `style:` Formatting
-- `refactor:` Code refactoring
-- `test:` Tests
-- `chore:` Maintenance
-
-**Example:**
-
-```
-feat: Add automated backup scheduling
-
-- Implement cron job for daily backups
-- Add configuration options for backup schedule
-- Update backup.sh with scheduling logic
-
-Closes #123
-```
-
-## Questions?
-
-- 📖 Review [docs/architecture.md](docs/architecture.md) and [docs/development.md](docs/development.md)
-- 💬 Open a GitHub issue
-- 📧 Contact maintainers
-
-## Code of Conduct
-
-- Be respectful and inclusive
-- Provide constructive feedback
-- Help others learn and grow
-- Focus on the code, not the person
-
-## License
-
-By contributing, you agree that your contributions will be licensed under the same license as the project.
-
----
-
-Thank you for contributing to DCVM!
+Run it as root: a non-root `dcvm` hands the command to the installed
+socket service, which always runs the installed code. To test the service
+itself, install your branch (`DCVM_REPO_SLUG` / `DCVM_REPO_BRANCH`, see
+[Installation](docs/installation.md#quick-installation)).
+
+## Docs and changelog
+
+A user-visible change updates the command's `--help`,
+[docs/usage.md](docs/usage.md) and the topic doc (networking, backups, users,
+security, compatibility for stable surfaces), and adds a line to
+[CHANGELOG.md](CHANGELOG.md) under `## [Unreleased]` in `### Added`,
+`### Changed`, `### Fixed` or `### Security`, in plain user-facing words,
+ending with the issue number. Don't paste long output samples into docs:
+human output changes.
+
+## Commits
+
+- **Fixes and docs in separate commits**: code, tests and the changelog in
+  one, `docs/` changes in another.
+- **Stage only the files of that change** (`git add <paths>`, not `git add
+  -A`).
+- Message: a short imperative sentence naming the behaviour and the issue,
+  e.g. `dcvm ttl renews a VM's lease (#206)`.
+
+## Pull requests
+
+- **Version bump.** CI (`version-bump.yaml`) rejects a pull request whose
+  `Version: X.Y.Z` in `show_version()` in `dcvm` isn't higher than on `main`,
+  docs-only ones included: `dcvm self-update` compares that string, so an
+  unbumped change never reaches installed hosts. If another PR takes the
+  same version first, rebase and bump again.
+- CI also runs `bash -n`, `shellcheck -S error`, `shfmt -i 2 -d` and the
+  quick test suite on Ubuntu 22.04, the latest Ubuntu and Debian 12.
+- A release PR moves `[Unreleased]` to `[X.Y.Z]` with its compare link;
+  tag `vX.Y.Z` on the merge commit right after the merge.
+
+By contributing you agree that your contributions are licensed under the
+project's [Apache-2.0 license](LICENSE).

@@ -4,19 +4,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../utils/common.sh"
 
 show_enhanced_console() {
-  local host
+  local host rows
   host=$(get_host_ip)
-  if [ -z "$(read_port_mappings 2>/dev/null)" ]; then
+  rows=$(read_port_mappings 2>/dev/null | while read -r vm ip ssh_port http_port; do
+    [ -n "$vm" ] && vm_visible "$vm" && printf '%s\t%s\t%s\t%s\n' "$vm" "ssh -p $ssh_port $(vm_login "$vm" | grep . || echo '<user>')@$host" "http://$host:$http_port" "dcvm console $vm"
+  done)
+  if [ -z "$rows" ]; then
     print_warning "No port mappings yet. Run: $(ports_hint)"
     return 0
   fi
   ui_title "Access" "from other machines, through host $host"
-  {
-    printf 'VM\tSSH\tHTTP\tCONSOLE\n'
-    read_port_mappings | while read -r vm ip ssh_port http_port; do
-      [ -n "$vm" ] && vm_visible "$vm" && printf '%s\t%s\t%s\t%s\n' "$vm" "ssh -p $ssh_port $(vm_login "$vm" | grep . || echo '<user>')@$host" "http://$host:$http_port" "dcvm console $vm"
-    done
-  } | ui_table
+  printf 'VM\tSSH\tHTTP\tCONSOLE\n%s\n' "$rows" | ui_table
   echo -e "  ${DIM}Exit a console with Ctrl+]${NC}"
   echo ""
 }
@@ -28,12 +26,20 @@ vms_in_state() {
   done
 }
 
+# A backup or restore holds the VM's lock while it copies the disk; starting or stopping the VM then would spoil the copy.
+lock_or_skip() {
+  lock_vm_name "$1" 5 2>/dev/null && return 0
+  ui_step warn "$1" "skipped: another dcvm command is working on it; try again when it is done"
+  return 1
+}
+
 run_on_vms() {
   local title="$1" action="$2" label="$3" vms="$4" vm ok=0 n
   n=$(grep -c . <<<"$vms" || true)
   ui_title "$title" "$(plural "$n" VM)"
   while read -r vm; do
     [ -n "$vm" ] || continue
+    lock_or_skip "$vm" || continue
     if [ "$action" = start ] && ! prepare_vm_disk "$vm" "$vm"; then
       ui_step fail "$vm" "not started (base image, see above)"
       continue
@@ -91,7 +97,7 @@ start_vms() {
   local target="$1"
 
   if [ "$target" = --all ]; then
-    local vms
+    local vms rc=0
     vms=$(vms_in_state "shut off")
     if [ -z "$vms" ]; then
       echo ""
@@ -99,9 +105,14 @@ start_vms() {
       echo ""
       return 0
     fi
-    run_on_vms "Starting VMs" start "started" "$vms"
-    echo -e "  ${DIM}They boot in under a minute; then $(ports_hint) makes them reachable from other machines.${NC}"
+    run_on_vms "Starting VMs" start "started" "$vms" || rc=1
+    if read_port_mappings 2>/dev/null | awk -v vms=" $(tr '\n' ' ' <<<"$vms")" 'index(vms, " " $1 " ") { f = 1 } END { exit !f }'; then
+      echo -e "  ${DIM}They boot in under a minute; their port forwards: dcvm network ports show${NC}"
+    else
+      echo -e "  ${DIM}They boot in under a minute; then $(ports_hint) makes them reachable from other machines.${NC}"
+    fi
     echo ""
+    return $rc
   else
     if ! check_vm_exists "$target"; then
       not_found "$target"
@@ -114,7 +125,11 @@ start_vms() {
       prepare_vm_disk "$target" || return 1
       if virsh start "$target" >/dev/null; then
         print_success "$target started"
-        echo -e "  ${DIM}It boots in under a minute; then $(ports_hint "$target") makes it reachable from other machines.${NC}"
+        if read_port_mappings 2>/dev/null | awk -v vm="$target" '$1 == vm { f = 1 } END { exit !f }'; then
+          echo -e "  ${DIM}It boots in under a minute; its port forwards: dcvm network ports show${NC}"
+        else
+          echo -e "  ${DIM}It boots in under a minute; then $(ports_hint "$target") makes it reachable from other machines.${NC}"
+        fi
       else
         print_error "Failed to start VM '$target'"
         explain_failure "$target"
@@ -130,7 +145,7 @@ stop_vms() {
   local target="$1" force="${2:-false}"
 
   if [ "$target" = --all ]; then
-    local vms
+    local vms rc=0
     vms=$(vms_in_state running)
     if [ -z "$vms" ]; then
       echo ""
@@ -138,9 +153,10 @@ stop_vms() {
       echo ""
       return 0
     fi
-    run_on_vms "Stopping VMs" shutdown "shutting down" "$vms"
+    run_on_vms "Stopping VMs" shutdown "shutting down" "$vms" || rc=1
     echo -e "  ${DIM}A clean shutdown takes a few seconds; dcvm list shows when they are off.${NC}"
     echo ""
+    return $rc
   else
     if ! check_vm_exists "$target"; then
       not_found "$target"
@@ -184,10 +200,12 @@ restart_vms() {
     local vm
     while read -r vm; do
       [ -n "$vm" ] || continue
+      lock_or_skip "$vm" || { rc=1 && continue; }
       if restart_vm "$vm"; then ui_step ok "$vm" "restarting"; else ui_step fail "$vm" "restart failed" && rc=1; fi
     done <<<"$running"
     while read -r vm; do
       [ -n "$vm" ] || continue
+      lock_or_skip "$vm" || { rc=1 && continue; }
       if prepare_vm_disk "$vm" "$vm" && virsh start "$vm" >/dev/null 2>&1; then ui_step ok "$vm" "was off, started"; else ui_step fail "$vm" "not started" && rc=1; fi
     done <<<"$stopped"
     echo -e "  ${DIM}They boot in under a minute; then $(ports_hint) makes them reachable from other machines.${NC}"
@@ -223,8 +241,8 @@ show_vm_table() {
   local vm state ip vcpu mem owner total=0 running=0 others=0 json="${1:-}"
   local rows
   if ! virsh list --all --name >/dev/null 2>&1; then
-    print_error "libvirt is not answering (virsh list failed); an admin can check: dcvm doctor"
-    return 1
+    print_error "libvirt is not answering (virsh list failed); an admin can check: dcvm doctor" libvirt-unavailable
+    return "$(error_status libvirt-unavailable)"
   fi
   rows=$(
     printf 'NAME\tOWNER\tSTATE\tIP\tVCPU\tMEMORY\n'
@@ -241,7 +259,7 @@ show_vm_table() {
     done < <(virsh list --all --name 2>/dev/null)
   )
   if [ "$json" = --json ]; then
-    awk -F'\t' 'NR > 1 { sub(/ MB$/, "", $6); printf "%s{\"name\":\"%s\",\"owner\":\"%s\",\"state\":\"%s\",\"ip\":%s,\"vcpus\":%s,\"memory_mb\":%s}", (n++ ? "," : "["), $1, $2, $3, ($4 == "" ? "null" : "\"" $4 "\""), ($5 == "" ? "null" : $5), ($6 == "" ? "null" : $6) } END { print (n ? "]" : "[]") }' <<<"$rows"
+    awk -F'\t' -v api="$DCVM_API" 'NR > 1 { sub(/ MB$/, "", $6); printf "%s{\"api\":%s,\"name\":\"%s\",\"owner\":\"%s\",\"state\":\"%s\",\"ip\":%s,\"vcpus\":%s,\"memory_mb\":%s}", (n++ ? "," : "["), api, $1, $2, $3, ($4 == "" ? "null" : "\"" $4 "\""), ($5 == "" ? "null" : $5), ($6 == "" ? "null" : $6) } END { print (n ? "]" : "[]") }' <<<"$rows"
     return 0
   fi
   total=$(($(echo "$rows" | grep -c .) - 1))
@@ -264,10 +282,13 @@ show_vm_table() {
 
 show_enhanced_status() {
   show_vm_table
-  if virsh net-list 2>/dev/null | grep -q " $NETWORK_NAME .*active"; then
-    ui_step ok "Network" "$NETWORK_NAME active, ${NETWORK_SUBNET:-10.10.10}.0/24, bridge $BRIDGE_NAME"
-  else
-    ui_step fail "Network" "$NETWORK_NAME is not active (dcvm network start)"
+  # Users see only their own VMs and forwards; the host's network is an admin's view.
+  if [ "$(caller_role)" != user ]; then
+    if virsh net-list 2>/dev/null | grep -q " $NETWORK_NAME .*active"; then
+      ui_step ok "Network" "$NETWORK_NAME active, ${NETWORK_SUBNET:-10.10.10}.0/24, bridge $BRIDGE_NAME"
+    else
+      ui_step fail "Network" "$NETWORK_NAME is not active (dcvm network start)"
+    fi
   fi
   local n
   n=$(read_port_mappings 2>/dev/null | while read -r vm _; do vm_visible "$vm" && echo "$vm"; done | grep -c . || true)
@@ -286,7 +307,7 @@ dcvm list | status | start | stop | restart | console
 
 Usage:
   dcvm list [--json]          VMs with state, IP, vCPU and memory (and owner, for admins)
-  dcvm status                 The same, plus the network and port forwards
+  dcvm status                 The same, plus port forwards (and the network, for admins)
   dcvm start <vm> | --all     Start one VM, or every dcvm VM (yours, without root)
   dcvm stop <vm> | --all      Shut down one VM, or every dcvm VM
   dcvm stop <vm> --force      Power off a VM whose guest ignores the shutdown request
@@ -320,17 +341,19 @@ main() {
     # An empty name (an unset variable) must not fall through to --all.
     if [ "$n" -ne 1 ] || [[ "${args[0]:-}" == -* ]] || { [ "$every" = false ] && [ -z "${args[0]}" ]; } ||
       { [ "$force" = true ] && [ "$every" = true ]; }; then
-      print_error "Usage: dcvm $cmd <vm> | --all$([ "$cmd" = stop ] && echo ", or dcvm stop <vm> --force")"
-      exit 1
+      die invalid-argument "Usage: dcvm $cmd <vm> | --all$([ "$cmd" = stop ] && echo ", or dcvm stop <vm> --force")"
+    fi
+    if [ "$every" = false ] && safe_vm_name "${args[0]}"; then
+      lock_vm_name "${args[0]}" || exit
     fi
     "${cmd}_vms" "${args[0]:---all}" "$force"
     ;;
   status)
-    [ $# -le 1 ] || { print_error "Usage: dcvm status (one VM: dcvm info $2)" && exit 1; }
+    [ $# -le 1 ] || die invalid-argument "Usage: dcvm status (one VM: dcvm info $2)"
     show_enhanced_status
     ;;
   list)
-    [ $# -le 2 ] && [ "${2:---json}" = --json ] || { print_error "Usage: dcvm list [--json]" && exit 1; }
+    [ $# -le 2 ] && [ "${2:---json}" = --json ] || die invalid-argument "Usage: dcvm list [--json]"
     show_vm_table "${2:-}"
     ;;
   console)
@@ -342,6 +365,7 @@ main() {
       "shut off") print_error "$2 is shut off; start it first: dcvm start $2" && exit 1 ;;
       *) print_error "$2 is $(get_vm_state "$2"), not running (dcvm info $2)" && exit 1 ;;
       esac
+      [ -t 0 ] || { print_error "dcvm console needs a terminal (without one: dcvm exec $2 <command>)" && exit 1; }
       echo -e "${DIM}Connected to $2's serial console. Exit with Ctrl+]${NC}"
       exec virsh console "$2"
     else
@@ -349,11 +373,7 @@ main() {
       exit 1
     fi
     ;;
-  *)
-    print_error "Unknown command: $1"
-    echo "Run 'dcvm help' for the list of commands"
-    exit 1
-    ;;
+  *) die invalid-argument "Unknown command: $1 (dcvm help lists the commands)" ;;
   esac
 }
 

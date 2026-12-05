@@ -22,6 +22,11 @@ DCVM_HELP=false
 case "${1:-}" in
 "" | help | -h | --help | version | -v | --version | ssh | exec | cp) ;;
 *)
+  # A bare group, or help as its subcommand, shows the group's help for every role, as dcvm template does.
+  case "$*" in
+  backup | "backup help" | "network help" | "network ports" | "network ports help" | "network dhcp" | "network dhcp help" | \
+    "network vnc" | "network vnc help" | "template help" | "mirror help") set -- "$@" --help ;;
+  esac
   if wants_help "${@:2}"; then
     DCVM_HELP=true
     case "$1:${2:-}" in
@@ -40,8 +45,17 @@ if [ "$(id -u)" -ne 0 ] && [ "$DCVM_HELP" = false ]; then
 fi
 
 show_version() {
+  if wants_help "$@"; then
+    echo "Usage: dcvm version [--json]    The version; --json adds the API level and extensions"
+    return 0
+  fi
+  [ $# -le 1 ] && [ "${1:---json}" = --json ] || die invalid-argument "Usage: dcvm version [--json]"
+  if [ "${1:-}" = --json ]; then
+    printf '{"api":%s,"version":"%s","extensions":["dry-run","ttl"]}\n' "$DCVM_API" "$(show_version | sed -n 's/^Version: //p')"
+    return
+  fi
   echo "dcvm - a VM manager"
-  echo "Version: 0.9.13"
+  echo "Version: 1.0.0"
   echo "https://github.com/metharda/dcvm"
 }
 
@@ -62,6 +76,8 @@ VMs:
   info <vm> [--json]            State, IP, login user, owner of one VM
   ssh | exec | cp               Use a VM over SSH with your key (dcvm ssh --help)
   protect | unprotect <vm>      Refuse delete and restore until unprotected
+  share | unshare <vm>          Let other users' VMs connect to a VM, or only yours (default)
+  ttl <vm> [2h|off]             Show, renew from now or remove a VM's expiry (--json)
 
 Network:
   network                       Network, DHCP leases, static IPs and port forwards
@@ -82,7 +98,7 @@ System:
   owner <vm> <user>             Hand a VM to another user (admins)
   whoami                        Your dcvm user and role
   uninstall                     Remove dcvm, its VMs and data
-  version                       Show the version
+  version [--json]              Show the version (--json: version, API level, extensions)
   help agents                   A short guide for AI agents using dcvm
 
 Examples:
@@ -93,6 +109,26 @@ Examples:
 
 Docs: https://github.com/metharda/dcvm
 EOF
+}
+
+# The command and its subcommands, as the server's SUBCOMMANDS walk names them.
+command_name() {
+  local name=$1 a subs
+  shift
+  for a in "$@"; do
+    [ "$a" != --json ] || continue
+    case "$name" in
+    network) subs="show info status start stop restart leases bridge ip-forwarding ipfwd config ports dhcp vnc" ;;
+    "network ports") subs="setup show add remove rules apply clear test" ;;
+    "network dhcp") subs="show clear cleanup renew files" ;;
+    template | mirror) subs="list check best download status verify" ;;
+    backup) subs="create list delete restore export import ssh-setup troubleshoot" ;;
+    *) break ;;
+    esac
+    [[ " $subs " == *" $a "* ]] || break
+    name+=" $a"
+  done
+  echo "$name"
 }
 
 route_command() {
@@ -133,7 +169,7 @@ route_command() {
   fix-lock)
     exec "$LIB_DIR/utils/fix-lock.sh" "$@"
     ;;
-  info | whoami | protect | unprotect | reap | user | owner)
+  info | whoami | protect | unprotect | share | unshare | ttl | reap | user | owner)
     exec "$LIB_DIR/core/access.sh" "$command" "$@"
     ;;
   ssh | exec | cp)
@@ -149,20 +185,20 @@ route_command() {
     exec "$LIB_DIR/installation/uninstall-dcvm.sh" "$@"
     ;;
   version | -v | --version)
-    show_version
+    show_version "$@"
     ;;
   help | -h | --help)
-    if [ "${1:-}" = agents ]; then
-      cat "$LIB_DIR/agents.md"
-    else
-      show_usage
-    fi
+    case "$#:${1:-}" in
+    0: | 1:-h | 1:--help) show_usage ;;
+    1:agents) cat "$LIB_DIR/agents.md" ;;
+    *) die invalid-argument "Usage: dcvm help [agents]   (a command's own help: dcvm <command> --help)" ;;
+    esac
     ;;
   *)
-    print_error "Unknown command: $command"
+    print_error "Unknown command: $command" invalid-argument
     echo ""
     show_usage
-    exit 1
+    exit 2
     ;;
   esac
 }
@@ -173,9 +209,19 @@ main() {
     exit 0
   fi
 
-  local command="$1"
+  local command="$1" a
   shift
 
+  for a in "$@"; do
+    [ "$a" = -- ] && break
+    [ "$a" = --json ] || continue
+    case "$command" in
+    create | create-iso | delete | info | list | ttl | whoami | version | -v | --version) json_run route_command "$command" "$@" ;;
+    # Any other command would run and answer in text, which a --json caller can't read.
+    *) json_run die invalid-argument "dcvm $(command_name "$command" "$@") has no --json output" ;;
+    esac
+    exit
+  done
   route_command "$command" "$@"
 }
 main "$@"

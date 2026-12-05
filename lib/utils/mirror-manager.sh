@@ -809,9 +809,9 @@ main() {
         mirror_table "$img"
       done
     elif [ -z "$target" ]; then
-      print_error "Image name required: dcvm template check <image> (or -a for all)"
+      print_error "Image name required: dcvm template check <image> (or -a for all)" invalid-argument
       echo -e "  ${DIM}Images: dcvm template list${NC}"
-      exit 1
+      exit "$(error_status invalid-argument)"
     else
       ui_title "Mirror check" "$target"
       mirror_table "$target" || exit 1
@@ -828,8 +828,7 @@ main() {
       } | ui_table
       echo ""
     elif [ -z "$target" ]; then
-      print_error "Image name required: dcvm template best <image> (or -a for all)"
-      exit 1
+      die invalid-argument "Image name required: dcvm template best <image> (or -a for all)"
     else
       local best
       if ui_run "Testing mirrors" select_best_mirror "$target" && best=$(tail -1 "$UI_RUN_LOG") && [ -n "$best" ]; then
@@ -863,9 +862,9 @@ main() {
     fi
 
     if [ -z "$target" ]; then
-      print_error "Image name required: dcvm template download <image> [--force]"
+      print_error "Image name required: dcvm template download <image> [--force]" invalid-argument
       echo -e "  ${DIM}Images: dcvm template list${NC}"
-      exit 1
+      exit "$(error_status invalid-argument)"
     fi
     if [ -z "$(get_mirrors "$target")" ]; then
       print_error "Unknown image: $target (dcvm template list)"
@@ -887,6 +886,7 @@ main() {
     fi
     ;;
   status)
+    [ $# -le 1 ] || die invalid-argument "Usage: dcvm template status (one image's mirrors: dcvm template list $target)"
     ui_title "Images" "$TEMPLATE_DIR"
     local rows="" missing="" size vsize corrupt=0
     for img in $SUPPORTED_IMAGES; do
@@ -976,9 +976,9 @@ EOF
     } | ui_help
     ;;
   *)
-    print_error "Unknown command: ${1:-}"
+    print_error "Unknown command: ${1:-}" invalid-argument
     echo "Use: dcvm template help"
-    exit 1
+    exit "$(error_status invalid-argument)"
     ;;
   esac
 }

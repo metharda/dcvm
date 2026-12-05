@@ -21,26 +21,32 @@ remove_vm_storage_pool() {
 
 # A record whose domain is gone (a failed create, or a VM undefined outside dcvm) still holds the name, disk and ports.
 delete_leftovers() {
-  local vm="$1" names port_file lockfd ip ssh_port http_port
+  local vm="$1" names port_file ip ssh_port http_port
   # dominfo fails while libvirt is down too; only a listing that answers proves the VM gone.
   if ! names=$(virsh list --all --name 2>/dev/null); then
-    print_error "libvirt is not answering; nothing of $vm was deleted"
-    return 1
+    print_error "libvirt is not answering; nothing of $vm was deleted" libvirt-unavailable
+    return "$(error_status libvirt-unavailable)"
+  fi
+  # A retried delete whose first try went through is no failure (docs/compatibility.md#retries).
+  if [ "$JSON" = true ] && ! grep -qxF -- "$vm" <<<"$names" && [ ! -f "$(registry_file "$vm")" ]; then
+    DELETED=false
+    return 0
   fi
   if grep -qxF -- "$vm" <<<"$names" || [ ! -f "$(registry_file "$vm")" ]; then
-    print_error "VM $vm does not exist"
+    print_error "VM $vm does not exist" not-found
     return 1
   fi
+  # The service's reservation for a create in progress; the service removes it if that create fails.
+  if [ "$(registry_get "$vm" state)" = creating ]; then
+    print_error "$vm is still being created; try again once that finishes" busy
+    return "$(error_status busy)"
+  fi
   port_file=$(get_port_mappings_file)
-  exec {lockfd}>>"$port_file.lock"
-  flock -w 30 "$lockfd" || {
-    print_error "Another port change is running; try again"
-    return 1
-  }
+  lock_port_mappings || return
   read -r _ ip ssh_port http_port < <(awk -v v="$vm" '$1 == v' "$port_file" 2>/dev/null | head -1)
   [ -n "$ip" ] && cleanup_port_forwarding_for_vm "$ip" "$ssh_port" "$http_port" >/dev/null
   drop_port_mapping "$vm"
-  exec {lockfd}>&-
+  exec {PORT_LOCK_FD}>&-
   remove_vm_storage_pool "$vm"
   rm -rf "${DATACENTER_BASE:?}/vms/$vm"
   rm -f "$DATACENTER_BASE/config/network/$vm.conf"
@@ -52,12 +58,14 @@ delete_single_vm() {
   local VM_NAME="$1"
 
   if ! safe_vm_name "$VM_NAME"; then
-    print_error "Invalid VM name: $VM_NAME"
-    return 1
+    print_error "Invalid VM name: $VM_NAME" invalid-argument
+    return "$(error_status invalid-argument)"
   fi
-  if [ "$(registry_get "$VM_NAME" protected)" = 1 ]; then
-    print_error "$VM_NAME is protected: dcvm unprotect $VM_NAME first"
-    return 1
+  lock_vm_name "$VM_NAME" || return
+  # TTL wins over protect, so the reaper can delete a protected VM whose time ran out.
+  if [ "$(registry_get "$VM_NAME" protected)" = 1 ] && ! ttl_ended "$VM_NAME"; then
+    print_error "$VM_NAME is protected: dcvm unprotect $VM_NAME first" denied
+    return "$(error_status denied)"
   fi
   if ! check_vm_exists "$VM_NAME"; then
     delete_leftovers "$VM_NAME"
@@ -73,26 +81,25 @@ delete_single_vm() {
 
   local MAC_ADDRESS=$(get_vm_mac "$VM_NAME")
   local VM_DISK_PATH=$(get_vm_disk_path "$VM_NAME")
-  local VM_IP="" SSH_PORT="" HTTP_PORT="" lockfd
-
-  local port_file=$(get_port_mappings_file)
-  exec {lockfd}>>"$port_file.lock"
-  flock -w 30 "$lockfd" || {
-    print_error "Another port change is running; try again"
-    return 1
-  }
-  # The address the rules were made for, not what the VM has now: a guest can take another VM's.
-  if [ -f "$port_file" ]; then
-    read -r _ VM_IP SSH_PORT HTTP_PORT < <(awk -v v="$VM_NAME" '$1 == v' "$port_file" | head -1)
-  fi
-  [ -n "$VM_IP" ] || VM_IP=$(get_vm_ip_trusted "$VM_NAME") || VM_IP=""
+  local VM_IP="" SSH_PORT="" HTTP_PORT=""
 
   if virsh list | grep -q " $VM_NAME "; then
     stop_vm_gracefully "$VM_NAME" 10
     ui_step ok "Stopped" "shut down"
   fi
 
+  local port_file=$(get_port_mappings_file)
+  # After the shutdown: ports setup doesn't take the VM lock and could re-add forwards for a running VM.
+  lock_port_mappings || return
+  # The address the rules were made for, not what the VM has now: a guest can take another VM's.
+  if [ -f "$port_file" ]; then
+    read -r _ VM_IP SSH_PORT HTTP_PORT < <(awk -v v="$VM_NAME" '$1 == v' "$port_file" | head -1)
+  fi
+  [ -n "$VM_IP" ] || VM_IP=$(get_vm_ip_trusted "$VM_NAME") || VM_IP=""
   [ -n "$VM_IP" ] && cleanup_port_forwarding_for_vm "$VM_IP" "$SSH_PORT" "$HTTP_PORT"
+  drop_port_mapping "$VM_NAME"
+  exec {PORT_LOCK_FD}>&-
+
   if [ -n "$SSH_PORT" ]; then
     ui_step ok "Port forwards" "$SSH_PORT $SYM_ARROW 22, $HTTP_PORT $SYM_ARROW 80 removed"
   fi
@@ -109,9 +116,6 @@ delete_single_vm() {
   1) ui_step skip "DHCP lease" "none found" ;;
   *) ui_step warn "DHCP lease" "not released (see the error above)" ;;
   esac
-
-  drop_port_mapping "$VM_NAME"
-  exec {lockfd}>&-
 
   virsh autostart "$VM_NAME" --disable >/dev/null 2>&1 || true
 
@@ -196,10 +200,10 @@ delete_all_vms() {
   echo ""
   local confirm code
   read -r -p "  Type 'yes' to continue: " confirm || no_input
-  [ "$confirm" != "yes" ] && echo "  Cancelled." && return 0
+  [ "$confirm" != "yes" ] && echo "  Cancelled." && return 130
   code=$(shuf -i 1000-9999 -n 1)
   read -r -p "  Type $code to confirm: " confirm || no_input
-  [ "$confirm" != "$code" ] && echo "  Cancelled." && return 0
+  [ "$confirm" != "$code" ] && echo "  Cancelled." && return 130
 
   while read -r vm <&3; do
     if ! (delete_single_vm "$vm"); then
@@ -250,22 +254,30 @@ main() {
 dcvm delete - delete a VM with its disk, DHCP lease, port forwards and static IP
 
 Usage:
-  dcvm delete <vm> [--yes]    One VM, without asking; users without a terminal must add --yes
-  dcvm delete --all           Every dcvm VM (asks twice; admins only)
+  dcvm delete <vm> [--yes] [--json]   One VM, without asking; users without a terminal must add --yes
+  dcvm delete --all                   Every dcvm VM (asks twice; admins only)
 
+--json prints {"api":1,"name":...,"deleted":true} on stdout, and "deleted":false
+(exit 0) for a VM that does not exist (or is not yours), so a retry is safe.
 Backups are kept. A protected VM is refused until: dcvm unprotect <vm>
 EOF
     exit 0
   fi
   load_dcvm_config
   local args=() a
+  JSON=false
   for a in "$@"; do
-    [ "$a" = --yes ] || [ "$a" = -y ] || args+=("$a")
+    case "$a" in
+    --yes | -y) ;;
+    --json) JSON=true ;;
+    *) args+=("$a") ;;
+    esac
   done
-  if [ ${#args[@]} -ne 1 ] || [[ "${args[0]}" == -* && "${args[0]}" != --all && "${args[0]}" != -a ]]; then
-    print_error "Usage: dcvm delete <vm> [--yes] | --all"
-    exit 1
+  if [ ${#args[@]} -ne 1 ] || [[ "${args[0]}" == -* && ("$JSON" = true || ("${args[0]}" != --all && "${args[0]}" != -a)) ]]; then
+    print_error "Usage: dcvm delete <vm> [--yes] [--json] | --all" invalid-argument
+    exit "$(error_status invalid-argument)"
   fi
+  [ "$JSON" = true ] && exec 3>&1 1>&2
 
   case "${args[0]}" in
   --all | -a)
@@ -276,6 +288,7 @@ EOF
     ;;
   esac
   local rc=$?
+  [ "$JSON" = true ] && [ "$rc" = 0 ] && printf '{"api":%s,"name":"%s","deleted":%s}\n' "$DCVM_API" "${args[0]}" "${DELETED:-true}" >&3
 
   prune_builds >/dev/null
 

@@ -16,7 +16,8 @@ BACKUP_SUBCOMMANDS="create, restore, list, delete, export, import, ssh-setup, tr
   [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" != -* && ", $BACKUP_SUBCOMMANDS, " != *", ${1:-}, "* ]] || load_dcvm_config
 
 FIX_LOCK_SCRIPT="${FIX_LOCK_SCRIPT:-$(get_fix_lock_script_path 2>/dev/null || echo "$SCRIPT_DIR/../utils/fix-lock.sh")}"
-BACKUP_DIR="$DATACENTER_BASE/backups"
+# Help skips load_dcvm_config, so it must still name the real folder.
+BACKUP_DIR="${DATACENTER_BASE:-/srv/datacenter}/backups"
 LOG_FILE="/var/log/dcvm-backup.log"
 DATE=$(date +%Y%m%d_%H%M%S)
 KEEP_BACKUPS=5
@@ -273,7 +274,7 @@ backup_rows() {
     [[ "$disk_path" == *.gz ]] || note+="${note:+, }not compressed"
     [ -f "$(get_backup_config_path "$vm_name" "$dp")" ] || note="$SYM_WARN no config, cannot be restored${note:+, $note}"
     dmy=$(sed 's/\([0-9]\{4\}\)\([0-9]\{2\}\)\([0-9]\{2\}\)_.*/\3.\2.\1/' <<<"$dp")
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${vm_name}-${dmy}-${seq_for_dp[$dp]:-?}" "$(pretty_ts "$dp" | cut -c1-16)" \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${vm_name}-${dmy}-${seq_for_dp[$dp]:-?}" "$dp" \
       "$(backup_age "$dp")" "$(format_bytes "$bytes")" "${note:- }" "$bytes"
   done
 }
@@ -287,7 +288,7 @@ list_backups() {
   n=$(grep -c . <<<"$rows")
   total=$(awk -F'\t' '{ t += $6 } END { print t + 0 }' <<<"$rows")
   ui_title "Backups of $vm_name" "$n of $KEEP_BACKUPS kept ${SYM_DOT} $(format_bytes "$total") ${SYM_DOT} VM $(vm_state_label "$vm_name")"
-  local cols=1-5 head=$'ID\tTAKEN\tAGE\tSIZE\tNOTE'
+  local cols=1-5 head=$'ID\tSTABLE ID\tAGE\tSIZE\tNOTE'
   awk -F'\t' '$5 != " "' <<<"$rows" | grep -q . || cols=1-4 head=${head%$'\t'NOTE}
   if [ "$with_index" = true ]; then
     printf '#\t%s\n%s\n' "$head" "$(cut -f"$cols" <<<"$rows" | awk '{ print NR "\t" $0 }')" | ui_table
@@ -325,7 +326,7 @@ list_all_backups() {
     return 1
   fi
   ui_title "Backups" "$(plural "$n" backup) of $(plural "$shown" VM) ${SYM_DOT} $(format_bytes "$total") in $BACKUP_DIR"
-  local cols=1-7 head=$'VM\tSTATE\tID\tTAKEN\tAGE\tSIZE\tNOTE'
+  local cols=1-7 head=$'VM\tSTATE\tID\tSTABLE ID\tAGE\tSIZE\tNOTE'
   awk -F'\t' 'NF && $7 != " "' <<<"$all" | grep -q . || cols=1-6 head=${head%$'\t'NOTE}
   printf '%s\n%s\n' "$head" "$(grep . <<<"$all" | cut -f"$cols")" | ui_table
   ui_next "dcvm backup restore <vm>" "put a VM's newest backup back" \
@@ -359,7 +360,7 @@ delete_backups() {
     [ "$count_folders" -gt 0 ] && ui_kv "Backups" "$count_folders"
     [ "$count_legacy" -gt 0 ] && ui_kv "Old format" "$count_legacy (single files from before 0.9)"
     echo ""
-    [ "$ASSUME_YES" = true ] || confirm_action "Delete them permanently?" || return 0
+    [ "$ASSUME_YES" = true ] || confirm_action "Delete them permanently?" || return 130
 
     local removed=0
     for d in "${__folders[@]}"; do
@@ -402,7 +403,7 @@ delete_backups() {
     selection=$(echo "$selection" | tr -d ' ')
     if [ -z "$selection" ]; then
       echo "  Cancelled."
-      return 0
+      return 130
     fi
 
     IFS=',' read -r -a indices <<<"$selection"
@@ -418,7 +419,7 @@ delete_backups() {
         return 1
       fi
       local date_part="${backup_dates[$((idx - 1))]}"
-      to_delete_dates+=("$date_part")
+      [[ " ${to_delete_dates[*]} " == *" $date_part "* ]] || to_delete_dates+=("$date_part")
     done
 
     echo ""
@@ -427,7 +428,7 @@ delete_backups() {
       ui_step skip "$(pretty_ts "$d")" "$(get_file_size "$(get_backup_disk_path "$vm_name" "$d")")"
     done
     echo ""
-    confirm_action "Delete $(plural "${#to_delete_dates[@]}" backup) of $vm_name?" || return 0
+    confirm_action "Delete $(plural "${#to_delete_dates[@]}" backup) of $vm_name?" || return 130
 
     local del_ok=0
     for date_part in "${to_delete_dates[@]}"; do
@@ -441,7 +442,15 @@ delete_backups() {
     return 0
   fi
 
-  local resolved_ts=""
+  local resolved_ts="" same_day
+  # Deleting renumbers the day's -N ids, so a bare day must name exactly one backup.
+  if [[ "$sel" =~ ^([0-9]{2})\.([0-9]{2})\.([0-9]{4})$ ]]; then
+    same_day=$(list_day_backup_timestamps_asc "$vm_name" "${BASH_REMATCH[3]}${BASH_REMATCH[2]}${BASH_REMATCH[1]}" | grep -c .)
+    if [ "$same_day" -gt 1 ]; then
+      print_error "$vm_name has $same_day backups on $sel: name one as $sel-N or YYYYMMDD_HHMMSS (dcvm backup list $vm_name)" invalid-argument
+      return 2
+    fi
+  fi
   if [ "$sel" = latest ]; then
     resolved_ts="${backup_dates[0]}"
   elif [[ "$sel" =~ ^([0-9]{2})\.([0-9]{2})\.([0-9]{4})-([0-9]{2}):([0-9]{2}):([0-9]{2})$ ]]; then
@@ -455,7 +464,7 @@ delete_backups() {
   fi
 
   if remove_backup_artifacts "$vm_name" "$resolved_ts" "backup"; then
-    ui_done ok "Backup $vm_name-$sel deleted" "taken $(pretty_ts "$resolved_ts")"
+    ui_done ok "Backup $vm_name-$sel deleted" "id $resolved_ts, taken $(pretty_ts "$resolved_ts")"
   else
     ui_done fail "Backup $vm_name-$sel could not be deleted" "check the permissions on $BACKUP_DIR"
     echo ""
@@ -589,7 +598,7 @@ export_backup() {
     return 1
   fi
   ui_quiet
-  ui_title "Exporting $vm_name" "backup $(pretty_ts "$backup_date") ${SYM_DOT} $(get_file_size "$disk_backup")"
+  ui_title "Exporting $vm_name" "backup $backup_date ${SYM_DOT} $(get_file_size "$disk_backup")"
 
   local export_base="$BACKUP_DIR/exports"
   [ -n "$output_dir" ] && export_base="$output_dir"
@@ -706,7 +715,8 @@ GFSCMDS
   fi
 
   local vm_cloud_dir="${DATACENTER_BASE}/vms/${vm_name}/cloud-init"
-  if [ -d "$vm_cloud_dir" ]; then
+  # Taken from the live VM, so only while that VM still belongs to the backup's owner.
+  if [ -d "$vm_cloud_dir" ] && [ "$(vm_owner_uid "$vm_name")" = "$(backup_owner "$(dirname "$config_backup")")" ]; then
     mkdir -p "$tmpdir/cloud-init"
     [ -f "$vm_cloud_dir/meta-data" ] && cp "$vm_cloud_dir/meta-data" "$tmpdir/cloud-init/" || true
     [ -f "$vm_cloud_dir/network-config" ] && cp "$vm_cloud_dir/network-config" "$tmpdir/cloud-init/" || true
@@ -725,12 +735,15 @@ EOF
 
   [ -d "$tmpdir/cloud-init" ] && ui_step ok "cloud-init" "meta-data and network-config (user-data holds secrets and stays here)"
 
+  # manifest.txt first: the dcvm client names the package after its backup_date without reading the disk.
+  local f members=(./manifest.txt)
+  for f in "$tmpdir"/*; do [ "$f" = "$tmpdir/manifest.txt" ] || members+=("./${f##*/}"); done
   if [[ "${DCVM_EXPORT_FD:-}" =~ ^[0-9]+$ ]]; then
     # /dev/fd/N would be reopened by path as root; write through the caller's descriptor.
-    ui_run "Packing" bash -c 'tar -czf - -C "$1" . >&"$2"' _ "$tmpdir" "$DCVM_EXPORT_FD"
+    ui_run "Packing" bash -c 'tar -czf - -C "$1" "${@:3}" >&"$2"' _ "$tmpdir" "$DCVM_EXPORT_FD" "${members[@]}"
   else
     # A new file renamed into place: a link planted at the package's path is replaced, never written through.
-    part=$(mktemp "$export_base/.$pkg_name.XXXXXX") && ui_run "Packing" tar -czf "$part" -C "$tmpdir" . &&
+    part=$(mktemp "$export_base/.$pkg_name.XXXXXX") && ui_run "Packing" tar -czf "$part" -C "$tmpdir" "${members[@]}" &&
       mv -fT "$part" "$pkg_path" && part=""
   fi || {
     rm -rf "$tmpdir"
@@ -741,7 +754,7 @@ EOF
   rm -rf "$tmpdir"
   trap - EXIT
   if [[ "${DCVM_EXPORT_FD:-}" =~ ^[0-9]+$ ]]; then
-    ui_step ok "Archive" "written to your file (${UI_RUN_SECS}s)"
+    ui_step ok "Archive" "backup $backup_date, written to your file (${UI_RUN_SECS}s)"
     return 0
   fi
   ui_step ok "Archive" "$(get_file_size "$pkg_path") (${UI_RUN_SECS}s)"
@@ -769,20 +782,34 @@ import_backup() {
     return 1
   fi
 
-  local workdir
-  workdir=$(mktemp -d) && [ -d "$workdir" ] || {
-    print_error "Cannot create a temporary folder"
+  mkdir -p -m 700 "$BACKUP_DIR" || {
+    print_error "Cannot create $BACKUP_DIR"
     return 1
   }
+  # A compressed package is about as large unpacked: its disk is compressed already.
+  local need err workdir
+  need=$(du -sbD "$pkg_path" 2>/dev/null | cut -f1)
+  if [ "$(free_bytes "$BACKUP_DIR")" -lt "${need:-0}" ]; then
+    print_error "Not enough space in $BACKUP_DIR: $(format_bytes "$(free_bytes "$BACKUP_DIR")") free, the package needs $(format_bytes "$need")"
+    return 1
+  fi
+  # On the backup file system, not in /tmp (often RAM); removed however the import ends.
+  workdir=$(mktemp -d "$BACKUP_DIR/.import-XXXXXX") && [ -d "$workdir" ] || {
+    print_error "Cannot create a temporary folder in $BACKUP_DIR"
+    return 1
+  }
+  trap "rm -rf $(printf %q "$workdir")" EXIT
 
-  if [ -f "$pkg_path" ]; then
-    if ! tar --no-same-owner --no-same-permissions -xzf "$pkg_path" -C "$workdir" 2>/dev/null; then
-      rm -rf "$workdir"
-      print_error "Unsupported or corrupt archive: $pkg_path"
-      return 1
+  local unpack=(cp -r "$pkg_path/." "$workdir/")
+  [ -f "$pkg_path" ] && unpack=(tar --no-same-owner --no-same-permissions -xzf "$pkg_path" -C "$workdir")
+  if ! err=$("${unpack[@]}" 2>&1); then
+    rm -rf "$workdir"
+    if grep -q 'No space left' <<<"$err"; then
+      print_error "No space left in $BACKUP_DIR to unpack $pkg_path"
+    else
+      print_error "Unsupported or corrupt archive: $pkg_path ($(grep -m1 . <<<"$err"))"
     fi
-  else
-    cp -r "$pkg_path"/* "$workdir"/ 2>/dev/null || true
+    return 1
   fi
   if [ -n "$(find "$workdir" -mindepth 1 ! -type f ! -type d -print -quit)" ]; then
     rm -rf "$workdir"
@@ -816,11 +843,6 @@ import_backup() {
   local vm_target="$vm_from"
   [ -n "$rename_to" ] && vm_target="$rename_to"
 
-  mkdir -p -m 700 "$BACKUP_DIR" || {
-    rm -rf "$workdir"
-    print_error "Cannot create $BACKUP_DIR"
-    return 1
-  }
   local backup_folder="$(get_backup_folder_path "$vm_target" "$date_part")"
   if [ -e "$backup_folder" ]; then
     rm -rf "$workdir"
@@ -841,12 +863,12 @@ import_backup() {
 
   ui_quiet
   ui_title "Importing $vm_target" "$(basename "$pkg_path")"
-  cp "$disk_file" "$tgt_disk" || {
+  mv -f "$disk_file" "$tgt_disk" || {
     rm -rf "$workdir" "$backup_folder"
     print_error "Failed to import disk file"
     return 1
   }
-  cp "$config_file" "$tgt_cfg" || {
+  mv -f "$config_file" "$tgt_cfg" || {
     rm -rf "$workdir" "$backup_folder"
     print_error "Failed to import config file"
     return 1
@@ -869,12 +891,15 @@ import_backup() {
   fi
 
   rm -rf "$workdir"
+  # restore_vm exits when a prompt gets no answer (no terminal); the imported backup goes with it.
+  trap "rm -rf $(printf %q "$backup_folder")" EXIT
   ui_step ok "Imported" "backup $(pretty_ts "$date_part") into $backup_folder"
 
-  if ! IMPORT_STATIC_IP=$static_ip restore_vm "$vm_target" "$date_part" "$ASSUME_YES" "from_import"; then
-    rm -rf "$backup_folder"
-    return 1
-  fi
+  local rc=0
+  IMPORT_STATIC_IP=$static_ip restore_vm "$vm_target" "$date_part" "$ASSUME_YES" "from_import" || rc=$?
+  trap - EXIT
+  [ "$rc" = 0 ] || rm -rf "$backup_folder"
+  return "$rc"
 }
 
 # Writes a stopped VM's disk, base record, owner, login and config into a new <folder>.
@@ -1102,7 +1127,20 @@ restore_disk_base() {
       print_error "--base: no such file: $RESTORE_BASE"
       return 1
     fi
-    build=$(register_build "$RESTORE_BASE" "$img") && how="given with --base"
+    sha256=$(sed -n 's/^sha256=//p' "$record" 2>/dev/null | head -1)
+    # A root-owned copy, checked after copying: a hard link would leave the caller owning a shared build.
+    cur=$(mktemp "$(builds_dir)/.fetch.base-XXXXXX") && cp --sparse=always "$RESTORE_BASE" "$cur" && chmod 0644 "$cur" || {
+      rm -f "$cur"
+      print_error "--base: could not copy the file into $(builds_dir)"
+      return 1
+    }
+    if valid_sha256 "$sha256" && [ "$(sha256sum "$cur" | cut -d' ' -f1)" != "$sha256" ]; then
+      rm -f "$cur"
+      ui_step fail "Base image" "--base: not the $(image_label "$img") build this backup was made on (sha256 differs)"
+      return 1
+    fi
+    build=$(register_build "$cur" "$img") && how="given with --base"
+    rm -f "$cur"
   elif [ -f "$record" ]; then
     sha256=$(sed -n 's/^sha256=//p' "$record")
     sha512=$(sed -n 's/^sha512=//p' "$record")
@@ -1220,9 +1258,8 @@ restore_vm() {
   local skip_auto_start=false
   local start_error=""
 
-  if [ "$vm_name" != "$source_name" ] && ! validate_vm_name "$vm_name"; then
-    return 1
-  fi
+  # Checked before the name reaches the lock file: an import's name comes from the archive.
+  validate_vm_name "$vm_name" && lock_vm_name "$vm_name" || return
 
   if [ "$vm_name" != "$source_name" ]; then
     print_info "Starting restore of '$source_name' backup as new VM: $vm_name"
@@ -1281,11 +1318,12 @@ restore_vm() {
 
   local staged="$BACKUP_DIR/.restore-${vm_name}.$$.qcow2"
   local vm_exists=false vm_state=""
+  vm_isolation_ready || return $?
   if check_vm_exists "$vm_name"; then
     vm_exists=true
     if [ "$(registry_get "$vm_name" protected)" = 1 ]; then
-      print_error "$vm_name is protected: dcvm unprotect $vm_name first"
-      return 1
+      print_error "$vm_name is protected: dcvm unprotect $vm_name first" denied
+      return "$(error_status denied)"
     fi
     vm_state=$(get_vm_state "$vm_name")
     print_warning "VM '$vm_name' already exists (state: $vm_state)"
@@ -1298,7 +1336,7 @@ restore_vm() {
 
       if [ "$confirm" != "yes" ]; then
         print_info "Restore cancelled by user"
-        return 0
+        return 130
       fi
     fi
   fi
@@ -1315,7 +1353,8 @@ restore_vm() {
   elif [ "$backup_vm_name" != "$vm_name" ]; then
     renamed=true
     local source_net_conf="${DATACENTER_BASE:-/srv/datacenter}/config/network/${backup_vm_name}.conf"
-    if [ -f "$source_net_conf" ]; then
+    # The VM now named so may be another owner's: its address says nothing about this backup.
+    if [ -f "$source_net_conf" ] && [ "$(vm_owner_uid "$backup_vm_name")" = "$(backup_owner "$(dirname "$config_backup")")" ]; then
       static_ip_copy=$(grep '^IP=' "$source_net_conf" | head -1 | cut -d'=' -f2- | sed 's/^"//;s/"$//')
       [ -n "$static_ip_copy" ] || static_ip_copy="unknown"
       print_warning "The copy keeps static IP $static_ip_copy from $backup_vm_name (set inside the guest); change it before starting $vm_name"
@@ -1354,15 +1393,18 @@ restore_vm() {
   mem_kib=$(sed -n 's/.*<memory[^>]*>\([0-9]*\)<\/memory>.*/\1/p' "$temp_config" | head -1)
   disk_bytes=$(qemu-img info -U --output=json "$staged" 2>/dev/null | python3 -I -S -c 'import json, sys; print(json.load(sys.stdin)["virtual-size"])' 2>/dev/null)
   mem_mb=$((${mem_kib:-0} / 1024)) disk_gb=$(((${disk_bytes:-0} + 1073741823) / 1073741824))
+  # A staged installer stays in the VM's folder, so it stays charged with the restored disk.
+  [ -f "$vm_dir/installer.iso" ] && [ ! -L "$vm_dir/installer.iso" ] && disk_gb=$((disk_gb + ($(file_bytes "$vm_dir/installer.iso") + 1073741823) / 1073741824))
   if [ -n "${DCVM_QUOTA_LIMITS:-}" ] && { [ -z "$cpus" ] || [ -z "$mem_kib" ] || [ -z "$disk_bytes" ]; }; then
     print_error "Could not read the backup's size to check your quota"
     rm -f "$temp_config" "$staged"
     return 1
   fi
-  if ! within_quota "${cpus:-1}" "$mem_mb" "$disk_gb" "$vm_name"; then
+  within_quota "${cpus:-1}" "$mem_mb" "$disk_gb" "$vm_name" || {
+    local quota_rc=$?
     rm -f "$temp_config" "$staged"
-    return 1
-  fi
+    return "$quota_rc"
+  }
 
   print_info "Preparing VM directory..."
   if ! mkdir -p "$vm_dir" || ! chmod 711 "$vm_dir"; then
@@ -1481,6 +1523,7 @@ restore_vm() {
     customize_restored_guest "$vm_disk_path" "$vm_name" "$backup_vm_name" || true
   fi
 
+  define_vm_filters || print_warning "Could not define dcvm's network filters: $vm_name will not start until they exist (dcvm doctor)"
   local define_output attempt=1 max_attempts=3 defined=false
   while [ $attempt -le $max_attempts ]; do
     define_output=$(virsh define "$temp_config" 2>&1)
@@ -1500,6 +1543,14 @@ restore_vm() {
         virsh attach-disk "$vm_name" "$DATACENTER_BASE/vms/$vm_name/cloud-init.iso" sdc --type cdrom --mode readonly --targetbus sata --config >/dev/null 2>&1 &&
           ui_step ok "Identity" "new hostname, SSH host keys and machine-id on first boot" ||
           print_warning "Could not attach $vm_name's new cloud-init seed; it keeps the source's identity"
+      fi
+      # The sanitized config keeps only the disk; the VM's own staged installer comes back (never a link).
+      if [ "$renamed" != true ] && [ -f "$vm_dir/installer.iso" ] && [ ! -L "$vm_dir/installer.iso" ]; then
+        local cd_dev=sda
+        grep -q "<target dev=.sda" "$temp_config" && cd_dev=sdb
+        virsh attach-disk "$vm_name" "$vm_dir/installer.iso" "$cd_dev" --type cdrom --mode readonly --targetbus sata --config >/dev/null 2>&1 &&
+          ui_step ok "Installer ISO" "attached again" ||
+          print_warning "Could not attach $vm_name's installer ISO ($vm_dir/installer.iso) again"
       fi
       log "INFO" "VM configuration restored for $vm_name on attempt $attempt"
       defined=true
@@ -1554,6 +1605,7 @@ restore_vm() {
   trap - INT TERM HUP
 
   rm -f "$temp_config"
+  refresh_vm_filters "$vm_name" || print_warning "Could not give $vm_name its network filter: it has no network until an admin runs dcvm doctor --fix"
 
   if [ -n "$static_ip_copy" ]; then
     print_warning "Autostart not enabled: '$vm_name' keeps static IP $static_ip_copy from '$backup_vm_name'"
@@ -1669,6 +1721,8 @@ restore_vm() {
 
   if [ "$from_import" = "true" ] && [ -n "$static_ip_copy" ]; then
     echo "SSH key setup skipped (it starts the VM). After changing the IP: dcvm backup ssh-setup $vm_name"
+  elif [ "$from_import" = "true" ] && [ ! -t 0 ]; then
+    echo "SSH key setup skipped (no terminal). From a terminal: dcvm backup ssh-setup $vm_name"
   elif [ "$from_import" = "true" ]; then
     read -r -p "Configure SSH keys for this VM? (recommended after import) (Y/n): " setup_ssh || setup_ssh=n
     setup_ssh=${setup_ssh:-y}
@@ -1878,7 +1932,8 @@ Commands:
   list [vm]                           Backups of every VM, or of one
   restore <vm> [id] [new-name]        Put a backup back (newest by default) and start it, or restore it as a new VM
                                       (replacing a VM asks first; --yes without a terminal;
-                                      --base <file> gives the base build when it is not on this host, admins only)
+                                      --base <file> gives the base build when it is not on this host, admins only;
+                                      it must match the build the backup records)
   delete <vm>                         Pick backups to delete from a numbered list
   delete <vm> <id> | <vm>-<id>        Delete one backup, without asking
   delete --all                        Delete every backup (asks first; --yes without a terminal)
@@ -1889,7 +1944,9 @@ Commands:
 
 Backup IDs:
   As backup list shows them: <vm>-dd.mm.yyyy-N (the Nth backup of that day),
-  dd.mm.yyyy[-N], YYYYMMDD_HHMMSS, or latest.
+  dd.mm.yyyy[-N], YYYYMMDD_HHMMSS, or latest. N counts the day's current backups,
+  so deleting one renumbers the rest: scripts pass YYYYMMDD_HHMMSS, which delete,
+  restore and export print. A bare dd.mm.yyyy deletes only when that day has one backup.
 
 Settings:
   Location    $BACKUP_DIR
@@ -1920,12 +1977,15 @@ main() {
   local -a args=()
   while [ $# -gt 0 ]; do
     case "$1" in
-    --base)
-      RESTORE_BASE="${2:-}"
-      shift 2 || shift
-      ;;
-    --base=*)
-      RESTORE_BASE="${1#*=}"
+    --base | --base=*)
+      if [ "$1" = --base ]; then
+        RESTORE_BASE="${2:-}"
+        shift
+      else
+        RESTORE_BASE="${1#*=}"
+      fi
+      [ -n "$RESTORE_BASE" ] && [[ "$RESTORE_BASE" != -* ]] || need_value --base
+      [ -f "$RESTORE_BASE" ] || die invalid-argument "--base: no such file: $RESTORE_BASE"
       shift
       ;;
     --full)
@@ -1948,9 +2008,9 @@ main() {
   local VM_NAME="$2"
   local BACKUP_DATE="$3"
   if [[ ", $BACKUP_SUBCOMMANDS, " != *", $SUBCOMMAND, "* ]]; then
-    print_error "Unknown subcommand: $SUBCOMMAND"
+    print_error "Unknown subcommand: $SUBCOMMAND" invalid-argument
     echo "Valid subcommands: $BACKUP_SUBCOMMANDS"
-    exit 1
+    exit "$(error_status invalid-argument)"
   fi
 
   for cmd in virsh cp gzip gunzip wget qemu-img; do
@@ -1971,18 +2031,12 @@ main() {
 
   case "$SUBCOMMAND" in
   "create")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'create'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'create'"
     backup_vm "$VM_NAME"
     exit $?
     ;;
   "restore")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'restore'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'restore'"
     restore_vm "$VM_NAME" "$BACKUP_DATE" "$ASSUME_YES" "" "$4"
     exit $?
     ;;
@@ -1996,44 +2050,29 @@ main() {
     fi
     ;;
   "delete")
-    if [ -z "$VM_NAME" ]; then
-      print_error "Argument required. Use: dcvm backup delete <vm> [id] | <vm>-<id> | --all"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "Argument required. Use: dcvm backup delete <vm> [id] | <vm>-<id> | --all"
     delete_backups "$VM_NAME" "$BACKUP_DATE"
     local rc=$?
     prune_builds >/dev/null
     exit $rc
     ;;
   "export")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'export'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'export'"
     export_backup "$VM_NAME" "$BACKUP_DATE" "$4"
     exit $?
     ;;
   "import")
-    if [ -z "$VM_NAME" ]; then
-      print_error "Package path or directory required for 'import'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "Package path or directory required for 'import'"
     import_backup "$VM_NAME" "$BACKUP_DATE"
     exit $?
     ;;
   "ssh-setup")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'ssh-setup'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'ssh-setup'"
     ssh_setup_vm "$VM_NAME"
     exit $?
     ;;
   "troubleshoot")
-    if [ -z "$VM_NAME" ]; then
-      print_error "VM name required for 'troubleshoot'"
-      exit 1
-    fi
+    [ -n "$VM_NAME" ] || die invalid-argument "VM name required for 'troubleshoot'"
     troubleshoot_vm "$VM_NAME"
     exit $?
     ;;

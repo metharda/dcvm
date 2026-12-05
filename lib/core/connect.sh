@@ -11,6 +11,7 @@ Usage:
   dcvm ssh <vm> [-- <command>]      Log in, or run a command with a terminal
   dcvm exec <vm> -- <command>       Run a command without a terminal; exits with its status
   dcvm cp <src> <dst>               Copy files; write the VM side as <vm>:<path>
+                                    (a local name with a colon needs ./ in front: ./a:b.txt)
 
 Examples:
   dcvm ssh web
@@ -48,9 +49,14 @@ print(i.get("ip") or "-", i.get("user") or "-", "dcvm-%s-%s" % (i.get("name"), i
 }
 
 ssh_opts() {
+  local k
   mkdir -p -m 700 "$HOME/.ssh"
   printf '%s\n' -o "HostKeyAlias=$VM_ALIAS" -o "UserKnownHostsFile=$HOME/.ssh/dcvm_known_hosts" \
     -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR -o ConnectTimeout=10
+  # create sends a key from $HOME/.ssh (read_key in dcvm-client.py), but ssh looks in the passwd home.
+  for k in id_ed25519 id_ecdsa id_rsa; do
+    [ ! -f "$HOME/.ssh/$k" ] || printf '%s\n' -o "IdentityFile=$HOME/.ssh/$k"
+  done
 }
 
 main() {
@@ -70,15 +76,16 @@ main() {
     local vm="${1:-}"
     case "$vm" in "" | -h | --help)
       usage
-      [ -n "$vm" ]
+      [ -n "$vm" ] || return "$(error_status invalid-argument)"
       return
       ;;
     esac
     shift
     [ "${1:-}" = -- ] && shift
-    if [ "$cmd" = exec ] && [ $# -eq 0 ]; then
-      print_error "Usage: dcvm exec <vm> -- <command>"
-      return 1
+    local command="$*"
+    # A blank command would make ssh open a login shell.
+    if [ "$cmd" = exec ] && [ -z "${command//[[:space:]]/}" ]; then
+      die invalid-argument "Usage: dcvm exec <vm> -- <command>"
     fi
     resolve_vm "$vm"
     local opts
@@ -96,7 +103,7 @@ main() {
     esac
     [ $# -eq 2 ] || {
       usage
-      return 1
+      return "$(error_status invalid-argument)"
     }
     local src="$1" dst="$2" vm="" opts
     if [[ "$src" == *:* && "$src" != /* && "$src" != .* ]]; then
@@ -105,20 +112,18 @@ main() {
       src="$VM_USER@$VM_IP:${src#*:}"
     fi
     if [[ "$dst" == *:* && "$dst" != /* && "$dst" != .* ]]; then
-      [ -n "$vm" ] && {
-        print_error "dcvm cp copies between this machine and one VM, not from VM to VM"
-        return 1
-      }
+      [ -z "$vm" ] || die invalid-argument "dcvm cp copies between this machine and one VM, not from VM to VM"
       vm=${dst%%:*}
       resolve_vm "$vm"
       dst="$VM_USER@$VM_IP:${dst#*:}"
     fi
-    [ -n "$vm" ] || {
-      print_error "One side must be <vm>:<path>"
-      return 1
-    }
+    [ -n "$vm" ] || die invalid-argument "One side must be <vm>:<path>"
     mapfile -t opts < <(ssh_opts)
-    exec scp -r -q "${opts[@]}" -o BatchMode=yes -- "$src" "$dst"
+    scp -r -q "${opts[@]}" -o BatchMode=yes -- "$src" "$dst" && return 0
+    local rc=$?
+    # scp's own statuses (255 for most errors) are not dcvm's; only a signal's 128+N passes through.
+    [ "$rc" -gt 128 ] && [ "$rc" -lt 255 ] && return "$rc"
+    die failed "dcvm cp could not copy (scp exit status $rc); scp's message above says why"
     ;;
   *) usage ;;
   esac

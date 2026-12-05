@@ -583,7 +583,7 @@ test_dhcp_cleanup_dispatch() {
   run_test_output_contains "dhcp.sh clear --all (vm-manager clear-leases)" "ALL_CALLED" "(source '$dhcp_sh'; $stubs; $clear_stubs; main clear --all)"
   run_test "no internal callers use removed dhcp subcommands" "! grep -nE 'dhcp\\.sh\\\" (clear-mac|clear-vm|clear-all)' '$SCRIPT_DIR/../core/delete-vm.sh' '$SCRIPT_DIR/../core/vm-manager.sh'"
   run_test "completion has no removed dhcp subcommands" "! grep -nE 'clear-(mac|vm|all)' '$SCRIPT_DIR/dcvm-completion.sh'"
-  run_test_output_contains "completion: dhcp clear offers VM names and lease MACs" "vm1 52:54:00:ab:cd:ef" "(source '$SCRIPT_DIR/dcvm-completion.sh'; _dcvm_vm_list() { echo vm1; }; _dcvm_lease_macs() { echo 52:54:00:ab:cd:ef; }; COMP_WORDS=(dcvm network dhcp clear ''); COMP_CWORD=4; _dcvm_completion; echo \"\${COMPREPLY[*]}\")"
+  run_test_output_contains "completion: dhcp clear offers admins VM names and lease MACs" "vm1 52:54:00:ab:cd:ef" "(source '$SCRIPT_DIR/dcvm-completion.sh'; _dcvm_vm_list() { echo vm1; }; _dcvm_lease_macs() { echo 52:54:00:ab:cd:ef; }; _dcvm_admin() { :; }; COMP_WORDS=(dcvm network dhcp clear ''); COMP_CWORD=4; _dcvm_completion; echo \"\${COMPREPLY[*]}\")"
   run_test_output_contains "completion: backup restore date offers latest" "latest" "(source '$SCRIPT_DIR/dcvm-completion.sh'; _dcvm_backup_dates_for_vm() { echo 20260101_120000; }; COMP_WORDS=(dcvm backup restore vm1 ''); COMP_CWORD=4; _dcvm_completion; echo \"\${COMPREPLY[*]}\")"
 }
 
@@ -707,6 +707,11 @@ stub_backup_tools() {
   virt-customize() { echo "virt-customize ${LIBGUESTFS_BACKEND:+backend=$LIBGUESTFS_BACKEND }$*" >>"$t/calls"; }
   # shellcheck disable=SC2317
   sleep() { :; }
+  # shellcheck disable=SC2317
+  isolation_missing() { :; }
+  # shellcheck disable=SC2317
+  nft() { :; }
+  DCVM_ISOLATION_NFT="$t/isolation.nft"
 }
 
 test_hosts_rename_sed_expr() {
@@ -736,7 +741,7 @@ test_hosts_rename_sed_expr() {
 }
 
 test_backup_restore_in_place() {
-  local t ts=20260101_120000 mode
+  local t ts=20260101_120000 mode rc
   t=$(mktemp -d)
   mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1"
   echo backup-disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
@@ -799,6 +804,20 @@ EOF
     log_test "PASS" "backup restore in place --yes replaces the VM without a terminal"
   else
     log_test "FAIL" "backup restore in place --yes replaces the VM without a terminal" "$(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+
+  echo original >"$t/vms/vm1/vm1-disk.qcow2"
+  rm -f "$t/defined.xml"
+  (
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    restore_vm vm1 "$ts" <<<no >/dev/null 2>&1
+  )
+  rc=$?
+  if [ "$rc" = 130 ] && [ ! -f "$t/defined.xml" ] && [ "$(cat "$t/vms/vm1/vm1-disk.qcow2")" = original ]; then
+    log_test "PASS" "backup restore in place answered no ends as interrupted (130) and leaves the VM (#243)"
+  else
+    log_test "FAIL" "backup restore in place answered no ends as interrupted (130) and leaves the VM (#243)" "rc=$rc"
   fi
 
   rm -f "$t/defined.xml"
@@ -1331,6 +1350,96 @@ test_backup_ssh_setup_ip_wait() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2329 # stubs
+test_enable_libvirt_at_boot() {
+  local r
+  r=$(
+    eval "$(sed -n '/^enable_libvirt_at_boot()/,/^}/p' "$SCRIPT_DIR/common.sh")"
+    systemctl() {
+      echo "$*" >>"$calls"
+      [ "$1" != is-enabled ] || [ "$enabled" = y ]
+    }
+    calls=$(mktemp)
+    enabled=n enable_libvirt_at_boot && grep -qx 'enable libvirtd.service' "$calls" && printf 'arch '
+    : >"$calls"
+    enabled=y enable_libvirt_at_boot && ! grep -q '^enable' "$calls" && printf 'kept '
+    grep -q 'virtqemud.socket' "$calls" && printf 'modular'
+    rm -f "$calls"
+  )
+  grep -q '^enable_libvirt_at_boot' "$SCRIPT_DIR/../installation/post-update.sh" && r+=" update"
+  if [ "$r" = "arch kept modular update" ]; then
+    log_test "PASS" "libvirt starts at boot when no libvirt unit is enabled (Arch), and an enabled one is kept"
+  else
+    log_test "FAIL" "libvirt starts at boot when no libvirt unit is enabled (Arch), and an enabled one is kept" "$r"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317,SC2329 # globals and stubs
+test_nwfilter_selinux() {
+  local t r inst="$SCRIPT_DIR/../installation"
+  t=$(mktemp -d)
+  r=$(
+    selinuxenabled() { [ -n "${ENABLED:-}" ]; }
+    selinux_type_known() { [ "$1" = virtnwfilterd_t ] && [ -n "${KNOWN:-}" ]; }
+    command_exists() { [ "$1" = semodule ] || command -v "$1" >/dev/null 2>&1; }
+    semodule() {
+      echo "semodule $*" >>"$t/calls"
+      case "$1" in
+      -l) [ -z "${LISTED:-}" ] || printf 'virt\ndcvm_nwfilter\n' ;;
+      -i) cp "$2" "$t/module" && echo "${2##*/}" >"$t/name" ;;
+      esac
+    }
+    systemctl() {
+      echo "systemctl $*" >>"$t/calls"
+      case "$1" in
+      is-failed) [ -n "${DOWN:-}" ] ;;
+      is-active) [ -n "${ACTIVE:-}" ] ;;
+      esac
+    }
+    calls() { grep -v -e 'semodule -l' -e 'is-failed' -e 'is-active' "$t/calls" 2>/dev/null | tr '\n' '|'; }
+    install_nwfilter_selinux && nwfilter_selinux_ok && [ -z "$(calls)" ] && echo disabled-skipped
+    ENABLED=1 install_nwfilter_selinux && [ -z "$(calls)" ] && echo unknown-type-skipped
+    ENABLED=1 KNOWN=1 nwfilter_selinux_ok || echo needed
+    ENABLED=1 KNOWN=1 ACTIVE=1 install_nwfilter_selinux && [ "$(cat "$t/name")" = dcvm_nwfilter.cil ] &&
+      [ "$(cat "$t/module")" = '(optional dcvm_nwfilter_optional (allow virtnwfilterd_t self (packet_socket (read write map))))' ] &&
+      [ "$(calls)" = "semodule -i $(sed -n 's/^semodule -i //p' "$t/calls")|systemctl reset-failed virtnwfilterd.service virtnwfilterd.socket|systemctl restart virtnwfilterd.service|" ] && echo installed-restarted
+    rm -f "$t/calls"
+    ENABLED=1 KNOWN=1 DOWN=1 install_nwfilter_selinux && [ "$(calls | sed 's/^semodule -i [^|]*|//')" = "systemctl reset-failed virtnwfilterd.service virtnwfilterd.socket|systemctl restart virtnwfilterd.service|" ] && echo failed-restarted
+    rm -f "$t/calls"
+    ENABLED=1 KNOWN=1 install_nwfilter_selinux && [ "$(calls | sed 's/^semodule -i [^|]*|//')" = "systemctl reset-failed virtnwfilterd.service virtnwfilterd.socket|" ] && echo idle-not-started
+    rm -f "$t/calls"
+    ENABLED=1 KNOWN=1 LISTED=1 install_nwfilter_selinux && [ -z "$(calls)" ] && echo listed-skipped
+    LISTED=1 remove_nwfilter_selinux && [ "$(calls)" = "semodule -r dcvm_nwfilter|" ] && echo removed
+    rm -f "$t/calls"
+    remove_nwfilter_selinux && [ -z "$(calls)" ] && echo absent-kept
+  )
+  grep -q '^  install_nwfilter_selinux || print_warning' "$inst/post-update.sh" && grep -q '^  install_nwfilter_selinux || print_status' "$inst/install-dcvm.sh" && r+=$'\ninstall-update'
+  grep -A1 '^  remove_bridge_hook$' "$inst/uninstall-dcvm.sh" | grep -qx '  remove_nwfilter_selinux' && r+=$'\nuninstall'
+  if [ "$(tr '\n' ' ' <<<"$r")" = "disabled-skipped unknown-type-skipped needed installed-restarted failed-restarted idle-not-started listed-skipped removed absent-kept install-update uninstall " ]; then
+    log_test "PASS" "where SELinux knows virtnwfilterd_t, install and self-update add the local module dcvm_nwfilter (packet_socket read, write, map) and restart a running or failed virtnwfilterd; uninstall removes it (#208)"
+  else
+    log_test "FAIL" "where SELinux knows virtnwfilterd_t, install and self-update add the local module dcvm_nwfilter (packet_socket read, write, map) and restart a running or failed virtnwfilterd; uninstall removes it (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC1091,SC2329 # stubs
+test_known_os_variant() {
+  local r
+  r=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    cat() { printf '<short-id>%s</short-id>\n' debian1.3 debian10 debian12 fedora9 fedora40 ubuntu20.04; }
+    printf '%s ' "$(known_os_variant debian12)" "$(known_os_variant debian13)" "$(known_os_variant fedora44)" "$(known_os_variant archlinux)"
+    cat() { return 1; }
+    known_os_variant debian13
+  )
+  if [ "$r" = "debian12 debian12 fedora40 generic debian13" ]; then
+    log_test "PASS" "create falls back to the newest OS variant an older host knows"
+  else
+    log_test "FAIL" "create falls back to the newest OS variant an older host knows ($r)"
+  fi
+}
+
 # shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC2016,SC1091 # stubs; globals are read by create-vm.sh
 test_create_extra_packages_userdata() {
   local t ud
@@ -1395,7 +1504,7 @@ test_root_username_userdata() {
     log_test "FAIL" "username root (SSH key and password for root)"
   fi
   if grep -q '^disable_root: false$' "$t/root.yaml" && grep -q 'PermitRootLogin yes' "$t/root.yaml" &&
-    grep -q '^  - mkdir -p /root/{Documents,Downloads,Scripts}$' "$t/root.yaml" && ! grep -q '/home/' "$t/root.yaml"; then
+    grep -q '^  - mkdir -p /root/Documents /root/Downloads /root/Scripts$' "$t/root.yaml" && ! grep -q '/home/' "$t/root.yaml"; then
     log_test "PASS" "username root (disable_root false, /root paths)"
   else
     log_test "FAIL" "username root (disable_root false, /root paths)"
@@ -2360,8 +2469,9 @@ EOF
 
   printf '[{"ip-address": "10.10.10.11", "mac-address": "52:54:00:AB:00:01"}, {"ip-address": "fd00::2", "mac-address": "52:54:00:00:00:02"}]\n' >"$t/br.status"
   out=$(source "$SCRIPT_DIR/dcvm-completion.sh" && DNSMASQ_DIR="$t" BRIDGE_NAME=br _dcvm_lease_macs | tr '\n' ' ')
+  # libvirt's nwfilter.leases is its DHCP learning state, not dnsmasq's leases.
   if [ "$out" = "52:54:00:00:00:02 52:54:00:ab:00:01 " ] &&
-    ! grep -rlF '.leases' "$lib" --include='*.sh' | grep -v test-suite.sh | grep -q .; then
+    ! grep -rF '.leases' "$lib" --include='*.sh' | grep -v '^[^:]*test-suite\.sh:' | grep -qvF nwfilter.leases; then
     log_test "PASS" "completion reads lease MACs from the .status file; nothing reads .leases (#43)"
   else
     log_test "FAIL" "completion reads lease MACs from the .status file; nothing reads .leases (#43)" "macs '$out'; $(grep -rlF '.leases' "$lib" --include='*.sh' | grep -v test-suite.sh | tr '\n' ' ')"
@@ -2480,7 +2590,7 @@ test_dhcp_cleanup_nits() {
   else
     log_test "FAIL" "no dnsmasq SIGHUP reload left in dhcp.sh, common.sh or delete-vm.sh (37-12)" "$(grep -nE 'kill -HUP|reload_dnsmasq' "$lib/network/dhcp.sh" "$lib/utils/common.sh" "$lib/core/delete-vm.sh" | head -3 | tr '\n' ';')"
   fi
-  if ! grep -qF '.leases' "$lib/utils/common.sh" "$lib/core/delete-vm.sh" && ! (
+  if ! grep -hF '.leases' "$lib/utils/common.sh" "$lib/core/delete-vm.sh" | grep -qvF nwfilter.leases && ! (
     source "$lib/network/dhcp.sh" >/dev/null 2>&1
     declare -f clear_all_leases clear_stale_leases clear_vm_lease clear_lease_by_mac
   ) | grep -qF '.leases'; then
@@ -2658,6 +2768,43 @@ test_static_ip_reservation() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # globals read by claim_static_ip; stubs
+test_static_ip_concurrent_claim() {
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/config/network"
+  create() {
+    (
+      DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state" NETWORK_SUBNET=10.10.10
+      virsh() { :; }
+      get_vm_mac() { :; }
+      claim_static_ip "$1" 10.10.10.50 2>/dev/null || {
+        echo "$?" >>"$t/rc"
+        exit 1
+      }
+      sleep 1
+      echo 'IP="10.10.10.50"' >"$t/config/network/$1.conf"
+      echo "$1" >>"$t/won"
+    )
+  }
+  create vm1 &
+  create vm2 &
+  wait
+  [ "$(grep -c . "$t/won" 2>/dev/null)" = 1 ] && r+="one "
+  # Losing the race is busy (75), worth retrying; an address another VM has is not.
+  [ "$(cat "$t/rc" 2>/dev/null)" = 75 ] && r+="busy "
+  ! create vm3 && [ "$(tail -1 "$t/rc")" = 1 ] && r+="held "
+  # The lock goes with the create that held it: once the address is free again, it can be claimed.
+  rm -f "$t"/config/network/*.conf
+  create vm3 && r+="freed"
+  if [ "$r" = "one busy held freed" ]; then
+    log_test "PASS" "two creates naming the same new --ip at once: only one gets it, the other is busy (#212)"
+  else
+    log_test "FAIL" "two creates naming the same new --ip at once: only one gets it, the other is busy (#212)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 installer_packages() {
   local line
   line=$(grep -m1 "^  local $1_packages=(" "$SCRIPT_DIR/../installation/install-dcvm.sh") || return 1
@@ -2673,10 +2820,14 @@ test_installer_network() {
   echo 'NETWORK_NAME=datacenter-net' >"$t/conf"
   inst() {
     (
-      eval "$(sed -n '/^valid_bridge_name()/p; /^unused_subnet()/,/^}/p; /^create_network()/,/^}/p; /^main()/,/^}/p; /^dcvm_init()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
+      eval "$(sed -n '/^valid_bridge_name()/p; /^unused_subnet()/,/^}/p; /^create_network()/,/^}/p; /^main()/,/^}/p; /^dcvm_init()/,/^}/p; /^preflight()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
       CONFIG_FILE="$t/conf" LOG_FILE="$t/log" NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc NETWORK_ONLY=0 NETWORK_NAME_ARG="" NETWORK_SUBNET=10.10.10
       print_status_log() { echo "[$1] $2"; }
-      check_root() { :; }
+      id() { echo 0; }
+      run_installer() {
+        preflight "$@"
+        dcvm_init
+      }
       install_required_packages() { :; }
       start_libvirtd() { :; }
       enable_ip_forwarding() { echo forwarding-on; }
@@ -2688,16 +2839,16 @@ test_installer_network() {
     ) </dev/null 2>&1
   }
   local net='create_network() { echo "net=$1 bridge=$2"; }'
-  [ "$(inst "$net" dcvm_init --network-only --network-name staging-network | grep '^net=')" = "net=staging-network bridge=virbr-stagingne" ] && r+="space "
-  [ "$(inst "$net" dcvm_init --network-only --network-name datacenter-net | grep '^net=')" = "net=datacenter-net bridge=virbr-dc" ] && r+="primary-bridge "
+  [ "$(inst "$net" run_installer --network-only --network-name staging-network | grep '^net=')" = "net=staging-network bridge=virbr-stagingne" ] && r+="space "
+  [ "$(inst "$net" run_installer --network-only --network-name datacenter-net | grep '^net=')" = "net=datacenter-net bridge=virbr-dc" ] && r+="primary-bridge "
   out=$(inst 'create_network() { echo "net=$1 subnet=$NETWORK_SUBNET"; }
     ip() { [ "$2" = -o ] && echo "2: eth0    inet 10.10.0.5/24 brd 10.10.0.255 scope global eth0"; }
-    virsh() { case $1 in net-list) printf "datacenter-net\nother\n" ;; net-dumpxml) [ "$2" = other ] && echo "ip address 10.10.1.1" ;; *) return 1 ;; esac; }' dcvm_init --network-only --network-name lab)
+    virsh() { case $1 in net-list) printf "datacenter-net\nother\n" ;; net-dumpxml) [ "$2" = other ] && echo "ip address 10.10.1.1" ;; *) return 1 ;; esac; }' run_installer --network-only --network-name lab)
   grep -qx 'net=lab subnet=10.10.2' <<<"$out" && grep -qx forwarding-on <<<"$out" && r+="own-subnet-forwarding "
   inst 'virsh() { case $1 in net-info) return 1 ;; net-define) cat "$2" >"$t/xml" ;; esac; }; uuidgen() { echo u; }' create_network n virbr-n >/dev/null
   grep -q "<bridge name='virbr-n'" "$t/xml" 2>/dev/null && ! grep -q '<mac ' "$t/xml" && r+="no-fixed-mac "
-  [ "$(inst "$net" dcvm_init --network-name=lab --network-only | grep '^net=')" = "net=lab bridge=virbr-lab" ] && r+="equals "
-  ! out=$(inst "$net" dcvm_init --network-only --network-name) && grep -q 'requires a value' <<<"$out" && r+="no-value "
+  [ "$(inst "$net" run_installer --network-name=lab --network-only | grep '^net=')" = "net=lab bridge=virbr-lab" ] && r+="equals "
+  ! out=$(inst "$net" run_installer --network-only --network-name) && grep -q 'requires a value' <<<"$out" && r+="no-value "
   ! out=$(inst 'virsh() { case $1 in net-info) return 1 ;; net-start) echo "error: bridge in use" >&2; return 1 ;; esac; }' create_network n virbr-n) &&
     grep -q 'could not start' <<<"$out" && grep -q 'bridge in use' <<<"$out" && r+="new-start-fails "
   ! out=$(inst 'virsh() { case $1 in net-info) echo "Active:         no" ;; net-list) echo " n-old  active  yes  yes" ;; net-start) return 1 ;; esac; }' create_network n virbr-n) &&
@@ -3059,15 +3210,18 @@ test_installer_checkout_trust() {
     chmod -R go-w "$1"
   }
   trust_sourced() {
-    rm -f "$t/marker"
+    rm -f "$t/marker" "$t/fetched"
     (
-      eval "$(sed -n '/^checkout_root()/,/^}/p; /^load_common()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
-      DCVM_REPO_SLUG=x/y DCVM_REPO_BRANCH=main SUDO_UID=$(id -u)
-      curl() { return 1; }
+      DCVM_REPO_SLUG=x/y DCVM_REPO_BRANCH=main SUDO_UID=${TRUST_UID:-$(id -u)}
+      # The installer's own line, reading $1 for the script's path.
+      eval "$(sed -n '/^checkout_root()/,/^}/p; /^load_common()/,/^}/p; /^DCVM_CHECKOUT=\$(checkout_root /{s/"\${BASH_SOURCE\[0\]:-}"/"$1"/;p;}' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
+      curl() {
+        touch "$t/fetched"
+        return 1
+      }
       wget() { return 1; }
-      DCVM_CHECKOUT=$(checkout_root "$1") || DCVM_CHECKOUT=""
       load_common
-    ) >/dev/null 2>&1
+    ) >/dev/null 2>"$t/err"
     [ -f "$t/marker" ]
   }
   mk_checkout "$base/good"
@@ -3080,15 +3234,178 @@ test_installer_checkout_trust() {
   chmod g+w "$base/gw/lib/utils/common.sh"
   trust_sourced "$base/good/lib/installation/install-dcvm.sh" && r+="checkout "
   trust_sourced "$base/ww/repo/lib/installation/install-dcvm.sh" && r+="world-writable-parent "
+  # A refused checkout stops: its installer must not run with another version's files.
+  [ ! -e "$t/fetched" ] && grep -q "not installing from $base/ww/repo: other users can write to it ($base/ww); move it to a folder only root or you can write to" "$t/err" && r+="parent-stops "
   trust_sourced "$base/ww/dl/install-dcvm.sh" && r+="planted-next-to-download "
+  [ -e "$t/fetched" ] && r+="download-fetches "
   trust_sourced "" && r+="bash-c "
   trust_sourced "$base/gw/lib/installation/install-dcvm.sh" && r+="group-writable-file "
-  if [ "$r" = "checkout " ]; then
-    log_test "PASS" "installer sources only a checkout no other user can write to"
+  [ ! -e "$t/fetched" ] && grep -q "chmod -R go-w $base/gw, then run it again" "$t/err" && r+="file-stops "
+  # Root without sudo: the files are another user's, which chmod does not change.
+  { [ "$(id -u)" = 0 ] || { ! TRUST_UID=0 trust_sourced "$base/good/lib/installation/install-dcvm.sh" &&
+    grep -q "it belongs to uid $(id -u): run it with sudo as that user, or chown -R root: $base/good, then run it again" "$t/err"; }; } && r+="owner-named "
+  if [ "$r" = "checkout parent-stops download-fetches file-stops owner-named " ]; then
+    log_test "PASS" "installer sources only a checkout no other user can write to, and stops on one others can write to instead of fetching another version's files, naming chown when the owner is the reason (#215)"
   else
-    log_test "FAIL" "installer sources only a checkout no other user can write to" "sourced: $r"
+    log_test "FAIL" "installer sources only a checkout no other user can write to, and stops on one others can write to instead of fetching another version's files, naming chown when the owner is the reason (#215)" "sourced: $r"
   fi
   rm -rf "$base" "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by the eval'd installer functions
+test_installer_args() {
+  local f="$SCRIPT_DIR/../installation/install-dcvm.sh" out rc r="" a call checkout
+  pre() {
+    (
+      eval "$(sed -n '/^show_usage()/,/^}/p; /^preflight()/,/^}/p' "$f")"
+      local uid=$1
+      shift
+      id() { echo "$uid"; }
+      NETWORK_ONLY=0 NETWORK_NAME_ARG=""
+      preflight "$@"
+      echo "go network-only=$NETWORK_ONLY name=$NETWORK_NAME_ARG"
+    )
+  }
+  for a in --help -h; do
+    rc=0
+    out=$(pre 1000 --network-only "$a" 2>/dev/null) || rc=$?
+    [ "$rc" = 0 ] && grep -q -- '--network-name NAME' <<<"$out" && ! grep -q '^go' <<<"$out" && r+="$a "
+  done
+  rc=0
+  out=$(pre 0 --netwrok-only 2>&1 >/dev/null) || rc=$?
+  [ "$rc" = 2 ] && grep -q 'unknown argument: --netwrok-only' <<<"$out" && grep -q '^Usage:' <<<"$out" && r+="unknown "
+  rc=0
+  out=$(pre 0 --network-name 2>&1) || rc=$?
+  [ "$rc" = 2 ] && grep -q 'requires a value' <<<"$out" && ! grep -q '^go' <<<"$out" && r+="no-value "
+  rc=0
+  out=$(pre 1000 --network-only 2>&1) || rc=$?
+  [ "$rc" = 77 ] && grep -q 'must run as root' <<<"$out" && ! grep -q '^go' <<<"$out" && r+="not-root "
+  [ "$(pre 0 --network-only --network-name=lab 2>&1)" = "go network-only=1 name=lab" ] && r+="root "
+  call=$(grep -n '^  preflight "\$@"$' "$f" | cut -d: -f1)
+  checkout=$(grep -n '^DCVM_CHECKOUT=\$(checkout_root' "$f" | cut -d: -f1)
+  [ -n "$call" ] && [ -n "$checkout" ] && [ "$call" -lt "$checkout" ] && r+="first "
+  if [ "$r" = "--help -h unknown no-value not-root root first " ]; then
+    log_test "PASS" "installer: --help exits 0, an unknown argument exits 2 with the usage, no root stops it, all before any fetch or write (#217)"
+  else
+    log_test "FAIL" "installer: --help exits 0, an unknown argument exits 2 with the usage, no root stops it, all before any fetch or write (#217)" "$r"
+  fi
+}
+
+# shellcheck disable=SC2016 # Python, not shell
+test_client_key_once() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/home"
+  # A slow ssh-keygen that writes a different key on every run, its .pub in two steps.
+  printf '#!/bin/sh\nf=$7; [ -e "$f" ] && exit 1; echo "private $$" >"$f"; printf "ssh-ed25519 " >"$f.pub"; sleep 1; echo "KEY$$" >>"$f.pub"\n' >"$t/bin/ssh-keygen"
+  chmod +x "$t/bin/ssh-keygen"
+  out=$(
+    HOME="$t/home" PATH="$t/bin:$PATH" timeout 60 python3 -I -S - "$SCRIPT_DIR/../server/dcvm-client.py" 2>/dev/null <<'PY'
+import importlib.util, os, sys, time
+spec = importlib.util.spec_from_file_location("dcvm_client", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+r, w = os.pipe()
+if os.fork() == 0:
+    time.sleep(0.5)
+    os.write(w, (str(c.public_key()) + "\n").encode())
+    os._exit(0)
+mine = c.public_key()
+os.wait()
+other = os.read(r, 4096).decode().strip()
+with open(os.path.expanduser("~/.ssh/id_ed25519.pub")) as f:
+    disk = f.read().strip()
+print("same" if mine == other == disk and mine.startswith("ssh-ed25519 KEY") else "%s | %s | %s" % (mine, other, disk))
+PY
+  )
+  if [ "$out" = same ]; then
+    log_test "PASS" "two creates at once make one SSH key for a new user, and both VMs get all of it"
+  else
+    log_test "FAIL" "two creates at once make one SSH key for a new user, and both VMs get all of it" "$out"
+  fi
+  rm -rf "$t"
+}
+
+test_client_edges() {
+  local t r="" out rc client="$SCRIPT_DIR/../server/dcvm-client.py"
+  t=$(mktemp -d)
+  run() { DCVM_SOCKET="$t/none.sock" timeout 30 python3 -I -S "$client" "$@" </dev/null; }
+  if [ -w /dev/full ]; then
+    out=$(run list --json 2>&1 >/dev/full)
+    rc=$?
+    [ "$rc" = 70 ] && ! grep -q Traceback <<<"$out" && r+="full "
+  else
+    r+="full "
+  fi
+  out=$(run list 2>&-)
+  rc=$?
+  [ "$rc" = 70 ] && [ -z "$out" ] && r+="no-stderr "
+  [ "$(DCVM_SOCKET='' python3 -I -S -c 'import importlib.util, sys
+spec = importlib.util.spec_from_file_location("c", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+print(c.SOCKET)' "$client" 2>&1)" = /run/dcvm/dcvm.sock ] && r+="empty-socket "
+  out=$(run create x1x -p abc 2>&1)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q -- '-p must be 4-128 characters' <<<"$out" && r+="password "
+  out=$(DCVM_PASSWORD=$(printf '%129s' x) run create x1x -f 2>&1)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q 'DCVM_PASSWORD must be 4-128 characters' <<<"$out" && r+="env-password "
+  out=$(
+    timeout 30 python3 -I -S - "$client" "$t/hang.sock" <<'PY' 2>&1
+import os, signal, socket, subprocess, sys, time
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(sys.argv[2])
+srv.listen(1)
+p = subprocess.Popen([sys.executable, "-I", "-S", sys.argv[1], "list", "--json"], env=dict(os.environ, DCVM_SOCKET=sys.argv[2]),
+                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+conn = srv.accept()[0]
+conn.recv(65536)
+for _ in range(2):
+    time.sleep(0.5)
+    p.send_signal(signal.SIGINT)
+print(p.communicate(timeout=10)[0].decode().strip(), p.returncode)
+PY
+  )
+  [ "$out" = '{"api":1,"error":{"code":"interrupted","message":"interrupted"}} 130' ] && r+="second-int "
+  if [ "$r" = "full no-stderr empty-socket password env-password second-int " ]; then
+    log_test "PASS" "client: a full stdout or closed stderr keeps the status, an empty DCVM_SOCKET is unset, passwords are 4-128 characters, a second Ctrl-C under --json prints the interrupted error (#215)"
+  else
+    log_test "FAIL" "client: a full stdout or closed stderr keeps the status, an empty DCVM_SOCKET is unset, passwords are 4-128 characters, a second Ctrl-C under --json prints the interrupted error (#215)" "$r | $out"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # the script runs in its own bash
+test_client_json_compact() {
+  local t user root
+  t=$(mktemp -d)
+  user=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server/dcvm-client.py" "$t/sock" 2>/dev/null <<'PY'
+import importlib.util, json, os, socket, struct, sys
+spec = importlib.util.spec_from_file_location("dcvm_client", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(sys.argv[2])
+srv.listen(1)
+if os.fork() == 0:
+    conn = srv.accept()[0]
+    conn.recv(65536)
+    d = json.dumps({"v": 2, "exit": 1, "code": "not-found", "error": "you have no VM named web", "show": False}).encode()
+    conn.sendall(struct.pack(">I", len(d)) + d)
+    os._exit(0)
+c.SOCKET = sys.argv[2]
+c.main(["info", "web", "--json"])
+PY
+  )
+  root=$(bash -c 'source "$1/../utils/common.sh" >/dev/null 2>&1; json_run die not-found "you have no VM named web" 2>/dev/null' _ "$SCRIPT_DIR")
+  if [ "$user" = "$root" ] && [ "$root" = '{"api":1,"error":{"code":"not-found","message":"you have no VM named web"}}' ]; then
+    log_test "PASS" "a --json error through the socket is byte for byte root's local output (#203)"
+  else
+    log_test "FAIL" "a --json error through the socket is byte for byte root's local output (#203)" "user: $user | root: $root"
+  fi
+  rm -rf "$t"
 }
 
 # shellcheck disable=SC2317 # stubs
@@ -3210,7 +3527,7 @@ test_backup_console_password() {
 
 # shellcheck disable=SC2317 # stubs
 test_backup_delete_ids_and_user_export() {
-  local t r="" a=20260101_100000 b=20260101_120000 ts
+  local t r="" a=20260101_100000 b=20260101_120000 ts rc
   t=$(mktemp -d)
   mkdir -p "$t/bin" "$t/pkg"
   for ts in $a $b; do
@@ -3228,6 +3545,11 @@ test_backup_delete_ids_and_user_export() {
   [ -f "$t/u/vm1-$b.tar.gz" ] && [ ! -e "$t/guestfish" ] && grep -q 'your keys' "$t/log" && r+="user-export-no-guestfish "
   run export_backup vm1 latest "$t/r"
   [ -f "$t/r/vm1-$b.tar.gz" ] && [ -e "$t/guestfish" ] && r+="root-export-scrubs "
+  ask() { (load_backup_sh_for_test "$t" && stub_backup_tools "$t" && wget() { :; } && prune_builds() { :; } && main delete "$1") <<<"$2" >"$t/log" 2>&1; }
+  ask --all n
+  rc=$?
+  ask vm1 ""
+  [ "$rc $?" = "130 130" ] && [ -d "$t/backups/vm1-$a" ] && [ -d "$t/backups/vm1-$b" ] && r+="declined-130 "
   run main delete vm1 latest && [ ! -d "$t/backups/vm1-$b" ] && [ -d "$t/backups/vm1-$a" ] && r+="latest "
   ! run main delete vm1 02.01.2026 && [ -d "$t/backups/vm1-$a" ] && r+="no-match-fails "
   run main delete vm1 vm1-01.01.2026-1 --yes && [ ! -d "$t/backups/vm1-$a" ] && r+="two-args "
@@ -3235,10 +3557,10 @@ test_backup_delete_ids_and_user_export() {
   run eval 'restore_vm() { :; }; import_backup "$t/pkg.tar.gz"'
   [ "$(stat -c %a "$t/backups/vm1-$a" 2>/dev/null)" = 700 ] && [ -n "$(ls "$t/backups/vm1-$a")" ] &&
     [ -z "$(find "$t/backups/vm1-$a" -type f ! -perm 600)" ] && r+="import-700-600 "
-  if [ "$r" = "user-export-no-guestfish root-export-scrubs latest no-match-fails two-args nothing-left-fails import-700-600 " ]; then
-    log_test "PASS" "backup delete <vm> <id|latest> without asking, fails when nothing matches; user exports never open the disk; imports are 700/600"
+  if [ "$r" = "user-export-no-guestfish root-export-scrubs declined-130 latest no-match-fails two-args nothing-left-fails import-700-600 " ]; then
+    log_test "PASS" "backup delete <vm> <id|latest> without asking, fails when nothing matches, exits 130 when answered no (#243); user exports never open the disk; imports are 700/600"
   else
-    log_test "FAIL" "backup delete <vm> <id|latest> without asking, fails when nothing matches; user exports never open the disk; imports are 700/600" "$r | $(tail -2 "$t/log" | tr '\n' ' ')"
+    log_test "FAIL" "backup delete <vm> <id|latest> without asking, fails when nothing matches, exits 130 when answered no (#243); user exports never open the disk; imports are 700/600" "$r | $(tail -2 "$t/log" | tr '\n' ' ')"
   fi
   rm -rf "$t"
 }
@@ -3415,6 +3737,86 @@ test_backup_import_static_ip() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317 # stubs are called by import_backup
+test_backup_import_no_terminal() {
+  local t ts=20260101_120000
+  t=$(mktemp -d)
+  mkdir -p "$t/pkg" "$t/vms"
+  echo disk >"$t/pkg/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices>\n    <disk type='file' device='disk'><source file='x'/></disk>\n  </devices>\n</domain>\n" >"$t/pkg/vm1-config-$ts.xml"
+  tar -czf "$t/pkg.tar.gz" -C "$t/pkg" .
+  (
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    ssh_setup_vm() { echo called >"$t/ssh"; }
+    echo y | import_backup "$t/pkg.tar.gz" vm2 >"$t/out" 2>&1
+  )
+  if [ ! -e "$t/ssh" ] && grep -q 'no terminal.*dcvm backup ssh-setup vm2' "$t/out"; then
+    log_test "PASS" "backup import without a terminal skips the SSH prompt and prints the ssh-setup hint"
+  else
+    log_test "FAIL" "backup import without a terminal skips the SSH prompt and prints the ssh-setup hint" "$(tail -3 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2030,SC2031,SC2034 # each run is a subshell; the quota vars are read by within_quota
+test_backup_restore_lock_and_iso() {
+  local t ts=20260101_120000 r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1" "$t/st/vms" "$t/pkg"
+  echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <memory unit='KiB'>1048576</memory>\n  <vcpu>1</vcpu>\n  <devices>\n    <disk type='file' device='disk'><source file='x'/></disk>\n  </devices>\n</domain>\n" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  truncate -s $((1024 * 1024 * 1024 + 1)) "$t/vms/vm1/installer.iso"
+  printf 'owner_uid=1001\ndisk_gb=22\n' >"$t/st/vms/vm1"
+  echo 1001 >"$t/backups/vm1-$ts/owner"
+  echo "shut off" >"$t/state"
+  printf ' -    vm1    shut off\n' >"$t/list"
+  (
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    qemu-img() { echo '{"virtual-size": 10737418240}'; }
+    DCVM_STATE_DIR="$t/st" DCVM_CALLER_ROLE=user DCVM_CALLER_UID=1001 DCVM_QUOTA_LIMITS="8 16384 200" DCVM_VM_LOCKS=vm1
+    restore_vm vm1 "$ts" true </dev/null >"$t/out-iso" 2>&1
+  )
+  [ "$(DCVM_STATE_DIR="$t/st" registry_get vm1 disk_gb)" = 12 ] && r+="iso-kept "
+  grep -q "^virsh attach-disk vm1 $t/vms/vm1/installer.iso sda --type cdrom" "$t/calls" && r+="iso-attached "
+  cp "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2" "$t/pkg/vm9-disk-$ts.qcow2"
+  sed 's/vm1/vm9/' "$t/backups/vm1-$ts/vm1-config-$ts.xml" >"$t/pkg/vm9-config-$ts.xml"
+  tar -czf "$t/pkg.tar.gz" -C "$t/pkg" .
+  import() {
+    rm -rf "$t/backups/vm9-$ts" "$t/defined.xml"
+    (
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      flock() { command flock -n "${@: -1}"; }
+      ssh_setup_vm() { :; }
+      DCVM_STATE_DIR="$t/st" DCVM_CALLER_ROLE=admin
+      eval "$1"
+      import_backup "$t/pkg.tar.gz" </dev/null >"$t/out" 2>&1
+    )
+  }
+  if command -v flock >/dev/null 2>&1; then
+    mkdir -p "$t/st/run/locks"
+    flock "$t/st/run/locks/vm-vm9" sleep 2 &
+    sleep 0.5
+    import 'unset DCVM_VM_LOCKS'
+    [ ! -e "$t/defined.xml" ] && grep -q 'Another operation on vm9' "$t/out" && r+="import-waits "
+    import 'DCVM_VM_LOCKS=vm9'
+    [ -e "$t/defined.xml" ] && r+="server-held "
+    wait
+    import 'DCVM_VM_LOCKS=vm9'
+    [ ! -e "$t/defined.xml" ] && grep -q 'No answer' "$t/out" && [ ! -e "$t/backups/vm9-$ts" ] && r+="refused-removed "
+  else
+    r+="import-waits server-held refused-removed "
+  fi
+  if [ "$r" = "iso-kept iso-attached import-waits server-held refused-removed " ]; then
+    log_test "PASS" "backup restore keeps a staged ISO charged and attached; an import without a new name takes its VM's lock; one refused without a terminal leaves no backup (#209 #210 #242)"
+  else
+    log_test "FAIL" "backup restore keeps a staged ISO charged and attached; an import without a new name takes its VM's lock; one refused without a terminal leaves no backup (#209 #210 #242)" "$r; $(tail -2 "$t/out-iso" | tr '\n' ' '); $(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317 # stubs
 test_backup_delete_one_arg_ids() {
   local t a=20260101_100000 b=20260101_120000 ts r=""
@@ -3431,6 +3833,87 @@ test_backup_delete_one_arg_ids() {
     log_test "PASS" "backup delete <vm>-YYYYMMDD_HHMMSS and <vm>-latest in one argument"
   else
     log_test "FAIL" "backup delete <vm>-YYYYMMDD_HHMMSS and <vm>-latest in one argument" "$r | $(tail -1 "$t/log")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2016 # stubs; the eval'd code expands later
+test_backup_stable_ids_and_export_name() {
+  local t a=20260101_100000 b=20260101_110000 c=20260101_120000 ts r="" rc out
+  t=$(mktemp -d)
+  for ts in $a $b $c; do
+    mkdir -p "$t/backups/vm1-$ts"
+    echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+    echo '<domain><name>vm1</name></domain>' >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  done
+  run() { (load_backup_sh_for_test "$t" && stub_backup_tools "$t" && wget() { :; } && prune_builds() { :; } && "$@") </dev/null >"$t/log" 2>&1; }
+  run main delete vm1 01.01.2026
+  rc=$?
+  [ "$rc" = 2 ] && [ "$(ls "$t/backups" | grep -c '^vm1-')" = 3 ] && grep -q 'has 3 backups on 01.01.2026' "$t/log" && r+="bare-day-refused "
+  run main delete vm1 01.01.2026-1 && [ ! -d "$t/backups/vm1-$a" ] && [ -d "$t/backups/vm1-$b" ] && grep -q "id $a" "$t/log" && r+="stable-id-shown "
+  : >"$t/pkg"
+  run eval 'exec 7>"$t/pkg"; DCVM_EXPORT_FD=7 export_backup vm1 latest'
+  [ "$(tar -tzf "$t/pkg" 2>/dev/null | head -1)" = ./manifest.txt ] && grep -q "backup $c" "$t/log" && r+="manifest-first "
+  if command -v python3 >/dev/null 2>&1; then
+    mkdir -p "$t/out"
+    out=$(
+      timeout 60 python3 -I -S - "$SCRIPT_DIR/../server/dcvm-client.py" "$t/out" <<'PY' 2>&1
+import importlib.util, io, json, os, socket, struct, sys, tarfile
+spec = importlib.util.spec_from_file_location("dcvm_client", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+out = sys.argv[2]
+files = c.Files()
+print(c.attach_files(["backup", "export", "vm1", "latest", "--json"], files), files.rename)
+files = c.Files()
+c.attach_files(["backup", "export", "vm1", "latest", out], files)
+with tarfile.open(files.rename[0], "w:gz") as tar:
+    for name, data in (("./manifest.txt", b"vm_name=vm1\nbackup_date=20260101_120000\n"), ("./vm1-disk-20260101_120000.qcow2", b"disk")):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+mine, theirs = socket.socketpair()
+resp = json.dumps({"v": 2, "exit": 0}).encode()
+theirs.sendall(struct.pack(">I", len(resp)) + resp)
+print(c.talk(b"{}", files, mine), sorted(os.listdir(out)))
+before = open(os.path.join(out, "vm1-20260101_120000.tar.gz"), "rb").read()
+newer = io.BytesIO()
+with tarfile.open(fileobj=newer, mode="w:gz") as tar:
+    for name, data in (("./manifest.txt", b"vm_name=vm1\nbackup_date=20260101_120000\n"), ("./vm1-disk-20260101_120000.qcow2", b"newer disk")):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(os.path.join(os.path.dirname(out), "srv.sock"))
+srv.listen(1)
+c.SOCKET = os.path.join(os.path.dirname(out), "srv.sock")
+if os.fork() == 0:
+    # The service's side: the package of the same backup again, written through the passed descriptor.
+    conn = srv.accept()[0]
+    _, anc, _, _ = conn.recvmsg(65536, socket.CMSG_SPACE(16 * 4))
+    fds = [fd for _, _, data in anc for fd in struct.unpack("%di" % (len(data) // 4), data)]
+    os.write(fds[-1], newer.getvalue())
+    conn.sendall(struct.pack(">I", len(resp)) + resp)
+    os._exit(0)
+try:
+    c.main(["backup", "export", "vm1", "latest", out])
+    rc = 0
+except SystemExit as e:
+    rc = e.code
+os.wait()
+again = open(os.path.join(out, "vm1-20260101_120000.tar.gz"), "rb").read()
+print("exists", rc == c.EXIT["exists"], again == before, sorted(os.listdir(out)))
+PY
+    )
+    grep -qxF "['backup', 'export', 'vm1', 'latest', '--json'] None" <<<"$out" && grep -qxF "0 ['vm1-20260101_120000.tar.gz']" <<<"$out" &&
+      grep -qxF "exists True True ['vm1-20260101_120000.tar.gz']" <<<"$out" && r+="client-names-by-id "
+  else
+    r+="client-names-by-id "
+  fi
+  if [ "$r" = "bare-day-refused stable-id-shown manifest-first client-names-by-id " ]; then
+    log_test "PASS" "backup delete refuses a bare day with several backups (exit 2) and prints the stable id; a user's export of latest is named after the backup it holds, and --json is not taken as its folder; a package of that backup already there is kept and the export exits 1 with no temp file left (#243 #215)"
+  else
+    log_test "FAIL" "backup delete refuses a bare day with several backups (exit 2) and prints the stable id; a user's export of latest is named after the backup it holds, and --json is not taken as its folder; a package of that backup already there is kept and the export exits 1 with no temp file left (#243 #215)" "$r | $(tail -2 "$t/log" | tr '\n' ' ') | $(tr '\n' ' ' <<<"${out:-}" | cut -c1-300)"
   fi
   rm -rf "$t"
 }
@@ -3602,12 +4085,12 @@ test_backup_list_columns() {
     list_backups maintainer-peer-long-name
   )
   local h r
-  h=$(grep -m1 'TAKEN' <<<"$out" | awk '{ print index($0, "TAKEN") }')
-  r=$(grep -m1 'maintainer-peer-long-name-04.11.2026-1 ' <<<"$out" | awk '{ print index($0, "2026-11-04 10:01") }')
+  h=$(grep -m1 'STABLE ID' <<<"$out" | awk '{ print index($0, "STABLE ID") }')
+  r=$(grep -m1 'maintainer-peer-long-name-04.11.2026-1 ' <<<"$out" | awk '{ print index($0, "20261104_100133") }')
   if [ -n "$h" ] && [ "$h" -gt 0 ] && [ "$h" = "$r" ] && grep -q 'newest' <<<"$out" && grep -q '6.9 GB' <<<"$out" && grep -q '14 GB' <<<"$out"; then
-    log_test "PASS" "backup list columns line up with long IDs (#56)"
+    log_test "PASS" "backup list columns line up with long IDs and show the stable YYYYMMDD_HHMMSS id (#56)"
   else
-    log_test "FAIL" "backup list columns line up with long IDs (#56)" "$(tr '\n' '|' <<<"$out")"
+    log_test "FAIL" "backup list columns line up with long IDs and show the stable YYYYMMDD_HHMMSS id (#56)" "$(tr '\n' '|' <<<"$out")"
   fi
 }
 
@@ -3631,6 +4114,21 @@ test_delete_without_iptables_dir() {
     log_test "FAIL" "delete saves iptables rules only where iptables-persistent keeps them (#54)" "$(tr '\n' '|' <<<"$out")"
   fi
   rm -rf "$t"
+}
+
+test_python38_grammar() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "socket server and client parse as Python 3.8 (python3 not installed)"
+    return
+  fi
+  local out
+  # Ubuntu 20.04 hosts run the service with Python 3.8.
+  if out=$(python3 -I -c 'import ast, sys; [ast.parse(open(f).read(), f, feature_version=(3, 8)) for f in sys.argv[1:]]' \
+    "$SCRIPT_DIR/../server/dcvm-server.py" "$SCRIPT_DIR/../server/dcvm-client.py" 2>&1); then
+    log_test "PASS" "socket server and client parse as Python 3.8"
+  else
+    log_test "FAIL" "socket server and client parse as Python 3.8" "$(tail -2 <<<"$out" | tr '\n' ' ')"
+  fi
 }
 
 # shellcheck disable=SC2317,SC2034 # stubs; globals read by do_update
@@ -3686,8 +4184,8 @@ test_socket_policy() {
     grep -q '"argv": \["backup", "delete", "web", "01.01.2026-12:00:00"\]' <<<"$(ask backup delete web 20260101_120000)" &&
     grep -q '"argv": \["backup", "delete", "web", "01.01.2026"\]' <<<"$(ask backup delete web-01.01.2026)" &&
     grep -q '"argv": \["backup", "delete", "web", "latest"\]' <<<"$(ask backup delete web latest --yes)" && r+="backup-delete "
-  out=$(ask backup restore web web-01.01.2026-1)
-  grep -q '"argv": \["backup", "restore", "web", "01.01.2026-1"\]' <<<"$out" &&
+  out=$(ask backup restore web web-01.01.2026-1 --yes)
+  grep -q '"argv": \["backup", "restore", "web", "01.01.2026-1", "--yes"\]' <<<"$out" &&
     grep -q '"argv": \["backup", "restore", "web", "latest", "--yes"\]' <<<"$(ask backup restore web --yes latest)" && r+="restore-id "
   # The two backup folders take a few KB, charged as 1 GB of the 200.
   grep -q '"DCVM_QUOTA_LIMITS": "8 16384 199"' <<<"$out" && r+="restore-quota "
@@ -3696,14 +4194,14 @@ test_socket_policy() {
   raw_export() {
     python3 -I -S -c 'import json, os, socket, struct, sys
 fd = os.open(sys.argv[2], getattr(os, "O_PATH", 0) if sys.argv[3] == "path" else os.O_RDONLY)
-d = json.dumps({"v": 1, "argv": ["backup", "export", "web", "20260101_120000", "fd:3"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+d = json.dumps({"v": 2, "argv": ["backup", "export", "web", "20260101_120000", "fd:3"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
 s = socket.socket(socket.AF_UNIX)
 s.connect(sys.argv[1])
 s.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("4i", 0, 1, 2, fd))])
 n = struct.unpack(">I", s.recv(4))[0]
 print(json.loads(s.recv(n))["exit"])' "$t/sock" "$@" 2>/dev/null | tail -1
   }
-  [ "$(raw_export "$t/x.iso" path)" = 77 ] && [ "$(raw_export "$t/x.iso" read)" = 77 ] &&
+  [ "$(raw_export "$t/x.iso" path)" = 2 ] && [ "$(raw_export "$t/x.iso" read)" = 2 ] &&
     grep -q '"DCVM_EXPORT_FD"' <<<"$(ask backup export web 20260101_120000 "$t")" && r+="export-fd "
   grep -q 'only goes with create' <<<"$(ask start web -p hunter2)" && ! grep -q hunter2 "$t/state/audit.log" &&
     grep -q '"secrets": \["password"\]' <<<"$(ask create web5 -p=hunter2 --os 4)" && grep -q 'write -p VALUE' <<<"$(ask create web6 -phunter2)" &&
@@ -3711,11 +4209,34 @@ print(json.loads(s.recv(n))["exit"])' "$t/sock" "$@" 2>/dev/null | tail -1
   grep -q '"argv": \["fix-lock", "web", "--verbose"\]' <<<"$(ask fix-lock web --verbose)" &&
     grep -q '"argv": \["info", "web", "--json"\]' <<<"$(ask info --json web)" && r+="arg-order "
   grep -q 'help is shown by your dcvm command' <<<"$(ask delete web --help)" && r+="help-deny "
+  grep -q '"code":"denied"' <<<"$(ask delete --all --yes --json)" && grep -q "'fix-lock --all' needs a dcvm admin" <<<"$(ask fix-lock --all)" &&
+    grep -q "'backup delete --all' needs a dcvm admin" <<<"$(ask backup delete --all --yes)" &&
+    grep -q "'restore --base' needs a dcvm admin" <<<"$(ask backup restore web latest --base /etc/hostname)" &&
+    grep -q 'several VMs in one create need a dcvm admin' <<<"$(ask create a1x,b1x -f)" &&
+    grep -q "'delete --all' needs a dcvm admin" <<<"$(ask delete -a --yes)" && r+="admin-forms "
+  grep -q '"argv": \["backup", "restore", "web", "latest", "--yes"\]' <<<"$(ask backup restore web "" --yes)" && r+="restore-empty "
+  grep -q 'must look like 90m' <<<"$(ask ttl nosuchvm 2x --json)" && grep -q 'invalid VM name: ../evil' <<<"$(ask backup restore nosuch latest ../evil)" && r+="shape-first "
+  # shellcheck disable=SC2046 # one argument per number
+  grep -q 'longer than 4096 characters' <<<"$(ask info "$(printf '%5000s' x)")" && grep -q 'too many arguments' <<<"$(ask info $(seq 70))" &&
+    grep -q 'not valid UTF-8' <<<"$(ask info "$(printf 'a\377b')")" && r+="arg-limits "
+  out=$(NO_COLOR=1 DCVM_VERBOSE=1 SSH_PORT_START=3000 ask list)
+  grep -q '"NO_COLOR": "1"' <<<"$out" && grep -q '"DCVM_VERBOSE": "1"' <<<"$out" && ! grep -q SSH_PORT_START <<<"$out" && r+="env-user "
   rm -f "$t/state/vms/web5"
   grep -q 'needs a dcvm admin' <<<"$(ask self-update)" && r+="admin-only "
   out=$(ask create isovm -o "$t/x.iso")
   grep -q "\"-o\", \"$t/base/vms/isovm/installer.iso\"" <<<"$out" && [ "$(cat "$t/base/vms/isovm/installer.iso" 2>/dev/null)" = "iso data" ] && r+="iso-fd "
   grep -q 'over your VM quota' <<<"$(ask create web3 -f)" && r+="quota "
+  out=$(python3 -I -S -c 'import json, socket, struct, sys
+d = json.dumps({"v": 2, "argv": ["create", "web3", "-f"], "secrets": {"password": "abc"}, "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("3i", 0, 1, 2))])
+n = struct.unpack(">I", s.recv(4))[0]
+resp = json.loads(s.recv(n))
+print(resp["error"])
+print(resp["exit"])' "$t/sock" 2>&1)
+  [ "$(tail -1 <<<"$out")" = 2 ] && grep -q 'password must be 4-128 characters' <<<"$out" &&
+    grep -q -- '-p must be 4-128 characters' <<<"$(ask create web3 -f -p abc)" && r+="password-rule "
   if [ "$uid" -eq 0 ]; then r+="iso-unreadable "; else grep -q 'cannot open ISO' <<<"$(ask create isovm2 -o /etc/shadow)" && r+="iso-unreadable "; fi
   grep -q '"decision": "deny"' "$t/state/audit.log" && grep -q '"argv": \["list"\], "decision": "start"' "$t/state/audit.log" && r+="audit "
   stop_srv
@@ -3724,19 +4245,49 @@ print(json.loads(s.recv(n))["exit"])' "$t/sock" "$@" 2>/dev/null | tail -1
   stop_srv
   start_srv admin
   grep -q '"argv": \["self-update"\]' <<<"$(ask self-update)" && r+="admin "
+  # shellcheck disable=SC2016 # a value the module would run in arithmetic
+  grep -q '"SSH_PORT_START": "3000"' <<<"$(SSH_PORT_START=3000 ask network ports setup)" &&
+    grep -q 'SSH_PORT_START must be a port number' <<<"$(SSH_PORT_START='1[$(id)]' ask list)" && r+="env-admin "
   mkdir -p "$t/home/.ssh" && echo "ssh-ed25519 AAAAtest test@x" >"$t/home/.ssh/id_ed25519.pub"
   grep -q '"DCVM_SSH_PUBKEY_FILE"' <<<"$(HOME="$t/home" ask create adminvm -f)" && r+="admin-key "
   mkdir -p "$t/base/vms/leftover" && echo keep >"$t/base/vms/leftover/disk.qcow2"
   grep -q 'left over' <<<"$(ask create-iso leftover --iso "$t/x.iso")" && [ -f "$t/base/vms/leftover/disk.qcow2" ] && r+="admin-leftover "
   stop_srv
+  mkdir -p "$t/kbin"
+  printf '#!/bin/sh\necho private >"$7"; echo "ssh-ed25519 AAAAk k" >"$7.pub"\n' >"$t/kbin/ssh-keygen"
+  chmod +x "$t/kbin/ssh-keygen"
   out=$(
     python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
-import importlib.util, json, os, signal, socket, struct, sys, threading, time
+import importlib.util, io, json, os, signal, socket, struct, sys, threading, time
 def load(name):
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(sys.argv[1], name + ".py"))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+def captured(fn):
+    sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+    try:
+        rc = fn()
+    except SystemExit as e:
+        rc = e.code
+    out, err = sys.stdout.getvalue(), sys.stderr.getvalue()
+    sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
+    return rc, out, err
+def answer(path, reply, interrupt=False):
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(path)
+    srv.listen(1)
+    def serve():
+        conn, _ = srv.accept()
+        conn.recv(65536)
+        if interrupt:
+            time.sleep(0.5)
+            os.kill(os.getpid(), signal.SIGINT)
+            while conn.recv(64):
+                pass
+        d = json.dumps(reply).encode()
+        conn.sendall(struct.pack(">I", len(d)) + d)
+    threading.Thread(target=serve, daemon=True).start()
 s, c, t = load("dcvm-server"), load("dcvm-client"), sys.argv[2]
 s.STATE, s.RUN, s.CONFIG, s.LIMITS = t + "/h", t + "/h/run", t + "/conf", t + "/limits"
 real_run = s.run_module
@@ -3755,22 +4306,17 @@ if ghost and (s.registry_read("real") or {}).get("state") == "ready":
 s.DCVM = "/bin/sh"
 if real_run(ctx, socket.socketpair()[0], ["-c", "kill -TERM $$"], {}, {}) == 143:
     print("signal-rc")
-srv = socket.socket(socket.AF_UNIX)
-srv.bind(t + "/fake.sock")
-srv.listen(1)
-def serve():
-    conn, _ = srv.accept()
-    conn.recv(65536)
-    time.sleep(0.5)
-    os.kill(os.getpid(), signal.SIGINT)
-    while conn.recv(64):
-        pass
-    d = json.dumps({"exit": -15}).encode()
-    conn.sendall(struct.pack(">I", len(d)) + d)
-threading.Thread(target=serve, daemon=True).start()
-c.SOCKET = t + "/fake.sock"
-if c.talk(b'{"v": 1}', c.Files(), c.connect()) == 130:
+answer(t + "/fake.sock", {"v": 2, "exit": -15}, interrupt=True)
+c.SOCKET, c.JSON = t + "/fake.sock", True
+rc, out, _ = captured(lambda: c.talk(b'{"v": 2}', c.Files(), c.connect()))
+if rc == 130 and json.loads(out)["error"]["code"] == "interrupted":
     print("client-int")
+answer(t + "/int.sock", {"v": 2, "exit": 77, "code": "quota-exceeded", "error": "over your VM quota", "show": True}, interrupt=True)
+c.SOCKET = t + "/int.sock"
+rc, out, _ = captured(lambda: c.talk(b'{"v": 2}', c.Files(), c.connect()))
+if rc == 77 and [json.loads(o)["error"]["code"] for o in out.splitlines()] == ["quota-exceeded"]:
+    print("client-int-code")
+c.JSON = False
 real_socket = socket.socket
 class Refused(socket.socket):
     def connect(self, _addr):
@@ -3793,22 +4339,61 @@ srv2.listen(1)
 def deny():
     conn, _ = srv2.accept()
     conn.recv(65536)
-    d = json.dumps({"exit": 77, "error": "over your VM quota", "show": True}).encode()
+    d = json.dumps({"v": 2, "exit": 77, "code": "quota-exceeded", "error": "over your VM quota", "show": True}).encode()
     conn.sendall(struct.pack(">I", len(d)) + d)
 threading.Thread(target=deny, daemon=True).start()
 socket.socket = real_socket
 c.SOCKET = t + "/deny.sock"
-os.environ["HOME"] = t + "/denied"
+os.environ["HOME"], os.environ["PATH"] = t + "/denied", t + "/kbin:" + os.environ["PATH"]
+rc, _, err = captured(lambda: c.main(["create", "k2", "-f"]))
+if rc == 77 and set(os.listdir(t + "/denied/.ssh")) == {".dcvm-keygen.lock", "id_ed25519", "id_ed25519.pub"} and "created an SSH key" in err:
+    print("client-refused-key")
+os.environ["DCVM_SOCKET"] = c.SOCKET = t + "/conf"
+rc, _, err = captured(c.connect)
+if rc == 70 and "(from DCVM_SOCKET) is not a socket" in err:
+    print("client-not-socket")
+del os.environ["DCVM_SOCKET"]
+lst = socket.socket(socket.AF_UNIX)
+lst.bind(t + "/early.sock")
+lst.listen(1)
+lst.settimeout(5)
+c.SOCKET = t + "/early.sock"
+real_connect = c.connect
+c.connect = lambda: (c.EARLY_INT.append(1), real_connect())[1]
+rc, out, _ = captured(lambda: c.main(["list", "--json"]))
+c.connect = real_connect
+peer = lst.accept()[0]
+peer.setblocking(False)
 try:
-    c.main(["create", "k2", "-f"])
-except SystemExit as e:
-    if e.code == 77 and not os.listdir(t + "/denied/.ssh"):
-        print("client-refused-key")
+    sent = peer.recv(64)
+except BlockingIOError:
+    sent = b""
+if rc == 130 and json.loads(out)["error"]["code"] == "interrupted" and not sent:
+    print("client-early-int")
+answer(t + "/late.sock", {"v": 2, "exit": -15})
+c.SOCKET, c.JSON = t + "/late.sock", True
+rc, out, _ = captured(lambda: c.talk(b'{"v": 2}', c.Files(), c.connect()))
+if rc == 130 and json.loads(out)["error"]["code"] == "interrupted":
+    print("client-late-int")
+answer(t + "/esc.sock", {"v": 2, "exit": 2, "code": "invalid-argument", "error": "unexpected argument: \x1b]0;x\x07", "show": True})
+c.SOCKET, c.JSON = t + "/esc.sock", False
+rc, _, err = captured(lambda: c.talk(b'{"v": 2}', c.Files(), c.connect()))
+rc2, _, err2 = captured(lambda: c.fail("cannot open ISO \x1b[2J"))
+r, w = os.pipe()
+s.say(w, "unexpected argument: \x1b[2J\n", {})
+said = os.read(r, 4096)
+if rc == 2 and "argument: ?]0;x?" in err and rc2 == 2 and "ISO ?[2J" in err2 and b"\x1b" not in said and b"argument: ?[2J?" in said:
+    print("no-escapes")
+try:
+    s.decide_user({"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}, ["backup", "export", "nosuch", "bad", "fd:3"])
+except s.Denied as e:
+    if str(e) == "invalid backup id":
+        print("export-shape")
 PY
   )
-  for w in create-release signal-rc client-int client-group client-nokey client-refused-key; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  for w in create-release signal-rc client-int client-int-code client-group client-nokey client-refused-key client-not-socket client-early-int client-late-int no-escapes export-shape; do grep -qx "$w" <<<"$out" && r+="$w "; done
   echo "$out" >>"$t/answers"
-  local want="list create reserved graphics os-path foreign own yes-needed delete origin backup-prefix backup-delete restore-id restore-quota export-full export-fd secret-forms arg-order help-deny admin-only iso-fd quota iso-unreadable audit no-group admin admin-key admin-leftover create-release signal-rc client-int client-group client-nokey client-refused-key "
+  local want="list create reserved graphics os-path foreign own yes-needed delete origin backup-prefix backup-delete restore-id restore-quota export-full export-fd secret-forms arg-order help-deny admin-forms restore-empty shape-first arg-limits env-user admin-only iso-fd quota password-rule iso-unreadable audit no-group admin env-admin admin-key admin-leftover create-release signal-rc client-int client-int-code client-group client-nokey client-refused-key client-not-socket client-early-int client-late-int no-escapes export-shape "
   if [ "$r" = "$want" ]; then
     log_test "PASS" "socket server: roles, ownership, quotas, secrets, files and --yes enforced"
   else
@@ -3896,10 +4481,10 @@ a, b = frame(b"{")
 s.handle(a)
 resp = answer(b)
 r, w = os.pipe()
-a, b = frame(json.dumps({"v": 1, "argv": ["bogus"], "stdin": 0, "stdout": 1, "stderr": 3}).encode(), fds=(0, 1, 2, r))
+a, b = frame(json.dumps({"v": 2, "argv": ["bogus"], "stdin": 0, "stdout": 1, "stderr": 3}).encode(), fds=(0, 1, 2, r))
 s.handle(a)
 resp2 = answer(b)
-if resp["exit"] == 77 and resp["error"] == "malformed request" and resp2.get("show") and "unknown command: bogus" in resp2["error"]:
+if resp["exit"] == 2 and resp["error"] == "malformed request" and resp2.get("show") and "unknown command: bogus" in resp2["error"]:
     print("deny-shown")
 du = lambda *argv: denied(s.decide_user, user(), list(argv))
 if "unknown command: bogus" in du("bogus") and du("list", "extra").startswith("usage: dcvm list") and \
@@ -3917,7 +4502,7 @@ if "invalid package list" in pc("xvm", "-k", "nginx apache2") and "'-k', 'nginx,
         all(pc(*a) == "give -o once" for a in (("xvm", "-o", "4", "-o", "5"), ("xvm", "-o=fd:3", "--os", "4"), ("xvm", "-o", "4", "-o", "fd:3"))) and \
         "at most 3650d" in pc("xvm", "--ttl", "99999d") and pc("xvm", "--ttl", "3650d").startswith("allowed") and \
         "does nothing with an ISO" in pc("xvm", "-k", "vim", iso=True) and "does nothing with an ISO" in pc("xvm", "--enable-root", iso=True) and \
-        "like 20G" in pc("xvm", "-d", "10", iso=True) and \
+        "like 20G" in pc("xvm", "-d", "10", iso=True) and "lowercase letters" in pc("xvm", "-u", "Dev9") and \
         s.redact(["create", "--password=SECRET", "-pSECRET", "--tailscale-authkey=K"]) == ["create", "--password=***", "-p***", "--tailscale-authkey=***"]:
     print("create-args")
 s.run_module = lambda *_a: 0
@@ -3963,7 +4548,7 @@ s.run_module, s.domain_known = fake_run, lambda vm: up[0]
 ctx = user()
 r, w = os.pipe()
 rc = s.execute(ctx, None, ["create"] + s.parse_create(ctx, ["limbo", "-f"], False), {}, {"stderr": w})
-if rc == 70 and s.registry_read("limbo") and os.path.isdir(t + "/base/vms/limbo") and b"libvirt did not answer" in os.read(r, 4096):
+if rc == 69 and s.registry_read("limbo") and os.path.isdir(t + "/base/vms/limbo") and b"libvirt did not answer" in os.read(r, 4096):
     print("libvirt-down")
 s.audit(user(), ["create", "x" * 5000] + ["y"] * 100, "deny", reason="z" * 5000)
 with open(s.AUDIT) as f:
@@ -4012,13 +4597,16 @@ if rc == 130 and took < 3:
 s.CANCEL_GRACE = 1
 if cancelled("trap '' INT; read x; exit 5")[0] == 143 and cancelled("sleep 2; exit 5", tty=False)[0] == 5:
     print("tty-escalate")
+rc, took = cancelled('while [ ! -e "$DCVM_CANCEL_FILE" ]; do sleep 0.1; done; exit 7', tty=False)
+if rc == 7 and took < 3 and not [f for f in os.listdir(s.RUN) if f.startswith("cancel-")]:
+    print("wait-cancel")
 PY
   )
-  for w in regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate; do grep -qx "$w" <<<"$out" && r+="$w "; done
-  if [ "$r" = "regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate " ]; then
-    log_test "PASS" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant"
+  for w in regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate wait-cancel; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  if [ "$r" = "regex deadline role-first slots malformed deny-shown typos backup-picker create-args backup-lock recheck admin-lock taken-first libvirt-down audit-clip relay tty-cancel tty-escalate wait-cancel " ]; then
+    log_test "PASS" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant, --wait stopped when its caller leaves (#240)"
   else
-    log_test "FAIL" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
+    log_test "FAIL" "socket server: request deadline, per-user slots, locks and re-checks under them, libvirt down, audit size, output relay, abandoned terminal, --ip/--os-variant, --wait stopped when its caller leaves (#240)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
   fi
   rm -rf "$t"
 }
@@ -4028,7 +4616,7 @@ test_socket_admin_locks_and_iso() {
     log_test "SKIP" "socket server admin locks and ISO quota (python3 not installed)"
     return
   fi
-  local t out r="" w want="admin-vms admin-locks short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
+  local t out r="" w want="admin-vms admin-locks module-locks prompt-timeout short-write iso-quota iso-charged restore-new-quota late-alarm running-kept create-iso-o early-deny "
   t=$(mktemp -d)
   mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
   printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
@@ -4070,6 +4658,15 @@ def waits(argv):
     return ran[-1] - t0 >= 0.5
 if waits(["create", "zz1,web", "-f"]) and waits(["backup", "restore", "web", "--yes"]) and waits(["start", "web"]):
     print("admin-locks")
+def env(argv):
+    ctx = admin()
+    s.admin_argv(ctx, argv)
+    return s.module_env(ctx, {}).get("DCVM_VM_LOCKS")
+if env(["backup", "import", t + "/pkg.tar.gz"]) is None and env(["backup", "import", t + "/pkg.tar.gz", "new1"]) == "new1" and \
+        env(["create", "zz1,web", "-f"]) == "zz1 web" and s.module_env(dict(user(), vm="web", lock="backup-4242-web"), {}).get("DCVM_VM_LOCKS") is None:
+    print("module-locks")
+if s.module_env(dict(user(), vm="web"), {}).get("TMOUT") == "300" and "TMOUT" not in s.module_env(user(), {}):
+    print("prompt-timeout")
 real_write = os.write
 os.write = lambda fd, b: real_write(fd, bytes(b[:1000]))
 try:
@@ -4085,7 +4682,10 @@ with open(t + "/limits", "w") as f:
     f.write("disk_gb=21\n")
 sparse = os.open(t + "/sparse.iso", os.O_RDONLY)
 pc = lambda *a, iso=False: denied(s.parse_create, dict(user(), files={3: sparse}), list(a), iso)
-if "+ 22 requested > 21" in pc("isovm", "--iso", "fd:3", iso=True) and pc("cloudvm", "-f", "-d", "20G").startswith("allowed"):
+def quota(*a, iso=False):
+    ctx = dict(user(), files={3: sparse})
+    return denied(lambda: s.execute(ctx, None, ["create-iso" if iso else "create"] + s.parse_create(ctx, list(a), iso), {}, {}))
+if "+ 22 requested > 21" in quota("isovm", "--iso", "fd:3", iso=True) and quota("cloudvm", "-f", "-d", "20G").startswith("allowed"):
     print("iso-quota")
 if "allowed" in denied(s.decide_backup, user(), ["restore", "web", "20260101_120000", "copy"]):
     print("restore-new-quota")
@@ -4127,7 +4727,7 @@ srv.bind(t + "/deny.sock")
 srv.listen(1)
 def deny():
     conn, _ = srv.accept()
-    d = json.dumps({"exit": 77, "error": "you already have 8 dcvm commands running", "show": True}).encode()
+    d = json.dumps({"v": 2, "exit": 75, "code": "busy", "error": "you already have 8 dcvm commands running", "show": True}).encode()
     conn.sendall(struct.pack(">I", len(d)) + d)
     conn.close()
 th = threading.Thread(target=deny, daemon=True)
@@ -4136,7 +4736,7 @@ c.SOCKET = t + "/deny.sock"
 conn = c.connect()
 th.join()
 try:
-    if c.talk(b'{"v": 1}', c.Files(), conn) == 77:
+    if c.talk(b'{"v": 2}', c.Files(), conn) == 75:
         print("early-deny")
 except OSError as e:
     print("client raised %r" % e)
@@ -4144,9 +4744,9 @@ PY
   )
   for w in $want; do grep -qx "$w" <<<"$out" && r+="$w "; done
   if [ "$r" = "$want" ]; then
-    log_test "PASS" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials (#119 #120 #135 #143 #186 #187 #188 #189)"
+    log_test "PASS" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials, a timeout on questions while a VM is locked (#119 #120 #135 #143 #186 #187 #188 #189 #240)"
   else
-    log_test "FAIL" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials (#119 #120 #135 #143 #186 #187 #188 #189)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
+    log_test "FAIL" "socket server: admins take every named VM's lock, ISO copy and quota, restore-as-new quota, late alarms, early denials, a timeout on questions while a VM is locked (#119 #120 #135 #143 #186 #187 #188 #189 #240)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
   fi
   rm -rf "$t"
 }
@@ -4167,6 +4767,9 @@ test_quota_atomic() {
   rm -f "$t/vms/new2"
   q 'within_quota 3 8192 60 old && echo "$(registry_get old memory_mb)" && quota_release old' &&
     [ "$(head -1 "$t/out")" = 8192 ] && [ "$(g old memory_mb)/$(g old disk_gb)" = 4096/50 ] && r+="restore-release "
+  ln -s "$t/gone" "$t/vms/bobvm" && ln -s "$t/gone" "$t/vms/bobvm2.tmp.42"
+  q 'within_quota 1 512 1 new1' && ! grep -q bobvm "$t/out" && r+="vanished "
+  rm -f "$t/vms/bobvm" "$t/vms/bobvm2.tmp.42"
   if command -v flock >/dev/null 2>&1; then
     mkdir -p "$t/run/locks"
     flock "$t/run/locks/global" sleep 2 &
@@ -4179,10 +4782,10 @@ test_quota_atomic() {
     r+="locked "
   fi
   (DCVM_STATE_DIR="$t" && unset DCVM_QUOTA_LIMITS && within_quota 100 100000 1000 rootvm) && [ ! -e "$t/vms/rootvm" ] && r+="root "
-  if [ "$r" = "record refuse restore-release locked root " ]; then
-    log_test "PASS" "quota: real sizes checked and recorded under the global lock; a failed restore gives the charge back"
+  if [ "$r" = "record refuse restore-release vanished locked root " ]; then
+    log_test "PASS" "quota: real sizes checked and recorded under the global lock; a failed restore gives the charge back; a record that vanishes mid-read is skipped, unnamed (#215)"
   else
-    log_test "FAIL" "quota: real sizes checked and recorded under the global lock; a failed restore gives the charge back" "$r | $(tr '\n' ' ' <"$t/out")"
+    log_test "FAIL" "quota: real sizes checked and recorded under the global lock; a failed restore gives the charge back; a record that vanishes mid-read is skipped, unnamed (#215)" "$r | $(tr '\n' ' ' <"$t/out")"
   fi
   rm -rf "$t"
 }
@@ -4191,10 +4794,12 @@ test_services_hardening() {
   local units
   units=$(declare -f install_dcvm_services dcvm_services_ok)
   if grep -q '^TriggerLimitIntervalSec=0' <<<"$units" && grep -q "TriggerLimitIntervalSec=0' /etc/systemd/system/dcvm.socket" <<<"$units" &&
-    grep -q 'create 0640 root root' <<<"$units" && grep -q '/etc/logrotate.d/dcvm' <<<"$DCVM_UNITS"; then
-    log_test "PASS" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated"
+    grep -q 'create 0640 root root' <<<"$units" && grep -q '/etc/logrotate.d/dcvm' <<<"$DCVM_UNITS" &&
+    grep -q '^After=libvirtd.service virtqemud.service virtnetworkd.service virtnwfilterd.service nftables.service ' <<<"$units" &&
+    grep -q '^TimeoutStartSec=30min$' <<<"$units" && grep -qF "grep -qs '^TimeoutStartSec=' /etc/systemd/system/dcvm-boot.service" <<<"$units"; then
+    log_test "PASS" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated; dcvm-boot.service runs after nftables.service and every libvirt daemon, gives up after 30 minutes, and self-update rewrites an older one (#208)"
   else
-    log_test "FAIL" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated"
+    log_test "FAIL" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated; dcvm-boot.service runs after nftables.service and every libvirt daemon, gives up after 30 minutes, and self-update rewrites an older one (#208)"
   fi
 }
 
@@ -4238,7 +4843,7 @@ case "$*" in
 esac
 STUB
   chmod +x "$t/bin/iptables"
-  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && BRIDGE_NAME=virbr-dc &&
+  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && reserve_forward_ip() { :; } && BRIDGE_NAME=virbr-dc &&
     setup_vm_forwarding web 10.10.10.5 2221 8081 192.0.2.1) >/dev/null 2>&1
   [ "$(cat "$t/bin/calls" 2>/dev/null)" = "$(printf '%s\n' \
     '-w -t nat -I PREROUTING ! -i virbr-dc -p tcp -m addrtype --dst-type LOCAL --dport 2221 -j DNAT --to-destination 10.10.10.5:22' \
@@ -4300,6 +4905,7 @@ STUB
   out=$(
     PATH="$t/bin:$PATH" BRIDGE_NAME=virbr-dc MAPPINGS_TMP="$t/tmp"
     source "$pf"
+    reserve_forward_ip() { :; }
     cleanup_port_forwarding_for_vm() { echo "rollback $*" >>"$t/bin/calls"; }
     setup_vm_forwarding web 10.10.10.5 2221 9001 192.0.2.1 >/dev/null 2>&1
     echo "rc=$?"
@@ -4312,6 +4918,7 @@ STUB
   (
     PATH="$t/bin:$PATH" SSH_PORT_START=3000 HTTP_PORT_START=9000
     source "$pf"
+    reserve_forward_ip() { :; }
     BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10
     get_port_mappings_file() { echo "$t/map"; }
     check_vm_exists() { :; }
@@ -4350,8 +4957,10 @@ STUB
   grep -qE 'any +10\.10\.10\.9:22' <<<"$out" && ! grep -qE '2222 +10\.10\.10\.9' <<<"$out" && r+="rules-paired "
   out=$(source "$pf" && get_port_mappings_file() { echo "$t/map"; } && vm_visible() { return 1; } && cmd_show 2>&1)
   grep -q 'No saved port mappings' <<<"$out" && ! grep -q 'HTTP PORT' <<<"$out" && r+="show-none "
-  (BRIDGE_NAME=virbr-dc && nft() { printf 'table inet libvirt_network {\n\toifname "virbr-dc" counter reject\n}\n'; } && libvirt_nft_rejects_forwards) &&
-    ! (BRIDGE_NAME=virbr-other && nft() { printf 'table inet libvirt_network {\n\toifname "virbr-dc" counter reject\n}\n'; } && libvirt_nft_rejects_forwards) && r+="nft-backend "
+  # libvirt creates only ip and ip6 libvirt_network tables.
+  libvirt_table() { [ "$*" != "list table ip libvirt_network" ] || printf 'table ip libvirt_network {\n\toifname "virbr-dc" counter reject\n}\n'; }
+  (BRIDGE_NAME=virbr-dc && nft() { libvirt_table "$@"; } && libvirt_nft_rejects_forwards) &&
+    ! (BRIDGE_NAME=virbr-other && nft() { libvirt_table "$@"; } && libvirt_nft_rejects_forwards) && r+="nft-backend "
   if [ "$r" = "rules-paired show-none nft-backend " ]; then
     log_test "PASS" "ports rules pairs each port with its own rule, ports show says none to users without forwards, libvirt's nftables rules are detected (#88)"
   else
@@ -4623,21 +5232,23 @@ test_delete_all_shared_state() {
       }
       eval "$1"
       delete_all_vms
-    ) <<<$'yes\n1234' >/dev/null 2>&1
+    ) <<<"${2:-$'yes\n1234'}" >/dev/null 2>&1
   }
   printf '[{"ip-address": "10.10.10.5", "mac-address": "52:54:00:00:00:05"}]\n' >"$t/br.status"
   printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\nvm1 10.10.10.5 2230 8090\n' >"$t/port-mappings.txt"
   cp "$t/br.status" "$t/status.orig"
   cp "$t/port-mappings.txt" "$t/map.orig"
+  run_delete_all 'delete_single_vm() { : >"$t/declined"; }' no
+  [ $? = 130 ] && [ ! -e "$t/declined" ] && r+="declined "
   run_delete_all 'delete_single_vm() { return 1; }'
   cmp -s "$t/br.status" "$t/status.orig" && cmp -s "$t/port-mappings.txt" "$t/map.orig" && [ ! -e "$t/calls" ] && r+="survivor-kept "
   run_delete_all 'delete_single_vm() { : >"$t/deleted"; }'
   [ "$(grep -c . "$t/port-mappings.txt")" = 1 ] && ! grep -q -- '-D FORWARD 1' "$t/calls" && [ "$(grep PREROUTING "$t/calls")" = \
     '-w -t nat -D PREROUTING -p tcp -m tcp --dport 2230 -j DNAT --to-destination 10.10.10.5:22' ] && r+="by-destination "
-  if [ "$r" = "survivor-kept by-destination " ]; then
-    log_test "PASS" "delete --all keeps a refused VM's lease, mapping and rules; removes rules by the mapping's destinations (#77)"
+  if [ "$r" = "declined survivor-kept by-destination " ]; then
+    log_test "PASS" "delete --all answered no exits 130 (#243), keeps a refused VM's lease, mapping and rules; removes rules by the mapping's destinations (#77)"
   else
-    log_test "FAIL" "delete --all keeps a refused VM's lease, mapping and rules; removes rules by the mapping's destinations (#77)" "$r; $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
+    log_test "FAIL" "delete --all answered no exits 130 (#243), keeps a refused VM's lease, mapping and rules; removes rules by the mapping's destinations (#77)" "$r; $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
   fi
   rm -rf "$t"
 }
@@ -4673,16 +5284,20 @@ test_iso_create_options() {
   grep -q -- '--disk path=/i,device=cdrom,readonly=on,format=raw ' <<<"$opts" && grep -q -- '--boot hd,cdrom' <<<"$opts" && grep -q -- '--import' <<<"$opts" &&
     ! grep -q -- '--cdrom' <<<"$opts" && r+="boot "
   opts=$(iso eval 'VM_NAME=vm DISK_PATH=/d INSTALL_ISO=/i NETWORK_NAME=n MEMORY=512 CPUS=1 DISK_SIZE=2G UEFI=true OS_VARIANT=win10 build_virt_install_opts && echo "${VIRT_INSTALL_OPTS[*]}"')
-  grep -q -- '--boot uefi,hd,cdrom' <<<"$opts" && grep -q -- '--disk path=/d,format=qcow2 ' <<<"$opts" && grep -q -- '--network network=n ' <<<"$opts" && r+="uefi-win "
+  grep -q -- '--boot uefi,hd,cdrom' <<<"$opts" && grep -q -- '--disk path=/d,format=qcow2 ' <<<"$opts" && grep -q -- '--network network=n,filterref=dcvm-new ' <<<"$opts" && r+="uefi-win "
+  printf '#!/bin/sh\necho 2.2.1\n' >"$t/bin/virt-install"
+  chmod +x "$t/bin/virt-install"
+  opts=$(PATH="$t/bin:$PATH" iso eval 'VM_NAME=vm DISK_PATH=/d INSTALL_ISO=/i NETWORK_NAME=n MEMORY=512 CPUS=1 DISK_SIZE=2G build_virt_install_opts && echo "${VIRT_INSTALL_OPTS[*]}"')
+  grep -q -- '--os-variant generic' <<<"$opts" && r+="old-virt-install "
   grep -q 'needs a value' <<<"$(timeout 5 bash -c 'source "$1/../core/custom-iso.sh" >/dev/null 2>&1; parse_args web --iso' _ "$SCRIPT_DIR" 2>&1)" && r+="no-loop "
   grep -q 'Unknown option' <<<"$(iso parse_args web --bogus)" && r+="unknown "
   grep -q 'does nothing with an ISO' <<<"$(iso parse_args web -k vim)" && [ "$(iso ttl_seconds 3650d)" = 315360000 ] &&
     ! iso ttl_seconds 99999h >/dev/null && r+="cloud-opts-ttl "
   [ "$(PATH="$t/bin:$PATH" get_vm_disk_path vm)" = /srv/vm/vm-disk.qcow2 ] && r+="disk-not-iso "
-  if [ "$r" = "boot uefi-win no-loop unknown cloud-opts-ttl disk-not-iso " ]; then
-    log_test "PASS" "ISO VMs boot disk then ISO in one definition; UEFI, Windows devices, option errors"
+  if [ "$r" = "boot uefi-win old-virt-install no-loop unknown cloud-opts-ttl disk-not-iso " ]; then
+    log_test "PASS" "ISO VMs boot disk then ISO in one definition; UEFI, Windows devices, generic OS on virt-install 2, option errors"
   else
-    log_test "FAIL" "ISO VMs boot disk then ISO in one definition; UEFI, Windows devices, option errors" "$r | $(tr '\n' ' ' <<<"$opts" | cut -c1-300)"
+    log_test "FAIL" "ISO VMs boot disk then ISO in one definition; UEFI, Windows devices, generic OS on virt-install 2, option errors" "$r | $(tr '\n' ' ' <<<"$opts" | cut -c1-300)"
   fi
   rm -rf "$t"
 }
@@ -4817,8 +5432,16 @@ test_stopped_vms_and_lifecycle_args() {
     prepare_vm_disk() { :; }
     show_enhanced_status
     start_vms web
+    read_port_mappings() { echo 'db 10.10.10.51 2222 8082'; }
+    get_host_ip() { echo 192.0.2.1; }
+    start_vms web
+    vms_in_state() { printf 'db\nweb\n'; }
+    run_on_vms() { :; }
+    start_vms --all
+    show_enhanced_console 2>&1
   )
-  grep -q 'Port forwards.*1 VM ' <<<"$out" && grep -q 'dcvm network ports add web makes it' <<<"$out" && r+="user-hints "
+  grep -q 'Port forwards.*1 VM ' <<<"$out" && grep -q 'its port forwards: dcvm network ports show' <<<"$out" && grep -q 'their port forwards: dcvm network ports show' <<<"$out" &&
+    grep -q 'dcvm network ports add web makes it' <<<"$out" && grep -q 'No port mappings yet' <<<"$out" && ! grep -q CONSOLE <<<"$out" && r+="user-hints "
 
   out=$(
     PATH="$t/bin:$PATH"
@@ -4943,7 +5566,7 @@ test_help_never_acts() {
   done
   for f in "delete web --help" "start web -h" "stop all --help" "backup create web --help" "restore web --help" \
     "network stop --help" "network ports clear --help" "network dhcp renew --help" "network vnc enable web -h" \
-    "fix-lock web --help" "storage --help" "uninstall --help" "reap --help" "owner web bob --help" \
+    "fix-lock web --help" "storage --help" "uninstall --help" "reap --help" "ttl web 2h --help" "owner web bob --help" \
     "template download ubuntu --help" "create web -p x --help" "self-update --help" "list --help" \
     "delete web -- --help" "cp web:/etc/hosts --help" "exec web --help" "ssh web -h"; do
     # shellcheck disable=SC2086
@@ -5089,6 +5712,44 @@ test_self_update_failure_paths() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # stubs and the paths do_update reads
+test_self_update_downgrade_undoes_setup() {
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/lib/installation" "$t/backups"
+  printf '#!/bin/sh\necho pre-revert >>"%s/calls"\nexit ${PRE_RC:-0}\n' "$t" >"$t/lib/installation/pre-revert.sh"
+  chmod +x "$t/lib/installation/pre-revert.sh"
+  down() {
+    rm -f "$t/calls"
+    (
+      set -euo pipefail
+      eval "$(sed -n '/^stage_files()/,/^}/p; /^new_stage()/,/^}/p; /^version_older()/,/^}/p; /^do_update()/,/^}/p' "$SCRIPT_DIR/../installation/self-update.sh")"
+      INSTALL_BIN="$t" INSTALL_LIB="$t/lib" BACKUP_DIR="$t/backups"
+      get_current_version() { echo 1.0.0; }
+      repo_commit_sha() { echo abc; }
+      get_remote_version() { echo "$REMOTE"; }
+      create_backup_dir() { :; }
+      prune_update_backups() { :; }
+      list_repo_files() { echo dcvm; }
+      fetch_repo_file() { echo new >"$2"; }
+      install_dcvm_tree() { echo install >>"$t/calls"; }
+      install_dcvm_services() { echo services >>"$t/calls"; }
+      do_update true
+    ) >/dev/null 2>&1
+  }
+  REMOTE=0.9.13 down
+  [ "$(tr '\n' ' ' <"$t/calls")" = "pre-revert install " ] && r+="undone-first "
+  REMOTE=1.0.1 down
+  [ "$(tr '\n' ' ' <"$t/calls")" = "install " ] && r+="upgrade-kept "
+  ! REMOTE=0.9.13 PRE_RC=1 down && [ "$(tr '\n' ' ' <"$t/calls")" = "pre-revert services " ] && r+="refused-nothing-installed "
+  if [ "$r" = "undone-first upgrade-kept refused-nothing-installed " ]; then
+    log_test "PASS" "self-update --force to a 0.9 version first undoes this version's setup (pre-revert: nftables tables, filters, units), and installs nothing when that fails (#213)"
+  else
+    log_test "FAIL" "self-update --force to a 0.9 version first undoes this version's setup (pre-revert: nftables tables, filters, units), and installs nothing when that fails (#213)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 test_ui_width_injection() {
   local t out
   t=$(mktemp -d)
@@ -5140,6 +5801,20 @@ test_vm_name_reserved() {
   fi
 }
 
+test_example_vm_names() {
+  local n bad="" names
+  names=$(grep -ohE 'dcvm (create|create-iso|delete|exec|ssh|info|ttl) [A-Za-z0-9_,-]+' "$SCRIPT_DIR/../agents.md" \
+    "$SCRIPT_DIR/../core/create-vm.sh" "$SCRIPT_DIR/../core/custom-iso.sh" | awk '{ gsub(",", "\n", $3); print $3 }')
+  for n in $names; do
+    [[ "$n" == -* ]] || validate_vm_name "$n" >/dev/null 2>&1 || bad+="$n "
+  done
+  if [ -n "$names" ] && [ -z "$bad" ]; then
+    log_test "PASS" "examples in dcvm help agents and create/create-iso --help use valid VM names (#245)"
+  else
+    log_test "FAIL" "examples in dcvm help agents and create/create-iso --help use valid VM names (#245)" "invalid: ${bad:-no examples found}"
+  fi
+}
+
 # shellcheck disable=SC2317 # stubs
 test_vm_ip_sources() {
   local out
@@ -5170,6 +5845,61 @@ test_vm_ip_sources() {
   else
     log_test "FAIL" "VM addresses: host-side lease first, guest agent cannot claim the gateway or inject text; get_vm_ip_trusted never asks the agent" "$out"
   fi
+}
+
+# shellcheck disable=SC2034,SC2317,SC2329,SC1090,SC1091 # stubs
+test_delete_port_lock() {
+  local t r="" rc
+  t=$(mktemp -d)
+  run_delete() {
+    printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\nvm1 10.10.10.5 2221 8081\n' >"$t/port-mappings.txt"
+    rm -f "$t/unlocked" "$t/stopped"
+    (
+      HOME="$t"
+      source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+      DATACENTER_BASE="$t" NETWORK_NAME=datacenter-net BRIDGE_NAME=br DNSMASQ_DIR="$t" NETWORK_SUBNET=10.10.10
+      eval "$2"
+      virsh() { [ "$1" != list ] || printf ' 1    vm1    running\n'; }
+      unlocked() { (command flock -n "$t/port-mappings.txt.lock" true) && echo "$1" >>"$t/unlocked"; }
+      stop_vm_gracefully() { echo >"$t/stopped" && unlocked stop; }
+      cleanup_dhcp_lease() { unlocked dhcp || :; }
+      lock_vm_name() { :; }
+      registry_file() { echo "$t/reg"; }
+      registry_get() { :; }
+      registry_remove() { :; }
+      is_vm_in_network() { :; }
+      get_vm_mac() { echo 52:54:00:00:00:01; }
+      get_vm_disk_path() { :; }
+      get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+      cleanup_port_forwarding_for_vm() { (command flock -n "$t/port-mappings.txt.lock" true) || echo fwd >>"$t/unlocked"; }
+      sleep() { :; }
+      "$1" vm1
+    ) >/dev/null 2>&1
+  }
+  touch "$t/reg"
+  run_delete delete_single_vm 'check_vm_exists() { :; }'
+  [ "$(tr '\n' ' ' <"$t/unlocked" 2>/dev/null)" = "stop fwd dhcp " ] && ! grep -q '^vm1 ' "$t/port-mappings.txt" && r+="released "
+  run_delete delete_single_vm 'check_vm_exists() { :; }; flock() { return 1; }'
+  rc=$?
+  [ "$rc" = 75 ] && grep -q '^vm1 ' "$t/port-mappings.txt" && r+="single-busy "
+  run_delete delete_leftovers 'flock() { return 1; }'
+  rc=$?
+  [ "$rc" = 75 ] && grep -q '^vm1 ' "$t/port-mappings.txt" && r+="leftovers-busy "
+  (
+    source "$SCRIPT_DIR/../network/port-forward.sh"
+    flock() { return 1; }
+    is_vm_in_network() { :; }
+    get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+    cmd_remove vm1
+  ) >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 75 ] && r+="ports-busy "
+  if [ "$r" = "released single-busy leftovers-busy ports-busy " ]; then
+    log_test "PASS" "a port-mappings lock that stays taken makes delete and ports exit 75 (busy) before changing the forwards; delete takes it after the shutdown and holds it only for the forwards, not through DHCP cleanup (#239)"
+  else
+    log_test "FAIL" "a port-mappings lock that stays taken makes delete and ports exit 75 (busy) before changing the forwards; delete takes it after the shutdown and holds it only for the forwards, not through DHCP cleanup (#239)" "$r"
+  fi
+  rm -rf "$t"
 }
 
 # shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC2329,SC2016,SC1090,SC1091 # stubs
@@ -5259,7 +5989,7 @@ test_network_trust() {
   mkdir -p "$t/bin"
   printf '#!/bin/bash\necho "$*" >>"${0%%/*}/calls"\n' >"$t/bin/iptables"
   chmod +x "$t/bin/iptables"
-  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && BRIDGE_NAME=br &&
+  (PATH="$t/bin:$PATH" && source "$SCRIPT_DIR/../network/port-forward.sh" && reserve_forward_ip() { :; } && BRIDGE_NAME=br &&
     setup_vm_forwarding web 10.10.10.5 2221 8081 192.0.2.1) >/dev/null 2>&1
   [ "$(grep -cE -- '-I FORWARD -p tcp -d 10\.10\.10\.5 --dport (22|80) -m conntrack --ctstate DNAT -j ACCEPT' "$t/bin/calls")" = 2 ] && r+="dnat-only "
   rm -f "$t/bin/calls"
@@ -5329,17 +6059,17 @@ XML
   }
   out=$(cat "$t/vm.xml")
   local leaked
-  leaked=$(grep -oE '/etc/[a-z.]+|/dev/sda|/tmp/[a-z]+|commandline|hostdev|filesystem|seclabel|memoryBacking|<emulator|ethernet|0\.0\.0\.0|type="ide"|<uuid|<metadata|bob\.qcow2|52:54:00:11:22:33|pc-q35|br0|tapx|filterref|virtualport|vlan|vhost|evdev|/dev/[a-z]+|accel|dev="network"|5901|knownpw|fwcfg|host-lan|source bridge' <<<"$out" | sort -u | tr '\n' ' ')
+  leaked=$(grep -oE '/etc/[a-z.]+|/dev/sda|/tmp/[a-z]+|commandline|hostdev|filesystem|seclabel|memoryBacking|<emulator|ethernet|0\.0\.0\.0|type="ide"|<uuid|<metadata|bob\.qcow2|52:54:00:11:22:33|pc-q35|br0|tapx|filter="f"|virtualport|vlan|vhost|evdev|/dev/[a-z]+|accel|dev="network"|5901|knownpw|fwcfg|host-lan|source bridge' <<<"$out" | sort -u | tr '\n' ' ')
   if [ -z "$leaked" ] && grep -q '<name>new</name>' <<<"$out" && [ "$(grep -o '<disk ' <<<"$out" | wc -l)" -eq 1 ] &&
     grep -q 'file="/srv/datacenter/vms/new/new-disk.qcow2"' <<<"$out" && grep -q 'type="pty"' <<<"$out" &&
     grep -q 'machine="q35"' <<<"$out" && grep -q 'guest_agent' <<<"$out" && grep -q 'type="usb"' <<<"$out" &&
-    [ "$(grep -o '<source network="datacenter-net" />' <<<"$out" | wc -l)" -eq 2 ] && grep -q '<boot dev="hd" />' <<<"$out" &&
+    [ "$(grep -o '<source network="datacenter-net" /><filterref filter="dcvm-new" />' <<<"$out" | wc -l)" -eq 2 ] && grep -q '<boot dev="hd" />' <<<"$out" &&
     grep -qE '<graphics type="vnc" passwd="[A-Za-z0-9]{8}" autoport="yes" listen="127.0.0.1"><listen' <<<"$out" &&
     grep -q '<input type="tablet" bus="usb" />' <<<"$out" && grep -q '<model type="virtio" heads="1" />' <<<"$out" &&
     grep -q '<backend type="emulator" version="2.0" />' <<<"$out"; then
-    log_test "PASS" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network, drops every host path, device and override"
+    log_test "PASS" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network behind dcvm's own filter, drops every host path, device and override (#208)"
   else
-    log_test "FAIL" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network, drops every host path, device and override" "leaked: $leaked"
+    log_test "FAIL" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network behind dcvm's own filter, drops every host path, device and override (#208)" "leaked: $leaked"
   fi
   rm -rf "$t"
 }
@@ -5363,7 +6093,7 @@ test_create_network_by_mac() {
   for f in "$t/static" "$nc"; do
     grep -qE '^      macaddress: "52:54:00(:[0-9a-f]{2}){3}"$' "$f" && grep -q '^    set-name: enp1s0$' "$f" && ! grep -q 'name: "e\*"' "$f" && r+="config "
   done
-  grep -q '^    dhcp4: false$' "$t/static" && grep -qxF -- "network=datacenter-net,mac=$mac" "$t/args" 2>/dev/null && r+="nic"
+  grep -q '^    dhcp4: false$' "$t/static" && grep -qxF -- "network=datacenter-net,mac=$mac,filterref=dcvm-new" "$t/args" 2>/dev/null && r+="nic"
   if [ "$r" = "config config nic" ]; then
     log_test "PASS" "create: network-config matches the NIC by the MAC virt-install is given (cloud-init without netplan)"
   else
@@ -5401,17 +6131,73 @@ test_create_scrubs_seed() {
     # A VM of the same name made later has another UUID: the old job leaves its CD-ROM alone.
     echo u-2 >"$t/uuid"
     swap_cloud_init_seed seedtest sda "$t/vms/seedtest/cloud-init.iso" u-1 || echo gone >"$t/gone"
+    # SSH never answers: once the tries run out the seed is swapped all the same, unless the VM is gone.
+    mv "$t/virsh" "$t/virsh-ssh"
+    wait_for_vm() { return 1; }
+    echo u-1 >"$t/uuid"
+    swap_cloud_init_seed seedtest sda "$t/vms/seedtest/cloud-init.iso" u-1
+    echo u-2 >"$t/uuid"
+    swap_cloud_init_seed seedtest sda "$t/vms/seedtest/cloud-init.iso" u-1 || echo gone >"$t/gone-nossh"
   )
   grep -q 'instance-id: seedtest-1' "$t/vms/seedtest/cloud-init.iso" && ! grep -q 'secret-hash\|first-seed' "$t/vms/seedtest/cloud-init.iso" &&
     grep -q secret-hash "$t/vms/seedtest/cloud-init/user-data" && r+="iso "
-  [ "$(cat "$t/virsh" 2>/dev/null)" = "change-media seedtest sda --eject --live --force
-change-media seedtest sda $t/vms/seedtest/cloud-init.iso --insert --live" ] && [ "$(cat "$t/detached")" = swap_cloud_init_seed ] && [ -f "$t/gone" ] && r+="swap "
+  local swapped="change-media seedtest sda --eject --live --force
+change-media seedtest sda $t/vms/seedtest/cloud-init.iso --insert --live"
+  [ "$(cat "$t/virsh-ssh" 2>/dev/null)" = "$swapped" ] && [ "$(cat "$t/detached")" = swap_cloud_init_seed ] && [ -f "$t/gone" ] && r+="swap "
+  [ "$(cat "$t/virsh" 2>/dev/null)" = "$swapped" ] && [ -f "$t/gone-nossh" ] && r+="nossh "
   generate_test_userdata tester n "" "$t/ud"
   grep -q '^  - rm -f /var/lib/cloud/instance/user-data.txt\* .*obj.pkl' "$t/ud" && r+="guest"
-  if [ "$r" = "iso swap guest" ]; then
-    log_test "PASS" "create: the cloud-init seed loses its user-data once the guest has read it"
+  if [ "$r" = "iso swap nossh guest" ]; then
+    log_test "PASS" "create: the cloud-init seed loses its user-data once the guest has read it, even if SSH never answers (#211)"
   else
-    log_test "FAIL" "create: the cloud-init seed loses its user-data once the guest has read it" "$r"
+    log_test "FAIL" "create: the cloud-init seed loses its user-data once the guest has read it, even if SSH never answers (#211)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2030,SC2031,SC2317 # stubs are called by wait_for_vm and run_detached
+test_prompt_timeout_and_wait_cancel() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    out=$(sleep 2 | (
+      TMOUT=1
+      confirm_action "Stop it?" y
+    ) 2>&1)
+    echo "confirm=$?"
+    grep -q 'No answer within 1 seconds' <<<"$out" && echo timed-msg
+    sleep 2 | (
+      TMOUT=1
+      read -r _ || no_input
+    ) 2>/dev/null
+    echo "noinput=$?"
+    (read -r _ || no_input) </dev/null 2>/dev/null
+    echo "eof=$?"
+    confirm_action "Stop it?" y </dev/null >/dev/null
+    echo "confirm-eof=$?"
+    touch "$t/cancel"
+    get_vm_ip() { echo ask >>"$t/ips"; }
+    get_vm_state() { echo running; }
+    sleep() {
+      echo s >>"$t/slept"
+      [ "$(wc -l <"$t/slept")" -lt 3 ] || exit 3
+    }
+    (DCVM_CANCEL_FILE="$t/cancel" wait_for_vm web 600)
+    echo "wait=$? $(cat "$t/ips" 2>/dev/null)"
+    (DCVM_CANCEL_FILE="$t/none" wait_for_vm web 600)
+    echo "waits=$?"
+    systemd-run() { return 1; }
+    export DCVM_CANCEL_FILE="$t/cancel"
+    run_detached bash -c 'echo "${DCVM_CANCEL_FILE:-unset}" >"$1"' _ "$t/env"
+    wait
+    echo "detached=$(cat "$t/env")"
+    echo "create=$( (source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1 && FLAG_WAIT=true FLAG_JSON=false VM_NAME=web && report_vm false) 2>&1 | grep -o 'cancelled\|minutes')"
+    echo "iso=$( (source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1 && WAIT=true JSON=false VM_NAME=web VM_CREATED=false && print_result) 2>&1 | grep -o 'cancelled\|minutes')"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "confirm=130 timed-msg noinput=130 eof=1 confirm-eof=1 wait=1  waits=3 detached=unset create=cancelled iso=cancelled " ]; then
+    log_test "PASS" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it and says so, but not a job left running after the command (#240)"
+  else
+    log_test "FAIL" "an unanswered question ends the run with 130 once TMOUT runs out, and --wait stops when the service cancels it and says so, but not a job left running after the command (#240)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -5578,6 +6364,50 @@ test_distro_family() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317 # stubs are called by the installer's main
+test_host_eol() {
+  local t out r="" f
+  t=$(mktemp -d)
+  printf 'ID=debian\nVERSION_ID="11"\n' >"$t/debian11"
+  printf 'ID=debian\nVERSION_ID="12"\n' >"$t/debian12"
+  printf 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="20.04"\n' >"$t/ubuntu2004"
+  printf 'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="22.04"\n' >"$t/ubuntu2204"
+  printf 'ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_ID="20.3"\n' >"$t/mint"
+  printf 'ID=kali\nID_LIKE=debian\nVERSION_ID="2026.3"\n' >"$t/kali"
+  out=$(set -euo pipefail && host_eol "$t/debian11")
+  grep -q 'archive.debian.org' <<<"$out" && grep -q 'bullseye-security' <<<"$out" && r+="debian11 "
+  out=$(set -euo pipefail && host_eol "$t/ubuntu2004")
+  grep -q 'Ubuntu Pro' <<<"$out" && r+="ubuntu2004 "
+  out=$(set -euo pipefail && for f in debian12 ubuntu2204 mint kali missing; do host_eol "$t/$f"; done && echo rc0)
+  [ "$out" = rc0 ] && r+="others-silent "
+  inst() {
+    (
+      eval "$(sed -n '/^main()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
+      LOG_FILE="$t/log" NETWORK_ONLY=0
+      print_status_log() { :; }
+      ui_title() { :; }
+      step() { echo "step $1 $2: $3"; }
+      run_step() {
+        echo "run_step $1"
+        exit 0
+      }
+      eval "$1"
+      main
+    ) </dev/null 2>&1
+  }
+  out=$(inst 'host_eol() { echo EOL-NOTICE; }')
+  [ "$(printf '%s\n' "$out" | head -2 | tr '\n' '|')" = "step warn Host: EOL-NOTICE|run_step Packages|" ] && r+="installer-warns "
+  out=$(inst 'host_eol() { :; }')
+  [ "$out" = "run_step Packages" ] && r+="installer-quiet "
+  grep -qE 'sources\.list|sed -i.*sources' "$SCRIPT_DIR/../installation/install-dcvm.sh" || r+="no-apt-sources "
+  if [ "$r" = "debian11 ubuntu2004 others-silent installer-warns installer-quiet no-apt-sources " ]; then
+    log_test "PASS" "end-of-life hosts: Debian 11 and Ubuntu 20.04 get a notice before the packages step, derivatives and others none, apt sources untouched"
+  else
+    log_test "FAIL" "end-of-life hosts: Debian 11 and Ubuntu 20.04 get a notice before the packages step, derivatives and others none, apt sources untouched" "$r"
+  fi
+  rm -rf "$t"
+}
+
 test_remove_old_alias() {
   local t out
   t=$(mktemp -d)
@@ -5647,6 +6477,510 @@ test_base_builds() {
   rm -rf "$t"
 }
 
+test_doctor_vm_filters() {
+  local r
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
+    l=$' UUID   Name\n---\n'
+    vm_filters_defined "$l 1  dcvm-private"$'\n'" 2  dcvm-shared"$'\n'" 3  dcvm-mac"$'\n'" 4  dcvm-shared-arp" && echo all
+    vm_filters_defined "$l 1  dcvm-private"$'\n'" 3  dcvm-mac"$'\n'" 4  dcvm-shared-arp" || echo no-shared
+    vm_filters_defined "$l 1  dcvm-private"$'\n'" 2  dcvm-shared" || echo no-mac
+    TERM=dumb QUIET=false FIX=false NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_NWFILTER_CONF=/nonexistent/libvirt/nwfilter.conf
+    timeout() { shift && "$@"; }
+    virsh() {
+      case "$1" in
+      net-info) printf 'Active: yes\nAutostart: yes\n' ;;
+      nwfilter-list) printf '%s\n' "$l 1  dcvm-private" " 2  dcvm-shared" " 3  dcvm-mac" " 4  dcvm-shared-arp" ;;
+      esac
+    }
+    for c in ip pgrep iptables ebtables ip_forwarding_persisted read_port_mappings isolation_missing bridge_filtering_on; do eval "$c() { :; }"; done
+    libvirt_net_rules_missing() { false; }
+    nft() {
+      case "$*" in
+      "list chain inet dcvm forward") printf '%s\n' "${FWD:-}" ;;
+      "list chain inet dcvm vm_to_vm") printf '%s\n' "${V2V:-}" ;;
+      "list chain bridge dcvm forward") printf '%s\n' "${BR:-}" ;;
+      "list tables") printf '%s\n' "${TABLES:-}" ;;
+      esac
+    }
+    vm_isolation() { check_network 2>&1 | grep 'VM isolation'; }
+    vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo no-table
+    (
+      command_exists() { [ "$1" != nft ]; }
+      vm_isolation | grep -q "need nft: install nftables, then dcvm doctor --fix" && echo no-nft
+    )
+    f=$(mktemp -d)
+    : >"$f/isolation.nft.failed"
+    DCVM_ISOLATION_NFT="$f/isolation.nft" vm_isolation | grep -qF "nft -c -f $f/isolation.nft.failed shows why" && ! vm_isolation | grep -q 'nft -c' && echo refused-named
+    rm -rf "$f"
+    # --fix has just given the bare VM its filter: the nftables backend is what is left to report.
+    (
+      FIX=true DNSMASQ_DIR=/nonexistent TABLES='table bridge libvirt_nwfilter_ethernet'
+      enable_ip_forwarding() { :; }
+      setup_vm_isolation() { :; }
+      vm_network_macs() { echo 52:54:00:00:00:01; }
+      virsh() {
+        case "$1" in
+        net-info) printf 'Active: yes\nAutostart: yes\n' ;;
+        list) echo v1 ;;
+        esac
+      }
+      vm_isolation | grep -q 'nwfilter.conf' && echo fix-backend-not-bare
+    )
+    # nft 1.1 lists named priorities and counters; 0.9.3 numbers.
+    FWD=$'table inet dcvm {\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t\tiifname "virbr-dc" oifname "virbr-dc" jump vm_to_vm\n\t}\n}'
+    V2V=$'table inet dcvm {\n\tchain vm_to_vm {\n\t\tip saddr 10.10.10.1 drop\n\t\tcounter packets 3 bytes 180 drop\n\t}\n}'
+    BR=$'table bridge dcvm {\n\tchain forward {\n\t\ttype filter hook forward priority -200; policy accept;\n\t\tmeta ibrname "virbr-dc" meta obrname "virbr-dc" ether type != { ip, arp } counter packets 0 bytes 0 drop\n\t}\n}'
+    vm_isolation | grep -q "VMs of different owners kept apart" && ! vm_isolation | grep -q fail && echo table-ok
+    FWD=${FWD/priority filter/priority 0} BR=${BR/ counter packets 0 bytes 0 drop/ counter drop}
+    vm_isolation | grep -q "VMs of different owners kept apart" && echo table-ok-0.9.3
+    TABLES=$'table inet dcvm\ntable bridge dcvm\ntable bridge libvirt_nwfilter_ethernet'
+    vm_isolation | grep -q 'firewall_backend = "iptables" in /nonexistent/libvirt/nwfilter.conf' && echo nwfilter-nft
+    TABLES="" FWD=${FWD/virbr-dc\" jump/virbr-old\" jump}
+    vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo other-bridge
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "all no-shared no-mac no-table no-nft refused-named fix-backend-not-bare table-ok table-ok-0.9.3 nwfilter-nft other-bridge " ]; then
+    log_test "PASS" "doctor's isolation check needs each of dcvm's filters by its whole name and dcvm's nftables tables for its bridge, names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208)"
+  else
+    log_test "FAIL" "doctor's isolation check needs each of dcvm's filters by its whole name and dcvm's nftables tables for its bridge, names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317 # globals and stubs read by doctor's check
+test_doctor_libvirt_rules() {
+  local t r
+  t=$(mktemp -d)
+  mkdir -p "$t/utils" "$t/network"
+  printf '#!/bin/sh\necho "ports $*" >>"%s/calls"\n' "$t" >"$t/network/port-forward.sh"
+  chmod +x "$t/network/port-forward.sh"
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
+    TERM=dumb QUIET=false FIX=false NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_NWFILTER_CONF="$t/nwfilter.conf" SCRIPT_DIR="$t/utils" DNSMASQ_DIR=/nonexistent DCVM_STATE_DIR="$t/state"
+    DCVM_NFT_FLUSHED="$t/nftables-flushed" DCVM_NWFILTER_LEASES="$t/nwfilter.leases"
+    timeout() { shift && "$@"; }
+    ps() { echo "${ETIMES:-0}"; }
+    for c in pgrep enable_ip_forwarding ip_forwarding_persisted read_port_mappings isolation_missing bridge_filtering_on vm_isolation_table_ok; do eval "$c() { :; }"; done
+    libvirt_nft_rejects_forwards() { false; }
+    ip() {
+      [ "$1 $2 $3 $4" = "-o link show dev" ] || return 0
+      case "${DETACHED:-}" in
+      down) echo "5: $5: <BROADCAST,MULTICAST> mtu 1500 qdisc fq master virbr-dc state DOWN" ;;
+      off) echo "5: $5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq state UNKNOWN" ;;
+      *) echo "5: $5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq master virbr-dc state UNKNOWN" ;;
+      esac
+    }
+    virsh() {
+      case "$1" in
+      net-info) printf 'Active: yes\nAutostart: yes\n' ;;
+      nwfilter-list) printf '%s\n' " 1  dcvm-private" " 2  dcvm-shared" " 3  dcvm-mac" " 4  dcvm-shared-arp" ;;
+      list)
+        # libvirt_back's call: by then libvirt has applied every VM's filter again.
+        [ $# != 1 ] || [ ! -e "$t/restarted" ] || touch "$t/probed"
+        [ "${2:-}" != --uuid ] || [ -n "${NOVMS:-}" ] || printf 'u1\nu2\n'
+        ;;
+      dumpxml) [ "$2 $3" != "-- u1" ] || echo "<interface><filterref filter='dcvm-$([ -n "${SHARED:-}" ] && echo shared || echo private)'/></interface>" ;;
+      domiflist) printf ' Interface  Type  Source  Model  MAC\n----\n vnet%s  network  datacenter-net  virtio  52:54:00:00:00:01\n' "${3#u}" ;;
+      domname) echo "web${3#u}" ;;
+      domif-getlink) echo "$4 $([ -n "${LINKDOWN:-}" ] && echo down || echo up)" ;;
+      esac
+    }
+    slept() { grep -c . "$t/slept" 2>/dev/null || :; }
+    sleep() {
+      echo s >>"$t/slept"
+      # A second flush during the wait: nftables.service marks it, and its start merged into this run.
+      [ -z "${REFLUSH:-}" ] || [ "$(slept)" != 2 ] || { touch -d '-10 sec' "$t/state/run/locks/libvirt-restore" && touch "$DCVM_NFT_FLUSHED" "$t/reflushed" && rm -f "$t"/restarted-*; }
+    }
+    # libvirt's rules are there until a flush, and back after a restart of libvirtd or the daemon owning them (SLOW: that many seconds after it).
+    back() { [ ! -e "$t/flushed" ] || { { [ -e "$t/restarted-libvirtd" ] || [ -e "$t/restarted-$1" ]; } && { [ -z "${SLOW:-}" ] || [ "$(slept)" -ge "$SLOW" ]; } && [ -z "${NEVER:-}" ]; }; }
+    # FILTERONLY: the network's rules survive the flush; NETONLY: the filters do, until a second flush.
+    netrules() { [ -n "${FILTERONLY:-}" ] || back virtnetworkd; }
+    filterrules() { { [ -n "${NETONLY:-}" ] && [ ! -e "$t/reflushed" ]; } || back virtnwfilterd; }
+    # NOFILTER: a VM's filter that never comes back.
+    ebtables() { ! filterrules || [ -n "${NOFILTER:-}" ] || printf 'Bridge chain: libvirt-I-vnet1, entries: 4, policy: ACCEPT\nBridge chain: libvirt-O-vnet1, entries: 3, policy: ACCEPT\n'; }
+    iptables() {
+      case "$*" in
+      "-w -S FORWARD")
+        ! filterrules || [ -n "${NO_JUMP:-}" ] || printf -- '-P FORWARD ACCEPT\n-A FORWARD -j libvirt-in\n-A FORWARD -j libvirt-out\n'
+        ! netrules || ! grep -qs 'ports apply' "$t/calls" || echo '-A FORWARD -d 10.10.10.5/32 -p tcp -m tcp --dport 22 -m conntrack --ctstate DNAT -j ACCEPT'
+        ;;
+      "-w -t nat -S PREROUTING") ! netrules || ! grep -qs 'ports apply' "$t/calls" || echo '-A PREROUTING -m addrtype --dst-type LOCAL -p tcp -m tcp --dport 2201 -j DNAT --to-destination 10.10.10.5:22' ;;
+      "-w -S LIBVIRT_FWO") ! netrules || printf -- '-N LIBVIRT_FWO\n-A LIBVIRT_FWO -s 10.10.10.0/24 -i virbr-dc -j ACCEPT\n-A LIBVIRT_FWO -i virbr-dc -j REJECT --reject-with icmp-port-unreachable\n' ;;
+      esac
+    }
+    systemctl() {
+      [ "$1" != show ] || { echo "${PID:-0}" && return; }
+      echo "systemctl $*" >>"$t/calls"
+      case "$1 $3" in
+      "is-active libvirtd.service") [ -z "${MODULAR:-}" ] && [ -z "${NOACTIVE:-}" ] && [ ! -e "$t/down" ] ;;
+      "is-active virtnetworkd.service") [ -n "${MODULAR:-}" ] ;;
+      # NWF_IDLE: virtnwfilterd exited idle, only its socket is active until a restart starts it; NWF_EXIT: it exits idle 3 s after the restart.
+      "is-active virtnwfilterd.service") [ -n "${MODULAR:-}" ] && { [ "${4:-}" = virtnwfilterd.socket ] || { { [ -z "${NWF_IDLE:-}" ] || [ -e "$t/restarted-virtnwfilterd" ]; } && { [ -z "${NWF_EXIT:-}" ] || [ ! -e "$t/slept" ] || [ "$(slept)" -lt 3 ]; }; }; } ;;
+      "is-active virtnwfilterd.socket") [ -n "${MODULAR:-}" ] ;;
+      is-active* | is-failed*) false ;;
+      restart*)
+        touch "$t/restarted" "$t/restarted-${2%.service}"
+        # libvirt 6.0 exits 0 after its nwfilter driver failed to start: the unit ends inactive.
+        if [ -n "${DROP_ALWAYS:-}" ] || { [ -n "${DROP_FIRST:-}" ] && [ ! -e "$t/dropped" ]; }; then touch "$t/dropped" "$t/down"; else rm -f "$t/down"; fi
+        ;;
+      esac
+    }
+    nft() {
+      case "$*" in
+      "list tables") [ -z "${TABLES:-}" ] || printf 'table inet dcvm\ntable bridge libvirt_nwfilter_ethernet\n%s\n' "$([ "$TABLES" = bridge ] || echo 'table inet libvirt_nwfilter_inet')" ;;
+      # libvirt 12.10 keeps this set's elements with no port filtered.
+      "list table bridge libvirt_nwfilter_ethernet") printf 'table bridge libvirt_nwfilter_ethernet {\n\tset same-ip-set {\n\t\ttype ipv4_addr . ipv4_addr\n\t\telements = { 0.0.0.1 . 0.0.0.1 }\n\t}\n}\n' ;;
+      "list map bridge libvirt_nwfilter_ethernet vmap-iif")
+        [ -z "${ELEMENTS:-}" ] || { [ "$ELEMENTS" = late ] && [ -e "$t/probed" ]; } || { [ "$ELEMENTS" != late ] && [ -e "$t/restarted" ] && [ "$(slept)" -ge 3 ]; } || printf 'table bridge libvirt_nwfilter_ethernet {\n\tmap vmap-iif {\n\t\ttype ifname : verdict\n\t\telements = { "vnet1" : jump x }\n\t}\n}\n'
+        ;;
+      "delete table "*) echo "nft $*" >>"$t/calls" ;;
+      "list set bridge dcvm cut") [ -z "${CUT:-}" ] || printf 'table bridge dcvm {\n\tset cut {\n\t\ttype ifname\n\t\telements = { "vnet1" }\n\t}\n}\n' ;;
+      esac
+    }
+    flock() { [ -z "${LOCKED:-}" ]; }
+    get_port_mappings_file() { echo "$t/mappings"; }
+    setup_vm_isolation() { echo setup >>"$t/calls"; }
+    vm_isolation() { check_network 2>&1 | grep 'VM isolation'; }
+    calls() { grep -v -e is-active -e is-failed "$t/calls" 2>/dev/null | tr '\n' ' '; }
+    reset() { rm -f "$t/calls" "$t/flushed" "$t/restarted" "$t"/restarted-* "$t/reflushed" "$t/slept" "$t/down" "$t/dropped" "$t/probed"; }
+    read_port_mappings() { [ -z "${MAPPED:-}" ] || echo 'web 10.10.10.5 2201 8001'; }
+    [ "$(libvirt_rule_gaps)" = 0 ] && vm_isolation | grep -q "kept apart" && echo ok
+    [ "$(NO_JUMP=1 libvirt_rule_gaps)" = 1 ] && echo no-jump
+    # dcvm-shared has no iptables rules, so libvirt adds no FORWARD jump for it.
+    [ "$(SHARED=1 NO_JUMP=1 libvirt_rule_gaps)" = 0 ] && echo shared-no-jump
+    # A port a killed refresh left cut off has no network; one cut by a running refresh is in its gap.
+    CUT=1 vm_isolation | grep -q "ports left cut off by an interrupted filter change have no network: --fix" && CUT=1 LOCKED=1 vm_isolation | grep -q "kept apart" && echo cut-left-named
+    [ -z "$(check_network 2>&1 | grep 'VM ports')" ] &&
+      DETACHED=down check_network 2>&1 | grep 'VM ports' | grep -q "libvirt took vnet1 of web1 off virbr-dc after a failed filter: sudo ip link set vnet1 master virbr-dc up, then dcvm doctor --fix" &&
+      DETACHED=off check_network 2>&1 | grep 'VM ports' | grep -q "libvirt took vnet1 of web1 off virbr-dc" && echo detached-named
+    # A link the admin set down (domif-setlink) is not libvirt's doing.
+    [ -z "$(DETACHED=down LINKDOWN=1 check_network 2>&1 | grep 'VM ports')" ] && echo link-down-kept
+    touch "$t/flushed"
+    [ "$(libvirt_rule_gaps)" = 1 ] && vm_isolation | grep -q "libvirt's filter rules are missing on 1 VM (nftables.service or nft flush ruleset removed them): --fix restarts libvirt" && echo missing-named
+    (
+      command_exists() { :; }
+      vm_isolation_table_ok() { false; }
+      vm_isolation | grep -q "libvirt's filter rules are missing on 1 VM, and dcvm's nftables tables (inet dcvm, bridge dcvm) too (nftables.service or nft flush ruleset removed them): --fix loads the tables and restarts libvirt" && echo tables-named
+    )
+    # libvirt filters no port that is down or off the bridge, so no restart brings its rules back.
+    [ "$(DETACHED=off NOFILTER=1 libvirt_rule_gaps)" = 0 ] && [ "$(DETACHED=down NOFILTER=1 libvirt_rule_gaps)" = 0 ] && echo detached-no-gap
+    echo '10.10.10.5 web' >"$t/mappings"
+    FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed libvirtd.service systemctl restart libvirtd.service ports apply " ] && echo fix-restarts
+    # The port forwards go in only once libvirt's rules are back.
+    reset && touch "$t/flushed"
+    SLOW=3 FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed libvirtd.service systemctl restart libvirtd.service ports apply " ] && [ "$(slept)" = 3 ] && echo ports-after-rules
+    # A rebuild that takes minutes is not restarted while the daemons stay up.
+    reset && touch "$t/flushed"
+    SLOW=70 FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed libvirtd.service systemctl restart libvirtd.service ports apply " ] && [ "$(slept)" = 70 ] && echo slow-not-restarted
+    reset && touch "$t/flushed"
+    REFLUSH=1 SLOW=5 FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls | grep -o 'restart libvirtd' | wc -l)" = 2 ] && grep -q ports "$t/calls" && echo reflush-restarted
+    reset && touch "$t/flushed"
+    DROP_FIRST=1 FIX=true vm_isolation | grep -q "kept apart" &&
+      [ "$(calls)" = "setup systemctl reset-failed libvirtd.service systemctl restart libvirtd.service systemctl reset-failed libvirtd.service systemctl restart libvirtd.service ports apply " ] && echo inactive-restarted
+    reset && touch "$t/flushed"
+    out=$(NEVER=1 FIX=true check_network 2>&1)
+    grep -q "libvirt.*did not bring back its rules (1 restart, 10 minutes): sudo dcvm doctor shows what is missing" <<<"$out" && grep -q "libvirt's filter rules are missing" <<<"$out" &&
+      [ "$(calls | grep -o 'restart libvirtd' | wc -l)" = 1 ] && ! grep -q ports "$t/calls" && echo gave-up
+    # Nor does doctor's own port check put them in under libvirt's network chains, which would reject them once back.
+    reset && touch "$t/flushed"
+    out=$(NEVER=1 MAPPED=1 FIX=true check_network 2>&1)
+    ! grep -q ports "$t/calls" && grep -q "Port forwards.*1 of 1 saved mappings have no rule, and go in only once libvirt's network rules are back" <<<"$out" && echo gave-up-ports-held
+    reset && touch "$t/flushed"
+    out=$(DROP_ALWAYS=1 FIX=true check_network 2>&1)
+    grep -q "libvirt.*did not bring back its rules (3 restarts, 10 minutes)" <<<"$out" && [ "$(calls | grep -o 'restart libvirtd' | wc -l)" = 3 ] && echo gave-up-restarts
+    # The network's chains are back above the port forwards, so these go in again, also when a VM's filter never comes back.
+    reset && touch "$t/flushed"
+    out=$(NOFILTER=1 FIX=true check_network 2>&1)
+    grep -q "libvirt.*did not bring back its rules (1 restart, 10 minutes)" <<<"$out" && [ "$(calls | grep -o 'ports apply' | wc -l)" = 1 ] &&
+      [ "$(grep -n 'ports apply' "$t/calls" | tail -1 | cut -d: -f1)" -gt "$(grep -n 'restart libvirtd' "$t/calls" | cut -d: -f1)" ] && echo gave-up-ports
+    reset && touch "$t/flushed"
+    NOACTIVE=1 FIX=true vm_isolation >/dev/null
+    ! grep -q restart "$t/calls" && echo none-active-kept
+    # A flush with no VM running: the network's own rules are gone.
+    reset && touch "$t/flushed"
+    NOVMS=1 FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed libvirtd.service systemctl restart libvirtd.service ports apply " ] && echo net-rules-restored
+    reset
+    NOVMS=1 FIX=true vm_isolation >/dev/null && [ "$(calls)" = "setup " ] && echo healthy-kept
+    # Modular daemons: only the one whose rules are gone, as restarting virtnwfilterd applies every VM's filter again.
+    reset && touch "$t/flushed"
+    MODULAR=1 NETONLY=1 FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed virtnetworkd.service systemctl restart virtnetworkd.service ports apply " ] && echo net-only-networkd
+    reset && touch "$t/flushed"
+    MODULAR=1 FIX=true vm_isolation | grep -q "kept apart" &&
+      [ "$(calls)" = "setup systemctl reset-failed virtnetworkd.service systemctl restart virtnetworkd.service systemctl reset-failed virtnwfilterd.service systemctl restart virtnwfilterd.service ports apply " ] && echo both-ordered
+    reset && touch "$t/flushed"
+    MODULAR=1 FILTERONLY=1 FIX=true vm_isolation | grep -q "kept apart" && [ "$(calls)" = "setup systemctl reset-failed virtnwfilterd.service systemctl restart virtnwfilterd.service ports apply " ] && echo filters-only-nwfilterd
+    reset && touch "$t/flushed"
+    MODULAR=1 NWF_IDLE=1 FIX=true vm_isolation | grep -q "kept apart" && grep -qx 'systemctl restart virtnwfilterd.service' "$t/calls" && echo idle-nwfilterd-restarted
+    # A virtnwfilterd that exits idle while a VM's filter stays missing has not fallen: restarting it applies every VM's filter again.
+    reset && touch "$t/flushed"
+    out=$(MODULAR=1 NWF_EXIT=1 NOFILTER=1 FIX=true check_network 2>&1)
+    grep -q "libvirt.*did not bring back its rules (1 restart, 10 minutes)" <<<"$out" && [ "$(grep -c 'restart virtnwfilterd' "$t/calls")" = 1 ] && echo idle-exit-not-fallen
+    # A second flush during the wait took the filters too.
+    reset && touch "$t/flushed"
+    MODULAR=1 NETONLY=1 REFLUSH=1 SLOW=5 FIX=true vm_isolation | grep -q "kept apart" &&
+      [ "$(calls)" = "setup systemctl reset-failed virtnetworkd.service systemctl restart virtnetworkd.service systemctl reset-failed virtnetworkd.service systemctl restart virtnetworkd.service systemctl reset-failed virtnwfilterd.service systemctl restart virtnwfilterd.service ports apply " ] && echo reflush-adds-nwfilterd
+    # With no VM and no port forward, only the network's rules show that the flush happened.
+    reset && touch "$t/flushed"
+    NOVMS=1 vm_isolation | grep -q "libvirt's network rules (NAT, forwarding) are missing (nftables.service or nft flush ruleset removed them): --fix restarts libvirt" && echo net-missing-named
+    reset && touch "$t/flushed"
+    out=$(
+      PROBLEMS=0
+      NOVMS=1 NEVER=1 FIX=true check_network 2>&1
+      echo "problems=$PROBLEMS"
+    )
+    grep -q "libvirt.*did not bring back its rules (1 restart, 10 minutes)" <<<"$out" && grep -qx 'problems=2' <<<"$out" && echo net-gave-up-counted
+    # Doctor's own port check comes after libvirt's rules are back: it finds the forwards --fix put in, and applies them no earlier.
+    reset && touch "$t/flushed"
+    out=$(MAPPED=1 FIX=true check_network 2>&1)
+    [ "$(grep -c 'ports apply' "$t/calls")" = 1 ] && [ "$(grep -n 'ports apply' "$t/calls" | cut -d: -f1)" -gt "$(grep -n 'restart libvirtd' "$t/calls" | cut -d: -f1)" ] &&
+      grep -q 'Port forwards.*1 mapping with live rules' <<<"$out" && [ "$(grep -n 'Port forwards' <<<"$out" | cut -d: -f1)" -gt "$(grep -n 'VM isolation' <<<"$out" | cut -d: -f1)" ] && echo ports-once
+    reset
+    TABLES=1
+    nwfilter_on_nftables && vm_isolation | grep -q 'set firewall_backend = "iptables" in' && echo explicit-nft
+    remove_stale_nwfilter_tables
+    [ ! -e "$t/calls" ] && echo explicit-kept
+    echo 'firewall_backend = "iptables"' >"$t/nwfilter.conf"
+    # A daemon that started before the pin still uses its tables, which only its restart empties.
+    PID=7 ETIMES=999999 nwfilter_on_nftables && PID=7 ETIMES=999999 remove_stale_nwfilter_tables && [ ! -e "$t/calls" ] && echo old-daemon-kept
+    ! nwfilter_on_nftables && vm_isolation | grep -q "kept apart" && echo left-behind-ignored
+    remove_stale_nwfilter_tables
+    [ "$(tr '\n' ' ' <"$t/calls")" = "nft delete table bridge libvirt_nwfilter_ethernet nft delete table inet libvirt_nwfilter_inet " ] && echo left-behind-deleted
+    rm -f "$t/calls"
+    ELEMENTS=1
+    nwfilter_on_nftables && vm_isolation | grep -q "libvirt still filters VMs with nftables, though $t/nwfilter.conf says iptables: --fix restarts libvirt" && echo pinned-in-use
+    TABLES=bridge vm_isolation | grep -qF "(nft delete table bridge libvirt_nwfilter_ethernet)" && echo listed-named
+    remove_stale_nwfilter_tables
+    [ "$(cat "$t/calls")" = "nft delete table inet libvirt_nwfilter_inet" ] && echo in-use-kept
+    reset
+    # libvirt empties its maps while it applies the filters again, seconds after the restart.
+    FIX=true vm_isolation | grep -q "kept apart" && grep -qx 'systemctl restart libvirtd.service' "$t/calls" && grep -qx 'nft delete table bridge libvirt_nwfilter_ethernet' "$t/calls" && echo fix-pinned
+    # The maps empty only once every VM's filter is back, which libvirt_back has just seen.
+    reset
+    ELEMENTS=late FIX=true vm_isolation | grep -q "kept apart" &&
+      [ "$(grep -n 'nft delete table bridge libvirt_nwfilter_ethernet' "$t/calls" | cut -d: -f1)" -gt "$(grep -n 'restart libvirtd' "$t/calls" | cut -d: -f1)" ] && echo emptied-late-deleted
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump shared-no-jump cut-left-named detached-named link-down-kept missing-named tables-named detached-no-gap fix-restarts ports-after-rules slow-not-restarted reflush-restarted inactive-restarted gave-up gave-up-ports-held gave-up-restarts gave-up-ports none-active-kept net-rules-restored healthy-kept net-only-networkd both-ordered filters-only-nwfilterd idle-nwfilterd-restarted idle-exit-not-fallen reflush-adds-nwfilterd net-missing-named net-gave-up-counted ports-once explicit-nft explicit-kept old-daemon-kept left-behind-ignored left-behind-deleted pinned-in-use listed-named in-use-kept fix-pinned emptied-late-deleted " ]; then
+    log_test "PASS" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive (not a virtnwfilterd that exited idle) or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)"
+  else
+    log_test "FAIL" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM needs no iptables jump), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive (not a virtnwfilterd that exited idle) or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC2329 # globals and stubs read by doctor's check
+test_doctor_libvirt_learning() {
+  local t r now key
+  t=$(mktemp -d)
+  now=$(date +%s)
+  key=0f1e2d3c-0000-4000-8000-00000000000a-52:54:00:ab:00:01
+  mkdir -p "$t/utils" "$t/network"
+  printf '#!/bin/sh\necho "ports $*" >>"%s/calls"\n' "$t" >"$t/network/port-forward.sh"
+  chmod +x "$t/network/port-forward.sh"
+  echo '10.10.10.5 web' >"$t/mappings"
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc SCRIPT_DIR="$t/utils" DCVM_STATE_DIR="$t/state" DCVM_NFT_FLUSHED="$t/nftables-flushed" DCVM_NWFILTER_LEASES="$t/nwfilter.leases"
+    for c in remove_stale_nwfilter_tables report flock libvirt_active; do eval "$c() { :; }"; done
+    for c in nwfilter_on_nftables libvirt_net_rules_missing systemctl; do eval "$c() { false; }"; done
+    libvirt_units_to_restart() { echo virtnwfilterd; }
+    restart_libvirt() { touch "$t/restarted"; }
+    timeout() { shift && "$@"; }
+    get_port_mappings_file() { echo "$t/mappings"; }
+    slept() { grep -c . "$t/slept" 2>/dev/null || :; }
+    sleep() { echo s >>"$t/slept"; }
+    ip() { echo "5: $5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq master virbr-dc state UNKNOWN"; }
+    virsh() {
+      case "$1" in
+      list) [ "${2:-}" != --uuid ] || echo 0f1e2d3c-0000-4000-8000-00000000000a ;;
+      dumpxml) echo "<interface><filterref filter='dcvm-${KIND:-private}'/></interface>" ;;
+      domiflist) printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:ab:00:01\n' ;;
+      esac
+    }
+    # After the flush, libvirt's restart brings the learning-state filter back at once and the full one (FO- chain) at LEARN_AT seconds.
+    filtered() { [ ! -e "$t/flushed" ] || [ -e "$t/restarted" ]; }
+    learned() { filtered && { [ -n "${LEARNED:-}" ] || { [ -n "${LEARN_AT:-}" ] && [ "$(slept)" -ge "$LEARN_AT" ]; }; }; }
+    ebtables() { ! filtered || printf 'Bridge chain: libvirt-I-vnet0, entries: 48, policy: ACCEPT\nBridge chain: libvirt-O-vnet0, entries: 3, policy: ACCEPT\n'; }
+    iptables() {
+      case "$*" in
+      # Another VM's full filter adds the FORWARD jump while this one still learns.
+      "-w -S FORWARD") ! filtered || printf -- '-P FORWARD ACCEPT\n-A FORWARD -j libvirt-in\n-A FORWARD -j libvirt-out\n' ;;
+      "-w -S libvirt-out") ! learned || printf -- '-N libvirt-out\n-A libvirt-out -m physdev %s -g FO-vnet0\n' "${PHYSDEV:---physdev-out vnet0 --physdev-is-bridged}" ;;
+      esac
+    }
+    leases() { printf '%s\n' "$@" >"$t/nwfilter.leases"; }
+    leases "$((now + 3600)) $key 10.10.10.5 10.10.10.1"
+    [ "$(LEARNED=1 libvirt_rule_gaps)" = 0 ] && [ "$(LEARNED=1 PHYSDEV='--physdev-is-bridged --physdev-out vnet0' libvirt_rule_gaps)" = 0 ] && echo learned
+    # libvirt restores this unexpired lease, so the learning-state filter is not yet the VM's.
+    [ "$(libvirt_rule_gaps)" = 1 ] && echo learning-gap
+    [ "$(KIND=shared libvirt_rule_gaps)" = 0 ] && echo shared-no-fo
+    # Without a lease libvirt restores, the VM stays learning until its guest asks DHCP: no gap to wait for.
+    rm -f "$t/nwfilter.leases"
+    [ "$(libvirt_rule_gaps)" = 0 ] && echo no-lease
+    leases "$((now - 60)) $key 10.10.10.5 10.10.10.1"
+    [ "$(libvirt_rule_gaps)" = 0 ] && echo expired
+    leases "$((now + 3600)) $key 10.10.10.5 10.10.10.1" "0 $key 10.10.10.5 10.10.10.1"
+    [ "$(libvirt_rule_gaps)" = 0 ] && echo released
+    leases "$((now + 3600)) 0f1e2d3c-0000-4000-8000-00000000000b-52:54:00:ab:00:01 10.10.10.5 10.10.10.1" "$((now + 3600)) 0f1e2d3c-0000-4000-8000-00000000000a-52:54:00:ab:00:02 10.10.10.6 10.10.10.1"
+    [ "$(libvirt_rule_gaps)" = 0 ] && echo other-key
+    leases "$((now + 3600)) $key 10.10.10.5 10.10.10.1"
+    touch "$t/flushed"
+    LEARN_AT=4 restore_libvirt_rules && [ "$(slept)" = 4 ] && grep -q 'ports apply' "$t/calls" && echo waited-full-filter
+    rm -f "$t/restarted" "$t/slept" "$t/calls" "$t/nwfilter.leases"
+    restore_libvirt_rules && [ "$(slept)" = 1 ] && grep -q 'ports apply' "$t/calls" && echo no-lease-not-waited
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "learned learning-gap shared-no-fo no-lease expired released other-key waited-full-filter no-lease-not-waited " ]; then
+    log_test "PASS" "A private VM whose IP libvirt restores from an unexpired lease in nwfilter.leases counts as filtered only with its own FO- jump, so dcvm-boot waits past its learning-state filter, while one with no, an expired or a released lease is not waited for (#208)"
+  else
+    log_test "FAIL" "A private VM whose IP libvirt restores from an unexpired lease in nwfilter.leases counts as filtered only with its own FO- jump, so dcvm-boot waits past its learning-state filter, while one with no, an expired or a released lease is not waited for (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC2329 # globals and stubs read by doctor's check
+test_doctor_host_libvirt() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    TERM=dumb QUIET=false FIX=false FAST=true DATACENTER_BASE="$t"
+    for c in dcvm_services_ok vm_permissions shell_files_matching getent virsh; do eval "$c() { :; }"; done
+    timeout() { shift && "$@"; }
+    selinuxenabled() { [ -z "${OFF:-}" ]; }
+    selinux_type_known() { :; }
+    semodule() { [ "$1" != -l ] || [ ! -e "$t/installed" ] || echo dcvm_nwfilter; }
+    install_nwfilter_selinux() { touch "$t/installed"; }
+    systemctl() {
+      echo "systemctl $*" >>"$t/calls"
+      case "$1" in
+      is-failed) [ "$3" = virtqemud.service ] || { [ "$3" = virtnwfilterd.service ] && [ ! -e "$t/restarted" ]; } ;;
+      # A failed virtqemud the host does not use (libvirtd's) is left alone.
+      is-enabled) [ "$3" != virtqemud.service ] ;;
+      restart) touch "$t/restarted" ;;
+      esac
+    }
+    host() { check_host 2>&1 | grep -E 'SELinux|libvirt'; }
+    out=$(host)
+    grep -q "SELinux denies virtnwfilterd the packet socket libvirt's DHCP learning needs (VMs can't start, virsh hangs): --fix installs the local policy module dcvm_nwfilter" <<<"$out" && echo selinux-fail
+    grep -q 'virtnwfilterd failed (journalctl -u virtnwfilterd.service shows why): --fix restarts it' <<<"$out" && ! grep -q restart "$t/calls" && echo daemon-fail
+    # It keeps libvirt's own line from printing, so it names the areas skipped when libvirt does not answer either.
+    ! OFF=1 host | grep -q skipped && echo daemon-fail-answering
+    (
+      virsh() { false; }
+      OFF=1 host | grep -q 'restarts it; skipped the libvirt checks of network, vms, backups, storage, builds' && echo daemon-fail-skipped
+    )
+    out=$(FIX=true host)
+    grep -q 'installed the local policy module dcvm_nwfilter' <<<"$out" && grep -q 'restarted virtnwfilterd, which had failed' <<<"$out" &&
+      [ "$(grep -v -e is-failed -e is-enabled "$t/calls" | tr '\n' '|')" = "systemctl reset-failed virtnwfilterd.service|systemctl restart virtnwfilterd.service|" ] && echo fixed
+    out=$(host)
+    grep -q 'local policy module dcvm_nwfilter lets virtnwfilterd' <<<"$out" && ! grep -q 'failed' <<<"$out" && echo ok
+    [ -z "$(OFF=1 host | grep SELinux)" ] && echo no-selinux-quiet
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "selinux-fail daemon-fail daemon-fail-answering daemon-fail-skipped fixed ok no-selinux-quiet " ]; then
+    log_test "PASS" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed (naming the areas skipped when libvirt does not answer either), and --fix installs the module and restarts the daemon (#208)"
+  else
+    log_test "FAIL" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed (naming the areas skipped when libvirt does not answer either), and --fix installs the module and restarts the daemon (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC2329 # globals and stubs read by doctor's checks
+test_doctor_libvirt_probe() {
+  local t r
+  t=$(mktemp -d)
+  mkdir -p "$t/vms/web" "$t/state"
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    TERM=dumb QUIET=false FIX=false FAST=true DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state" NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_ISOLATION_NFT="$t/isolation.nft"
+    for c in dcvm_services_ok vm_permissions shell_files_matching getent; do eval "$c() { :; }"; done
+    selinuxenabled() { [ -n "${SELINUX:-}" ]; }
+    selinux_type_known() { :; }
+    semodule() { [ "$1" != -l ] || [ ! -e "$t/installed" ] || echo dcvm_nwfilter; }
+    install_nwfilter_selinux() { touch "$t/installed"; }
+    virsh() {
+      echo "virsh $*" >>"$t/calls"
+      [ -z "${DOWN:-}" ]
+    }
+    timeout() {
+      echo "timeout $1" >>"$t/calls"
+      [ -z "${HANG:-}" ] || return 124
+      shift && "$@"
+    }
+    systemctl() {
+      local u s
+      if [ "$1" = show ]; then
+        for u in "${@:4}"; do
+          s=$([ "$u" = virtnwfilterd.service ] && echo "${NWF_STARTED:-}" || echo "${STARTED:-}")
+          [ -z "$s" ] || echo $((($(cut -d. -f1 /proc/uptime) - s) * 1000000))
+        done
+        return 0
+      fi
+      case "$1 $3" in
+      "is-enabled virtqemud.socket") [ -n "${MODULAR:-}" ] ;;
+      "is-active virtnwfilterd.service") [ -n "${NWF_ACTIVE:-}" ] ;;
+      *) false ;;
+      esac
+    }
+    calls() { tr '\n' '|' <"$t/calls" 2>/dev/null; }
+    run() {
+      rm -f "$t/calls" "$t/installed"
+      (
+        eval "$1"
+        echo "problems=$PROBLEMS"
+      ) 2>&1
+    }
+    # virsh would wait forever on virtnwfilterd, whose driver fails to start without the module.
+    out=$(SELINUX=1 run 'check_host; check_network; check_vms; check_backups; check_storage; check_builds')
+    [ -z "$(calls)" ] && grep -q "SELinux denies virtnwfilterd" <<<"$out" &&
+      [ "$(grep -c 'libvirt.*not asked: virsh waits on virtnwfilterd until the SELinux module dcvm_nwfilter is installed (--fix)' <<<"$out")" = 1 ] && echo selinux-skipped
+    # Without the host check nothing else counts it.
+    out=$(SELINUX=1 ONLY=network run check_network)
+    [ -z "$(calls)" ] && grep -q 'not asked: virsh waits' <<<"$out" && grep -qx 'problems=1' <<<"$out" && echo selinux-network-counted
+    # A network check before the host's SELinux line counts the problem itself.
+    out=$(SELINUX=1 FIX=true ONLY=network,host run 'check_network; echo "network=$PROBLEMS"; check_host')
+    grep -qx 'network=1' <<<"$out" && echo selinux-before-host-counted
+    # main's --vm check asks before check_host installs the module.
+    out=$(SELINUX=1 FIX=true VM_FILTER=web run 'libvirt_probe; check_host; check_network')
+    [[ "$(calls)" == "virsh list|virsh net-info"* ]] && ! grep -q 'not asked' <<<"$out" && echo installed-then-asked
+    out=$(HANG=1 run 'check_network; check_vms; check_storage')
+    [ "$(calls)" = "timeout 60|" ] && ! grep -q 'VM folders' <<<"$out" && grep -qx 'problems=1' <<<"$out" &&
+      [ "$(grep -c 'virsh list gave no answer in 60 s (busy applying VM filters, or hung): journalctl -u libvirtd shows why' <<<"$out")" = 1 ] && echo hang-once
+    # Without it a skipped area shows nothing at all.
+    grep -q 'shows why; skipped the libvirt checks of network, vms, backups, storage, builds' <<<"$out" && echo skipped-named
+    HANG=1 MODULAR=1 run check_network | grep 'libvirt' | grep -q 'journalctl -u virtqemud -u virtnwfilterd shows why' && echo hang-modular
+    # A libvirt that just started applies every VM's filter again before it answers.
+    out=$(HANG=1 STARTED=30 run check_network)
+    grep 'libvirt' <<<"$out" | grep -qE "busy: started (29|30|31) s ago, it answers once it applied every VM's filter again \(no answer to virsh list in 60 s\): run dcvm doctor again in a few minutes" &&
+      ! grep -q 'or hung' <<<"$out" && echo hang-starting
+    DOWN=1 MODULAR=1 run check_network | grep 'libvirt' | grep -q 'not answering: sudo systemctl restart virtqemud' && echo down-modular
+    # virtnwfilterd idles out and starts on any filter call: only a running one can hold virtqemud up.
+    HANG=1 MODULAR=1 STARTED=900 NWF_STARTED=30 run check_network | grep 'libvirt' | grep -q 'or hung' && echo nwf-idle-hung
+    HANG=1 MODULAR=1 STARTED=900 NWF_STARTED=30 NWF_ACTIVE=1 run check_network | grep 'libvirt' | grep -qE 'busy: started (29|30|31) s ago' && echo nwf-starting-busy
+    run 'libvirt_ready && libvirt_ready && echo ready' | grep -x ready | grep -q . && [ "$(calls)" = "timeout 60|virsh list|" ] && echo probed-once
+    # --fix waits for libvirt applying every VM's filter again, and dcvm-boot.service has its own timeout.
+    FIX=true run 'libvirt_ready && echo ready' | grep -x ready | grep -q . && [ "$(calls)" = "virsh list|" ] && echo fix-unbounded
+    # dcvm's tables need no libvirt.
+    : >"$t/isolation.nft"
+    stubs='command_exists() { :; }; vm_isolation_table_ok() { false; }; bridge_script_safe() { :; }; nft() { echo "nft $*" >>"$t/calls"; }'
+    out=$(DOWN=1 FIX=true run "$stubs; check_network")
+    [[ "$(calls)" == *"nft -f $t/isolation.nft|"* ]] && grep 'VM isolation' <<<"$out" | grep -q "loaded dcvm's nftables tables (inet dcvm, bridge dcvm); libvirt's filters come back once it answers" &&
+      grep -qx 'problems=1' <<<"$out" && echo tables-loaded-libvirt-down
+    out=$(DOWN=1 run "$stubs; check_network")
+    [[ "$(calls)" != *"nft -f"* ]] && grep 'VM isolation' <<<"$out" | grep -q "dcvm's nftables tables (inet dcvm, bridge dcvm) missing while libvirt does not answer: --fix loads them" &&
+      grep -qx 'problems=2' <<<"$out" && echo tables-named-libvirt-down
+    # --fix that could not load them names why instead of itself.
+    out=$(DOWN=1 FIX=true run "$stubs; bridge_script_safe() { false; }; check_network")
+    [[ "$(calls)" != *"nft -f"* ]] && grep 'VM isolation' <<<"$out" | grep -q "missing while libvirt does not answer, and not loaded: $t/isolation.nft or its folder writable by others than root, or nft refused it" &&
+      ! grep -q -- '--fix loads them' <<<"$out" && echo tables-unloaded-named
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "selinux-skipped selinux-network-counted selinux-before-host-counted installed-then-asked hang-once skipped-named hang-modular hang-starting down-modular nwf-idle-hung nwf-starting-busy probed-once fix-unbounded tables-loaded-libvirt-down tables-named-libvirt-down tables-unloaded-named " ]; then
+    log_test "PASS" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting (and asks once --fix installed the module), gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses and the areas it skipped, as busy when it (or a virtnwfilterd still running) just started; dcvm's nftables tables are checked and loaded by --fix meanwhile, naming why when it could not (#208)"
+  else
+    log_test "FAIL" "doctor asks libvirt nothing while SELinux keeps virtnwfilterd from starting (and asks once --fix installed the module), gives virsh list 60 s outside --fix, and reports a libvirt that does not answer once, naming the daemon the host uses and the areas it skipped, as busy when it (or a virtnwfilterd still running) just started; dcvm's nftables tables are checked and loaded by --fix meanwhile, naming why when it could not (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 test_doctor_report() {
   local out
   out=$(
@@ -5694,7 +7028,9 @@ STUB
   chmod +x "$t/bin/qemu-img"
   out=$(
     source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
     PATH="$t/bin:$PATH" TERM=dumb QUIET=true DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state"
+    timeout() { shift && "$@"; }
     templates_dir() { echo "$t/templates"; }
     vm_disks() { printf 'locked\t%s\t-\ndenied\t%s\t-\n' "$t/locked.qcow2" "$t/denied.qcow2"; }
     is_vm_in_network() { :; }
@@ -5724,6 +7060,7 @@ test_doctor_fix_guards() {
   touch -d '2 days ago' "$t/vms/web/web-disk.qcow2.rebase"
   out=$(
     source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
     TERM=dumb DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state" FIX=true FAST=true
     (
       get_vm_disk_path() { echo "$t/storage/templates/img.qcow2"; }
@@ -5833,6 +7170,1226 @@ test_owner_records_follow_accounts() {
   rm -rf "$t"
 }
 
+test_virsh_options_before_dashes() {
+  local hits
+  # After --, virsh reads every word as data: "--config" there is "unexpected data" and "--source" becomes an interface name.
+  hits=$(grep -nE 'virsh [a-z-]+ ([^|;&>]* )?-- [^|;&>]* --[a-z]' "$SCRIPT_DIR/../../dcvm" "$SCRIPT_DIR"/../*/*.sh 2>/dev/null | grep -v '/test-suite.sh:')
+  if [ -z "$hits" ]; then
+    log_test "PASS" "virsh calls put their options before --"
+  else
+    log_test "FAIL" "virsh calls put their options before --" "$(tr '\n' ';' <<<"$hits" | cut -c1-300)"
+  fi
+}
+
+test_vm_filter_definitions() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "dcvm's nwfilters (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    # define_vm_filters has a local t of its own.
+    defs="$t"
+    # shellcheck disable=SC2317 # called by define_vm_filters
+    virsh() {
+      [ "$1" != nwfilter-dumpxml ] || return 1
+      [ "$1" = nwfilter-define ] && n=$(sed -n "s/^<filter name='\([^']*\)'.*/\1/p" "$2") && cp "$2" "$defs/$n.xml" && echo "$n" >>"$defs/order"
+    }
+    define_vm_filters && echo defined
+    # libvirt can't instantiate dcvm-private while a filter it refers to is missing.
+    [ "$(grep -n -x -e dcvm-shared-arp -e dcvm-private "$t/order" | cut -d: -f2 | tr '\n' ' ')" = "dcvm-shared-arp dcvm-private " ] && echo shared-arp-first
+    rm -f "$t/order"
+    python3 -I -S - "$t" <<'PY'
+import os, sys, xml.etree.ElementTree as ET
+d = sys.argv[1]
+f = {n[:-4]: ET.parse(os.path.join(d, n)).getroot() for n in os.listdir(d)}
+refs = lambda n: [r.get("filter") for r in f[n].findall("filterref")]
+rules = lambda n: [(r.get("action"), r.get("direction"), r.get("statematch"), ET.tostring(r[0]).decode().strip() if len(r) else "") for r in f[n].findall("rule")]
+ok = []
+if sorted(f) == ["dcvm-base", "dcvm-hairpin", "dcvm-mac", "dcvm-new", "dcvm-private", "dcvm-private-arp", "dcvm-shared", "dcvm-shared-arp"] and \
+        len({e.findtext("uuid") for e in f.values()}) == 8:
+    ok.append("eight")
+if refs("dcvm-base") == ["clean-traffic", "dcvm-hairpin", "dcvm-mac"] and refs("dcvm-shared") == ["dcvm-base"] and \
+        refs("dcvm-private") == ["dcvm-base", "dcvm-shared-arp", "dcvm-private-arp"] and not f["dcvm-shared"].findall("rule"):
+    ok.append("tree")
+p = rules("dcvm-private")
+# nftables nwfilter (libvirt on Arch, Fedora) filters the host's own frames too: the host must open connections.
+# ebiptables drops a VM's replies to connections others opened without the outbound ESTABLISHED rule.
+if ("accept", "in", None, '<all srcmacaddr="$DCVM_PEERS" />') in p and ("accept", "in", None, '<all srcmacaddr="$DCVM_GW_MAC" />') in p and p[-1][:3] == ("drop", "in", "false") and \
+        ("accept", "out", None, "<all />") in p and ("accept", "out", None, '<all state="ESTABLISHED" />') in p:
+    ok.append("private")
+# An inbound ESTABLISHED accept without a MAC kept a connection that slipped in while update-device re-instantiated the filter.
+if not [x for x in p if x[0] == "accept" and x[1] in ("in", "inout") and "srcmacaddr" not in x[3]]:
+    ok.append("established")
+# ICMP errors are RELATED whatever sent them: only the host (the internet's errors too) and the owner's VMs.
+if ("accept", "in", None, '<all srcmacaddr="$DCVM_GW_MAC" state="RELATED" />') in p and \
+        not [x for x in p if "RELATED" in x[3] and "srcmacaddr" not in x[3]]:
+    ok.append("related")
+a = rules("dcvm-private-arp")
+if f["dcvm-private-arp"].get("chain").startswith("arp-") and a[-1][:2] == ("drop", "in") and \
+        '<arp srcmacaddr="$DCVM_PEERS" />' in [x[3] for x in a] and '<arp srcmacaddr="$DCVM_GW_MAC" />' in [x[3] for x in a] and \
+        not [x for x in a if "DCVM_ARP" in x[3]]:
+    ok.append("arp")
+# A share redefines only dcvm-shared-arp, whose chain runs before dcvm-private-arp's drop.
+sa = f["dcvm-shared-arp"]
+if sa.get("chain").startswith("arp-") and len(sa.get("chain")) <= 12 and \
+        int(sa.get("priority")) < int(f["dcvm-private-arp"].get("priority")) and rules("dcvm-shared-arp") == [("return", "in", None, "")]:
+    ok.append("shared-arp")
+# A frame flooded to every port (its FDB entry aged out) passes only to the VM it is for, before any chain accepts it.
+# libvirt refuses a MAC mask that isn't ones then zeros, as a netmask.
+m = rules("dcvm-mac")
+if f["dcvm-mac"].get("chain").startswith("mac-") and int(f["dcvm-mac"].get("priority")) < -710 and \
+        m[0] == ("return", "in", None, '<mac dstmacaddr="$MAC" />') and m[-1] == ("drop", "in", None, "") and \
+        m[1:4] == [("return", "in", None, '<mac dstmacaddr="ff:ff:ff:ff:ff:ff" />'),
+                   ("return", "in", None, '<mac dstmacaddr="01:00:5e:00:00:00" dstmacmask="ff:ff:ff:80:00:00" />'),
+                   ("return", "in", None, '<mac dstmacaddr="33:33:00:00:00:00" dstmacmask="ff:ff:00:00:00:00" />')] and \
+        all("01" not in bin(int(e.get("dstmacmask").replace(":", ""), 16))[2:].zfill(48) for e in f["dcvm-mac"].iter("mac") if e.get("dstmacmask")):
+    ok.append("dst-mac")
+h = rules("dcvm-hairpin")
+if h[0][0] == "return" and "dstipaddr=\"$DHCPSERVER\"" in h[0][3] and h[1][0] == "drop" and "dstmacaddr=\"$DCVM_GW_MAC\"" in h[1][3] and \
+        int(f["dcvm-hairpin"].get("priority")) < -650 and rules("dcvm-new") == [("drop", "inout", None, "")]:
+    ok.append("hairpin")
+print(" ".join(ok))
+PY
+  )
+  # The shared VMs' MACs that refresh_vm_filters put in dcvm-shared-arp stay.
+  r+=" $(
+    defs="$t"
+    # shellcheck disable=SC2317 # called by define_vm_filters
+    virsh() { [ "$1" = nwfilter-dumpxml ] || ! grep -q "name='dcvm-shared-arp'" "$2" || : >"$defs/redefined"; }
+    define_vm_filters && [ ! -e "$t/redefined" ] && echo arp-kept
+  )"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "defined shared-arp-first eight tree private established related arp shared-arp dst-mac hairpin arp-kept " ]; then
+    log_test "PASS" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, ARP likewise plus shared VMs' from a filter of its own, no hairpin through the host, quarantine drops all (#208, #234)"
+  else
+    log_test "FAIL" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, ARP likewise plus shared VMs' from a filter of its own, no hairpin through the host, quarantine drops all (#208, #234)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_nic_filter_updates() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "NIC filter parameters (python3 not installed)"
+    return
+  fi
+  local table xml out r=""
+  table=$'a1 1001 0 52:54:00:00:00:a1\na2 1001 0 52:54:00:00:00:a2\nb1 1002 0 52:54:00:00:00:b1\ns1 1002 1 52:54:00:00:00:51\nr1 0 0 52:54:00:00:00:d0\nr2 0 0 52:54:00:00:00:a2\n'
+  xml="<domain><devices><interface type='network'><mac address='52:54:00:00:00:A1'/><source network='datacenter-net'/><filterref filter='dcvm-new'/></interface><interface type='network'><mac address='52:54:00:00:00:a9'/><source network='other-net'/></interface></devices></domain>"
+  out=$(nic_filter_updates a1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" <<<"$xml")
+  [ "$(grep -c . <<<"$out")" = 1 ] && grep -q 'filter="dcvm-private"' <<<"$out" && ! grep -q dcvm-new <<<"$out" &&
+    ! grep -q other-net <<<"$out" && r+="one-nic "
+  grep -q 'name="DCVM_PEERS" value="52:54:00:00:00:a1"' <<<"$out" && ! grep -qE '"DCVM_PEERS" value="52:54:00:00:00:(b1|51|d0)"' <<<"$out" && r+="own-only "
+  # a2's MAC is also on root's r2: it reaches neither owner's VMs.
+  ! grep -q '00:a2' <<<"$out" && r+="dup-dropped "
+  # update-device tears a NIC's filter down before the new one is up: a share must not change other VMs' parameters.
+  ! grep -q DCVM_ARP <<<"$out" && [ "$(nic_filter_updates a1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "${table/1002 1 /1002 0 }" <<<"$xml")" = "$out" ] && r+="share-unchanged "
+  [ "$(shared_macs <<<"${table}x1 1003 1 52:54:00:00:00:a1"$'\n')" = 52:54:00:00:00:51 ] && r+="shared-macs "
+  grep -q '"CTRL_IP_LEARNING" value="dhcp"' <<<"$out" && grep -q '"DHCPSERVER" value="10.10.10.1"' <<<"$out" &&
+    grep -q '"DCVM_GW_MAC" value="52:54:00:aa:bb:cc"' <<<"$out" && grep -q '"DCVM_SUBNET" value="10.10.10.0"' <<<"$out" && r+="learning "
+  out=$(nic_filter_updates a1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 10.10.10.50 "$table" <<<"$xml")
+  grep -q '"IP" value="10.10.10.50"' <<<"$out" && ! grep -q CTRL_IP_LEARNING <<<"$out" && [[ "$out" == "0 52:54:00:00:00:a1 <interface"* ]] && r+="static "
+  xml="<domain><devices>${out#* * }</devices></domain>"
+  [ -z "$(nic_filter_updates a1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 10.10.10.50 "$table" <<<"$xml")" ] && r+="unchanged "
+  out=$(nic_filter_updates s1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" <<<"<domain><devices><interface type='network'><mac address='52:54:00:00:00:51'/><source network='datacenter-net'/></interface></devices></domain>")
+  # A NIC from before the filters, on DHCP: the guest must ask again for libvirt to learn its address.
+  grep -q 'filter="dcvm-shared"' <<<"$out" && ! grep -q DCVM_PEERS <<<"$out" && [[ "$out" == "1 52:54:00:00:00:51 <interface"* ]] && r+="shared "
+  out=$(nic_filter_updates r2 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" <<<"<domain><devices><interface type='network'><mac address='52:54:00:00:00:a2'/><source network='datacenter-net'/></interface></devices></domain>")
+  grep -q '"DCVM_PEERS" value="52:54:00:00:00:d0"' <<<"$out" && ! grep -q 'value="52:54:00:00:00:a2"' <<<"$out" && r+="root-group "
+  # A running guest from before the filters keeps the address the host leased it: ifupdown's dhclient never asks again after a carrier cut.
+  upd() { nic_filter_updates b1 datacenter-net 10.10.10.1 52:54:00:aa:bb:cc 10.10.10 "" "$table" "$1" "$2" <<<"<domain><devices><interface type='network'><mac address='52:54:00:00:00:b1'/><source network='datacenter-net'/>${3:-}</interface></devices></domain>"; }
+  out=$(upd live '52:54:00:00:00:b1 10.10.10.23')
+  [[ "$out" == "0 "* ]] && grep -q '"IP" value="10.10.10.23"' <<<"$out" && ! grep -q CTRL_IP_LEARNING <<<"$out" && r+="lease-pinned "
+  [[ "$(upd config '52:54:00:00:00:b1 10.10.10.23')" == "1 "*'"CTRL_IP_LEARNING" value="dhcp"'* ]] && r+="saved-learns "
+  [[ "$(upd live $'52:54:00:00:00:b1 10.10.10.23\n52:54:00:00:00:b1 10.10.10.24')" == "1 "*CTRL_IP_LEARNING* ]] &&
+    [[ "$(upd live '52:54:00:00:00:b1 10.10.10.1')" == "1 "*CTRL_IP_LEARNING* ]] && [[ "$(upd live '52:54:00:00:00:b1 192.0.2.5')" == "1 "*CTRL_IP_LEARNING* ]] && r+="odd-lease-learns "
+  out=$(upd live "?" "<filterref filter='dcvm-private'><parameter name='IP' value='10.10.10.23'/></filterref>")
+  [[ "$out" == "0 "* ]] && grep -q '"IP" value="10.10.10.23"' <<<"$out" && ! grep -q CTRL_IP_LEARNING <<<"$out" && r+="pin-kept "
+  # Its lease expired: dnsmasq may hand that address to another VM.
+  out=$(upd live "" "<filterref filter='dcvm-private'><parameter name='IP' value='10.10.10.23'/></filterref>")
+  [[ "$out" == "0 "*CTRL_IP_LEARNING* ]] && ! grep -q '"IP"' <<<"$out" && r+="expired-pin-learns "
+  out=$(upd live '52:54:00:00:00:b1 10.10.10.23' "<filterref filter='dcvm-new'/>")
+  [[ "$out" == "0 "*CTRL_IP_LEARNING* ]] && r+="new-vm-learns "
+  if [ "$r" = "one-nic own-only dup-dropped share-unchanged shared-macs learning static unchanged shared root-group lease-pinned saved-learns odd-lease-learns pin-kept expired-pin-learns new-vm-learns " ]; then
+    log_test "PASS" "NIC filters: an owner's MACs as peers, a share leaves other VMs' NICs alone, a static IP pinned, a running guest from before the filters pinned to its lease (live only, kept on later updates while the lease lasts or the lease list fails), otherwise DHCP learning; an unchanged NIC is left alone (#208)"
+  else
+    log_test "FAIL" "NIC filters: an owner's MACs as peers, a share leaves other VMs' NICs alone, a static IP pinned, a running guest from before the filters pinned to its lease (live only, kept on later updates while the lease lasts or the lease list fails), otherwise DHCP learning; an unchanged NIC is left alone (#208)" "$r"
+  fi
+}
+
+# The host's nft and /etc/dcvm stay untouched: every test that reaches the isolation tables calls it in its subshell.
+# shellcheck disable=SC2034,SC2317 # globals and the stub are read by the code under test
+nft_stub() {
+  nft() {
+    echo "nft $*" >>"$t/log"
+    case "$1 $2" in
+    "-f "*)
+      cp "$2" "$t/nft"
+      return "${NFT_RC:-0}"
+      ;;
+    "list chain" | "list table" | "list tables") cat "$t/nft-$3-$4" 2>/dev/null ;;
+    "delete table") rm -f "$t/nft-$3-dcvm" ;;
+    "add element") return "${NFT_CUT_RC:-0}" ;;
+    esac
+  }
+  DCVM_ISOLATION_NFT="$t/isolation.nft" DCVM_NFT_DROPIN="$t/dropin/dcvm.conf" DCVM_NWFILTER_CONF="$t/nwfilter.conf"
+}
+
+test_vm_isolation_ruleset() {
+  local out r="" table
+  table=$'a1 1001 0 52:54:00:00:00:a1\na2 1001 0 52:54:00:00:00:a2\nb1 1002 1 52:54:00:00:00:b1\nc1 1003 0 52:54:00:00:00:cd\nd1 1004 1 52:54:00:00:00:cd\nold 1005 52:54:00:00:00:e1\njunk 1006 0 52:54:00:00:00:e2;flush ruleset\n'
+  out=$(BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10 && vm_isolation_ruleset 52:54:00:aa:bb:cc <<<"$table")
+  ruleset_has() { grep -qF -- "$1" <<<"$out"; }
+  [ "$(grep '^add element inet dcvm shared' <<<"$out")" = "add element inet dcvm shared { 52:54:00:00:00:b1 }" ] && r+="shared "
+  ! ruleset_has 00:cd && r+="dup-in-neither "
+  ruleset_has '52:54:00:00:00:a1 . 52:54:00:00:00:a2' && ruleset_has '52:54:00:00:00:a2 . 52:54:00:00:00:a1' && r+="pairs "
+  [ "$(grep '^add element inet dcvm peers' <<<"$out" | grep -o ' \. ' | wc -l)" -eq 2 ] && r+="own-owner-only "
+  ! grep -qE '00:e[12]|flush ruleset' <<<"$out" && r+="junk-dropped "
+  ruleset_has 'ct state established ct direction reply ether saddr @shared accept' && ruleset_has 'add rule inet dcvm vm_to_vm ip saddr 10.10.10.1 drop' &&
+    ruleset_has 'ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 ip daddr { 224.0.0.0/4, 255.255.255.255, 10.10.10.255 } accept' &&
+    ruleset_has 'iifname "virbr-dc" oifname "virbr-dc" jump vm_to_vm' && ruleset_has 'hook forward priority 0;' && ruleset_has 'hook forward priority -200;' &&
+    ruleset_has 'meta obrname "virbr-dc" ether type != { ip, arp } counter drop' && ruleset_has 'meta obrname "virbr-dc" ether saddr 52:54:00:aa:bb:cc drop' &&
+    [ "$(grep '^add rule inet dcvm vm_to_vm' <<<"$out" | tail -1)" = "add rule inet dcvm vm_to_vm counter drop" ] && r+="rules "
+  ! grep -qiE 'related|delete table' <<<"$out" && r+="no-related-no-delete "
+  awk '/vm_to_vm udp sport 67 drop$/ { d = NR } /^add rule inet dcvm vm_to_vm .*accept$/ && !a { a = NR } END { exit !(d && d < a) }' <<<"$out" && r+="no-dhcp-offers "
+  ruleset_has 'add set bridge dcvm cut { type ifname; }' && ruleset_has 'add chain bridge dcvm input { type filter hook input priority -200; policy accept; }' &&
+    ruleset_has 'add rule bridge dcvm forward iifname @cut drop' && ruleset_has 'add rule bridge dcvm forward oifname @cut drop' &&
+    ruleset_has 'add rule bridge dcvm input iifname @cut drop' && ruleset_has 'flush chain bridge dcvm input' && ! ruleset_has 'flush set bridge dcvm cut' && r+="cut-kept "
+  out=$(vm_isolation_ruleset 52:54:00:aa:bb:cc <<<$'x 1001 0 52:54:00:00:00:01\ny 1002 0 52:54:00:00:00:02\n')
+  ! grep -q '^add element' <<<"$out" && grep -q '^flush set inet dcvm peers' <<<"$out" && r+="empty-sets "
+  if [ "$r" = "shared dup-in-neither pairs own-owner-only junk-dropped rules no-related-no-delete no-dhcp-offers cut-kept empty-sets " ]; then
+    log_test "PASS" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, no frames with the host's address or other Ethernet types between VMs, no DHCP offers between VMs before any accept, a set of cut-off ports a reload keeps, one atomic batch (#208)"
+  else
+    log_test "FAIL" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, no frames with the host's address or other Ethernet types between VMs, no DHCP offers between VMs before any accept, a set of cut-off ports a reload keeps, one atomic batch (#208)" "$r"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by refresh_vm_filters
+test_refresh_vm_filters() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "refresh of NIC filters (python3 not installed)"
+    return
+  fi
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/base/config/network"
+  r=$(
+    DCVM_STATE_DIR="$t/state" DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net NETWORK_SUBNET=10.10.10
+    registry_set a1 owner_uid=1001 owner=alice
+    registry_set a2 owner_uid=1001 owner=alice
+    registry_set a3 owner_uid=1001 owner=alice
+    registry_set b1 owner_uid=1002 owner=bob shared=1
+    printf 'VM_NAME="a2"\nIP="10.10.10.50"\n' >"$t/base/config/network/a2.conf"
+    nft_stub
+    virsh() {
+      local a=("$@") f=""
+      case "$1" in
+      net-dumpxml) echo "<network><name>datacenter-net</name><mac address='52:54:00:AA:BB:CC'/></network>" ;;
+      list) [ -z "${LIST_FAIL:-}" ] && printf 'a1\na2\na3\nb1\nother\n' ;;
+      domname) echo "$3" ;;
+      domiflist) [ "$3" != other ] && printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:%s\n' "$3" ;;
+      domstate) [ "$2" = a3 ] || { [ "$2" = a1 ] && [ -z "${A1_OFF:-}" ]; } && echo running || echo "shut off" ;;
+      dominfo) [ "$3" != b1 ] ;;
+      net-dhcp-leases) [ -z "${LEASE_FAIL:-}" ] && printf ' Expiry Time  MAC address  Protocol  IP address  Hostname  Client ID\n---\n%s' "${LEASES:-}" ;;
+      dumpxml)
+        # a3 has a filter already, with stale peers: no DHCP again, but its port is cut off while libvirt swaps the filter.
+        [ "${a[-1]}" != a3 ] || f="<target dev='vnet3'/><filterref filter='dcvm-private'><parameter name='DCVM_PEERS' value='ff:ff:ff:ff:ff:ff'/></filterref>"
+        [ -z "${HELD:-}" ] || [ "${a[-1]}" != a3 ] || f+="<link state='down'/>"
+        [ -z "${A1_PINNED:-}" ] || [ "${a[-1]}" != a1 ] || f="<filterref filter='dcvm-private'><parameter name='IP' value='10.10.10.23'/><parameter name='DCVM_PEERS' value='ff:ff:ff:ff:ff:ff'/></filterref>"
+        echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:${a[-1]}'/><source network='datacenter-net'/>$f</interface></devices></domain>"
+        ;;
+      update-device)
+        echo "virsh $*" >>"$t/log"
+        # Real virsh reads everything after -- as data: an option there is "unexpected data".
+        local after="$*"
+        after=${after#*-- }
+        [[ " $after " != *" --"* ]] || return 1
+        cp "$5" "$t/upd-$4$2"
+        [ -z "${KILL_UPDATE:-}" ] || [ "$2" != --live ] || kill -TERM "$BASHPID"
+        [ -z "${FAIL_UPDATE:-}" ]
+        ;;
+      domif-setlink) echo "$3 $4 $5" >>"$t/links" && echo "virsh $*" >>"$t/log" ;;
+      nwfilter-dumpxml) [ "$2" = dcvm-shared-arp ] && cat "$t/arp.xml" 2>/dev/null ;;
+      nwfilter-define) cp "$2" "$t/arp.xml" && echo "$2" >>"$t/defines" && echo "virsh $*" >>"$t/log" ;;
+      esac
+    }
+    refresh_vm_filters && echo ok
+    # A share redefines one filter, which libvirt swaps in without a gap; unchanged, it is left alone.
+    grep -q "<arp srcmacaddr='52:54:00:00:00:b1'/>" "$t/arp.xml" && [ "$(grep -c srcmacaddr "$t/arp.xml")" = 1 ] && echo shared-arp
+    ls "$t" | grep '^upd-' | tr '\n' ' '
+    echo
+    grep -q '"DCVM_PEERS" value="52:54:00:00:00:a2"' "$t/upd-a1--live" && grep -q '"DCVM_GW_MAC" value="52:54:00:aa:bb:cc"' "$t/upd-a1--config" && echo a1-peers
+    grep -q '"IP" value="10.10.10.50"' "$t/upd-a2--config" && echo a2-static
+    grep -q 'filter="dcvm-shared"' "$t/upd-b1--config" && echo b1-shared
+    # Down before update-device, down again once it put the link back up, up after the 5 s.
+    [ "$(awk '$1 == "a1" { printf "%s ", $3 }' "$t/links")" = "down down up " ] && echo a1-relinked
+    awk '/^nft -f / && !v { n = 1 } /^virsh (nwfilter-define|update-device)/ { v = 1 } END { exit !n }' "$t/log" && echo nft-first
+    grep -qF '52:54:00:00:00:a1 . 52:54:00:00:00:a2' "$t/nft" && grep -qF '52:54:00:00:00:a3 . 52:54:00:00:00:a1' "$t/nft" && echo nft-loaded
+    [ "$(stat -c %a "$t/isolation.nft")" = 600 ] && cmp -s "$t/nft" "$t/isolation.nft" && echo nft-file
+    a3_cut() { awk '/domif-setlink -- a3 / { printf "%s ", $NF } /update-device --live -- a3 / { printf "live " } /^nft add element bridge dcvm cut \{ "vnet3" \}$/ { printf "cut " } /^nft flush set bridge dcvm cut$/ { printf "flush " }' "$t/log"; }
+    # Flushed first: a port a killed run left cut off gets its network back.
+    [ "$(a3_cut)" = "flush cut live flush " ] && echo a3-cut-around-update
+    : >"$t/log"
+    : >"$t/links"
+    NFT_CUT_RC=1 A1_OFF=1 refresh_vm_filters >/dev/null 2>&1
+    [ "$(a3_cut)" = "flush cut down live up " ] && echo a3-link-without-table
+    rm -f "$t"/upd-*
+    : >"$t/links"
+    LEASES=' 2026-12-03 10:00:00  52:54:00:00:00:a1  ipv4  10.10.10.23/24  a1  -' refresh_vm_filters >/dev/null 2>&1
+    grep -q '"IP" value="10.10.10.23"' "$t/upd-a1--live" && ! grep -q CTRL_IP_LEARNING "$t/upd-a1--live" && grep -q CTRL_IP_LEARNING "$t/upd-a1--config" &&
+      [ "$(awk '$1 == "a1" { printf "%s ", $3 }' "$t/links")" = "down up " ] && echo a1-lease-no-relink
+    rm -f "$t"/upd-*
+    : >"$t/links"
+    A1_PINNED=1 LEASE_FAIL=1 refresh_vm_filters >/dev/null 2>&1
+    grep -q '"IP" value="10.10.10.23"' "$t/upd-a1--live" && ! grep -q CTRL_IP_LEARNING "$t/upd-a1--live" &&
+      [ "$(awk '$1 == "a1" { printf "%s ", $3 }' "$t/links")" = "down up " ] && echo a1-pin-kept
+    rm -f "$t"/upd-*
+    : >"$t/links"
+    A1_PINNED=1 refresh_vm_filters >/dev/null 2>&1
+    grep -q CTRL_IP_LEARNING "$t/upd-a1--live" && ! grep -q '"IP"' "$t/upd-a1--live" &&
+      [ "$(awk '$1 == "a1" { printf "%s ", $3 }' "$t/links")" = "down up " ] && echo a1-expired-pin-learns
+    rm -f "$t"/upd-*
+    cp "$t/isolation.nft" "$t/iso.before"
+    cp "$t/state/run/locks/nic-filters.done" "$t/done.before"
+    NFT_RC=1 A1_OFF=1 refresh_vm_filters 2>"$t/err" || echo nft-failed
+    [ -e "$t/upd-a3--live" ] && echo still-updated
+    cmp -s "$t/done.before" "$t/state/run/locks/nic-filters.done" && echo done-kept
+    cmp -s "$t/iso.before" "$t/isolation.nft" && [ ! -e "$t/isolation.nft.new" ] && echo nft-file-kept
+    grep -q "Could not load dcvm's nftables table" "$t/err" && echo nft-warned
+    [ "$(stat -c %a "$t/isolation.nft.failed")" = 600 ] && echo refused-kept
+    rm -f "$t"/upd-*
+    : >"$t/links"
+    HELD=1 A1_OFF=1 refresh_vm_filters >/dev/null 2>&1
+    [ -e "$t/upd-a3--live" ] && [ ! -s "$t/links" ] && echo held-link-kept
+    [ ! -e "$t/isolation.nft.failed" ] && echo refused-cleared
+    (NFT_CUT_RC=1 KILL_UPDATE=1 A1_OFF=1 refresh_vm_filters >/dev/null 2>&1)
+    [ $? = 143 ] && [ "$(tr '\n' ' ' <"$t/links")" = "a3 52:54:00:00:00:a3 down a3 52:54:00:00:00:a3 up " ] && echo up-after-term
+    : >"$t/log"
+    (KILL_UPDATE=1 A1_OFF=1 refresh_vm_filters >/dev/null 2>&1)
+    [ $? = 143 ] && [ "$(a3_cut)" = "flush cut live flush " ] && [ "$(tail -1 "$t/log")" = "nft flush set bridge dcvm cut" ] && echo cut-undone-after-term
+    rm -f "$t"/upd-*
+    FAIL_UPDATE=1
+    : >"$t/log"
+    ! A1_OFF=1 refresh_vm_filters 2>/dev/null && [ "$(a3_cut)" = "flush cut live flush " ] && echo cut-undone-after-failure
+    refresh_vm_filters || echo failed
+    ls "$t/state/run/locks/nic-filters" >/dev/null && echo locked
+    [ "$(grep -c . "$t/defines")" = 1 ] && echo arp-unchanged
+    : >"$t/log"
+    LIST_FAIL=1 refresh_vm_filters 2>/dev/null
+    ! grep -q '^nft -f' "$t/log" && echo no-nft-partial-list
+  )
+  # b1 fails too in the second run, but it is "gone" (dominfo fails): only a1, a2 and a3 count.
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok shared-arp upd-a1--config upd-a1--live upd-a2--config upd-a3--config upd-a3--live upd-b1--config  a1-peers a2-static b1-shared a1-relinked nft-first nft-loaded nft-file a3-cut-around-update a3-link-without-table a1-lease-no-relink a1-pin-kept a1-expired-pin-learns nft-failed still-updated done-kept nft-file-kept nft-warned refused-kept held-link-kept refused-cleared up-after-term cut-undone-after-term cut-undone-after-failure failed locked arp-unchanged no-nft-partial-list " ]; then
+    log_test "PASS" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only), updates saved and running NICs of every dcvm VM under one lock with the port cut off in dcvm's bridge table while libvirt swaps a running NIC's filter (the link down without the table; a link already down stays down; a failed or interrupted run undoes both), pins a running DHCP guest's first filter to its lease and keeps that pin while the lease lasts (it asks DHCP again only without a lease), and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)"
+  else
+    log_test "FAIL" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only), updates saved and running NICs of every dcvm VM under one lock with the port cut off in dcvm's bridge table while libvirt swaps a running NIC's filter (the link down without the table; a link already down stays down; a failed or interrupted run undoes both), pins a running DHCP guest's first filter to its lease and keeps that pin while the lease lasts (it asks DHCP again only without a lease), and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by refresh_vm_filters
+test_refresh_vm_filters_own_vm_and_merge() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "filter refresh judges the caller's VM (python3 not installed)"
+    return
+  fi
+  local t r=""
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t/state" DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net NETWORK_SUBNET=10.10.10 DCVM_CALLER_ROLE=root
+    registry_set a1 owner_uid=1001 owner=alice
+    registry_set b1 owner_uid=1002 owner=bob
+    nft_stub
+    virsh() {
+      local a=("$@")
+      case "$1" in
+      net-dumpxml) echo "<network><mac address='52:54:00:AA:BB:CC'/></network>" ;;
+      list)
+        echo list >>"$t/lists"
+        [ -z "${SLOW:-}" ] || sleep 2
+        printf 'a1\nb1\n'
+        ;;
+      domname) [ "$3" != "${FAIL_NAME:-}" ] && echo "$3" ;;
+      domiflist) printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:%s\n' "$3" ;;
+      domstate) echo "shut off" ;;
+      dominfo) : ;;
+      dumpxml) echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:${a[-1]}'/><source network='datacenter-net'/></interface></devices></domain>" ;;
+      update-device) [ "$4" != "${FAIL_UPDATE:-}" ] ;;
+      esac
+    }
+    FAIL_UPDATE=b1 refresh_vm_filters a1 2>"$t/err" && grep -q 'network filters of: b1 ' "$t/err" && echo own-ok
+    FAIL_UPDATE=b1 refresh_vm_filters b1 2>/dev/null || echo own-fails
+    FAIL_UPDATE=b1 refresh_vm_filters 2>/dev/null || echo all-fails
+    FAIL_UPDATE=b1 DCVM_CALLER_ROLE=user refresh_vm_filters a1 2>"$t/err" && grep -q 'some other VMs' "$t/err" && ! grep -q b1 "$t/err" && echo user-unnamed
+    : >"$t/log"
+    FAIL_NAME=b1 refresh_vm_filters 2>"$t/err" || echo noname-fails
+    ! grep -q '^nft -f' "$t/log" && grep -q "Could not load dcvm's nftables table" "$t/err" && echo noname-no-nft
+    FAIL_NAME=a1 refresh_vm_filters a1 2>/dev/null || echo own-noname-fails
+    # Two refreshes queued behind a running one: the first reads after them, the second reuses its result.
+    rm -f "$t/lists"
+    (SLOW=1 refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    for _ in $(seq 50); do [ -s "$t/lists" ] && break || sleep 0.1; done
+    (refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    (refresh_vm_filters b1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    wait
+    [ "$(wc -l <"$t/lists")" -eq 2 ] && [ "$(grep -c ok "$t/rcs")" -eq 3 ] && echo merged
+    # b1 fails in every run: refreshes of a1 queued behind one still merge.
+    flock() {
+      [ "$1" != -w ] || echo "$2" >>"$t/waits"
+      command flock "$@"
+    }
+    rm -f "$t/lists" "$t/rcs"
+    (SLOW=1 FAIL_UPDATE=b1 refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    for _ in $(seq 50); do [ -s "$t/lists" ] && break || sleep 0.1; done
+    (FAIL_UPDATE=b1 refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    (FAIL_UPDATE=b1 refresh_vm_filters a1 >/dev/null 2>&1 && echo ok >>"$t/rcs") &
+    wait
+    [ "$(wc -l <"$t/lists")" -eq 2 ] && [ "$(grep -c ok "$t/rcs")" -eq 3 ] && echo merged-past-failure
+    awk '$1 < 600 { bad = 1 } END { exit bad || !NR }' "$t/waits" && echo long-wait
+    # A later run that failed b1 serves a waiter for a1 (with the warning), but not one for b1 or for all VMs.
+    l="$t/state/run/locks"
+    rm -f "$t/lists"
+    echo 9 >"$l/nic-filters.run" && echo "99 b1" >"$l/nic-filters.done"
+    FAIL_UPDATE=b1 refresh_vm_filters a1 2>"$t/err" && [ ! -e "$t/lists" ] && grep -q 'network filters of: b1 ' "$t/err" && echo skip-warns
+    FAIL_UPDATE=b1 refresh_vm_filters b1 2>/dev/null
+    [ -e "$t/lists" ] && echo own-failed-runs
+    rm -f "$t/lists"
+    echo "99 b1" >"$l/nic-filters.done"
+    FAIL_UPDATE=b1 refresh_vm_filters 2>/dev/null
+    [ -e "$t/lists" ] && echo all-runs
+    rm -f "$t/lists"
+    echo 9 >"$l/nic-filters.run" && echo "99 0f8fad5b-d9cb-469f-a165-70867728950e" >"$l/nic-filters.done"
+    refresh_vm_filters a1 >/dev/null 2>&1
+    [ -e "$t/lists" ] && echo uuid-runs
+    # The caller's VM got its filter: create's "it has no network" warning would be wrong.
+    NFT_RC=1 refresh_vm_filters a1 2>"$t/err" && grep -q "Could not load dcvm's nftables table" "$t/err" && echo own-ok-nft-failed
+  )
+  grep -qF 'refresh_vm_filters "$VM_NAME" ||' "$SCRIPT_DIR/../core/create-vm.sh" && grep -qF 'refresh_vm_filters "$VM_NAME" ||' "$SCRIPT_DIR/../core/custom-iso.sh" &&
+    grep -qF 'refresh_vm_filters "$vm_name" ||' "$SCRIPT_DIR/../storage/backup.sh" && r+=" callers"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "own-ok own-fails all-fails user-unnamed noname-fails noname-no-nft own-noname-fails merged merged-past-failure long-wait skip-warns own-failed-runs all-runs uuid-runs own-ok-nft-failed callers " ]; then
+    log_test "PASS" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), refreshes queued behind a running one merge even while another VM keeps failing, and the lock wait is long (#238)"
+  else
+    log_test "FAIL" "filter refresh: create, restore and share judge only their own VM and name the others in a warning (not to users), refreshes queued behind a running one merge even while another VM keeps failing, and the lock wait is long (#238)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs are called by the code under test
+test_forward_ip_reservation() {
+  local t r="" out pf="$SCRIPT_DIR/../network/port-forward.sh" post="$SCRIPT_DIR/../installation/post-update.sh"
+  local host="<host mac='52:54:00:00:00:0a' ip='10.10.10.5'/>"
+  t=$(mktemp -d)
+  mkdir -p "$t/config/network"
+  printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\nweb 10.10.10.5 2221 8081\ngone 10.10.10.7 2223 8083\ntaken 10.10.10.8 2224 8084\n' >"$t/port-mappings.txt"
+  res() {
+    (
+      DATACENTER_BASE="$t" NETWORK_NAME=net NETWORK_SUBNET=10.10.10
+      get_vm_mac() { case "$1" in web) echo 52:54:00:00:00:0A ;; db) echo 52:54:00:00:00:0b ;; esac }
+      virsh() {
+        echo "virsh $*" >>"$t/calls"
+        case "$1" in
+        net-dumpxml) cat "$t/net.xml" 2>/dev/null ;;
+        net-update) [ "$*" != "${FAIL:-}" ] ;;
+        esac
+      }
+      eval "$1"
+    ) 2>&1
+  }
+  res 'reserve_forward_ip web 10.10.10.5' >/dev/null && [ "$(cat "$t/calls")" = "$(printf '%s\n' "virsh net-dumpxml --inactive -- net" \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --config" \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --live" \
+    "virsh net-update net add ip-dhcp-host $host --config" "virsh net-update net add ip-dhcp-host $host --live")" ] && r+="reserved "
+  : >"$t/calls"
+  printf "<network>\n  <ip>\n    <dhcp>\n      %s\n      <host mac='52:54:00:00:00:0b' ip='10.10.10.6'/>\n    </dhcp>\n  </ip>\n</network>\n" "$host" >"$t/net.xml"
+  res 'reserve_forward_ip web 10.10.10.5' >/dev/null && [ "$(cat "$t/calls")" = "virsh net-dumpxml --inactive -- net" ] && r+="kept "
+  rm -f "$t/net.xml" "$t/calls"
+  ! res "FAIL=\"net-update net add ip-dhcp-host $host --config\" reserve_forward_ip web 10.10.10.5" >/dev/null && r+="refused "
+  : >"$t/calls"
+  echo 'IP="10.10.10.5"' >"$t/config/network/web.conf"
+  res 'reserve_forward_ip web 10.10.10.5 && release_forward_ip web' >/dev/null && [ ! -s "$t/calls" ] && r+="static-untouched "
+  rm -f "$t/config/network/web.conf"
+  res 'release_forward_ip web' >/dev/null && [ "$(cat "$t/calls")" = "$(printf '%s\n' \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --config" \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --live")" ] && r+="released "
+  printf "<network><ip><dhcp>\n<host mac='52:54:00:00:00:0b' ip='10.10.10.6'/>\n</dhcp></ip></network>\n" >"$t/net.xml"
+  res 'ip_held_by_other_vm 10.10.10.6 web' >/dev/null && ! res 'ip_held_by_other_vm 10.10.10.6 db' >/dev/null &&
+    ! res 'ip_held_by_other_vm 10.10.10.60 web' >/dev/null && r+="held "
+  : >"$t/calls"
+  ! out=$(
+    source "$pf"
+    reserve_forward_ip() { return 1; }
+    iptables() { echo "iptables $*" >>"$t/calls"; }
+    setup_vm_forwarding web 10.10.10.5 2221 8081 192.0.2.1 2>&1
+  ) && [ ! -s "$t/calls" ] && grep -q 'Could not reserve 10.10.10.5' <<<"$out" && r+="no-forward-unreserved "
+  (
+    source "$pf"
+    is_vm_in_network() { :; }
+    lock_port_mappings() { :; }
+    get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+    drop_port_mapping() { :; }
+    cleanup_port_forwarding_for_vm() { :; }
+    release_forward_ip() { echo "release $1" >>"$t/calls"; }
+    cmd_remove web
+  ) >/dev/null 2>&1
+  grep -qx 'release web' "$t/calls" && r+="remove-releases "
+  : >"$t/calls"
+  out=$(
+    eval "$(sed -n '/^reserve_forwarded_ips()/,/^}/p' "$post")"
+    NETWORK_NAME=net NETWORK_SUBNET=10.10.10
+    lock_port_mappings() { :; }
+    get_port_mappings_file() { echo "$t/port-mappings.txt"; }
+    check_vm_exists() { [ "$1" != gone ]; }
+    ip_held_by_other_vm() { [ "$1" = 10.10.10.8 ]; }
+    reserve_forward_ip() { echo "reserve $*" >>"$t/calls"; }
+    reserve_forwarded_ips 2>&1
+  )
+  [ "$(cat "$t/calls")" = "reserve web 10.10.10.5" ] && grep -q "taken's port forward leads to 10.10.10.8" <<<"$out" && r+="upgrade "
+  if [ "$r" = "reserved kept refused static-untouched released held no-forward-unreserved remove-releases upgrade " ]; then
+    log_test "PASS" "a forwarded VM's address is reserved in DHCP (not a --ip VM's, which has its own), no forward without it, released with the forwards; self-update reserves existing forwards; other VMs' reservations count as taken (#219)"
+  else
+    log_test "FAIL" "a forwarded VM's address is reserved in DHCP (not a --ip VM's, which has its own), no forward without it, released with the forwards; self-update reserves existing forwards; other VMs' reservations count as taken (#219)" "$r; $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016,SC2034,SC2317 # globals read by the bridge functions; stubs
+test_bridge_netfilter_hook() {
+  local t r
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/sd" "$t/net/virbr-dc/bridge" "$t/hooks" "$t/udev"
+  printf '#!/bin/sh\necho "modprobe $*" >>"%s/calls"\nmkdir -p "%s/br"\nfor k in iptables ip6tables arptables; do echo 1 >"%s/br/bridge-nf-call-$k"; done\n' "$t" "$t" "$t" >"$t/bin/modprobe"
+  printf '#!/bin/sh\necho "sysctl $*" >>"%s/calls"\n' "$t" >"$t/sd/systemd-sysctl"
+  printf '#!/bin/sh\necho "udevadm $*" >>"%s/calls"\n' "$t" >"$t/bin/udevadm"
+  printf '#!/bin/sh\necho "systemctl $*" >>"%s/calls"\n' "$t" >"$t/bin/systemctl"
+  printf '#!/bin/sh\necho "nft $*" >>"%s/calls"\n[ "$1" != list ]\n' "$t" >"$t/bin/nft"
+  chmod +x "$t/bin/modprobe" "$t/sd/systemd-sysctl" "$t/bin/udevadm" "$t/bin/systemctl" "$t/bin/nft"
+  echo 'add table inet dcvm' >"$t/isolation.nft"
+  chmod 644 "$t/isolation.nft"
+  r=$(
+    PATH="$t/bin:$PATH" DCVM_NET_HOOK="$t/hooks/network" DCVM_BRIDGE_RULE="$t/udev/90-dcvm-bridge.rules" DCVM_BRIDGE_SCRIPT="$t/dcvm/bridge-netfilter" BRIDGE_NAME=virbr-dc
+    DCVM_ISOLATION_NFT="$t/isolation.nft" DCVM_NFT_DROPIN="$t/dropin/dcvm.conf" DCVM_NFT_FLUSHED="$t/run/nftables-flushed"
+    s="$t/dcvm/bridge-netfilter"
+    flag() { cat "$t/net/virbr-dc/bridge/nf_call_iptables" 2>/dev/null; }
+    # Not root here: the user running the test stands in for root.
+    install() { command install "${@/#root/$(id -u)}"; }
+    find() { command find "${@/#root/$(id -u)}"; }
+    # The script's paths moved under $t: a test run as root must never touch the host's bridges.
+    eval "real_$(declare -f bridge_hook_script)"
+    bridge_hook_script() {
+      real_bridge_hook_script | sed -e "s#/proc/sys/net/bridge#$t/br#g; s#/sys/class/net/#$t/net/#g" \
+        -e "s#/usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl#$t/sd/systemd-sysctl#"
+    }
+    eval "$(declare -f bridge_filtering_on | sed -e "s#/proc/sys/net/bridge#$t/br#g; s#/sys/class/net/#$t/net/#g")"
+    [ "$(DCVM_BRIDGE_SCRIPT=/etc/dcvm/bridge-netfilter bridge_rule | tail -1)" = 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="virbr-dc", RUN+="/bin/sh /etc/dcvm/bridge-netfilter"' ] && echo rule
+    ! real_bridge_hook_script | grep -qF '$1' && real_bridge_hook_script | grep -q '/sys/class/net/virbr-dc/bridge/nf_call_iptables' &&
+      DCVM_ISOLATION_NFT=/etc/dcvm/isolation.nft real_bridge_hook_script | grep -qxF '[ ! -f /etc/dcvm/isolation.nft ] || nft -f /etc/dcvm/isolation.nft 2>/dev/null' && echo real-paths
+    enable_bridge_filtering >/dev/null 2>&1
+    [ "$(cat "$t/udev/90-dcvm-bridge.rules")" = "$(bridge_rule)" ] && [ "$(cat "$s")" = "$(bridge_hook_script)" ] &&
+      [ "$(stat -c %a "$t/dcvm" "$s" | tr '\n' ' ')" = "755 644 " ] && bridge_script_safe && echo installed
+    bridge_filtering_on && echo on
+    # The table is in before the bridge hands its VMs' traffic to iptables.
+    awk -v l="[ ! -f $t/isolation.nft ] || nft -f $t/isolation.nft 2>/dev/null" '$0 == l { n = NR } /nf_call_iptables && break/ { f = NR } END { exit !(n && f && n < f) }' "$s" && echo table-first
+    # dcvm's tables at once; dcvm-boot.service then restarts libvirt and waits for its rules before the port forwards.
+    restore="/bin/sh -c 'nft list table inet dcvm >/dev/null 2>&1 && nft list table bridge dcvm >/dev/null 2>&1 && exit 0; nft -f $t/isolation.nft; [ \"\$\$(systemctl is-system-running)\" = stopping ] || { mkdir -p $t/run; touch $t/run/nftables-flushed; systemctl --no-block start dcvm-boot.service; }'"
+    [ "$(grep '^Exec' "$t/dropin/dcvm.conf" | tr '\n' '|')" = "ExecStartPost=-$restore|ExecReload=-$restore|ExecStopPost=-$restore|" ] && echo dropin
+    # As systemd runs it ($$ is $); not while the host shuts down.
+    mkdir "$t/sc"
+    printf '#!/bin/sh\n[ "$1" != is-system-running ] || { echo "$STATE"; exit 1; }\necho "$*" >>"%s/restarts"\n' "$t" >"$t/sc/systemctl"
+    printf '#!/bin/sh\necho "$*" >>"%s/nftcalls"\n[ "$1" != list ] || [ -n "$TABLES" ]\n' "$t" >"$t/sc/nft"
+    chmod +x "$t/sc/systemctl" "$t/sc/nft"
+    cmd=$(sed -n "s/^ExecStopPost=-\/bin\/sh -c '\(.*\)'$/\1/p" "$t/dropin/dcvm.conf")
+    # Fedora's start flushes nothing: with dcvm's tables still there, an idle virtnwfilterd is left asleep.
+    TABLES=1 STATE=degraded PATH="$t/sc:$PATH" sh -c "${cmd//\$\$/\$}" && ! grep -q '^-f' "$t/nftcalls" && [ ! -e "$t/run" ] && [ ! -e "$t/restarts" ] && echo unflushed-kept
+    TABLES='' STATE=stopping PATH="$t/sc:$PATH" sh -c "${cmd//\$\$/\$}" && [ ! -e "$t/run" ] && TABLES='' STATE=degraded PATH="$t/sc:$PATH" sh -c "${cmd//\$\$/\$}" &&
+      [ "$(cat "$t/restarts")" = "--no-block start dcvm-boot.service" ] && [ -f "$t/run/nftables-flushed" ] && [ "$(grep -c "^-f $t/isolation.nft$" "$t/nftcalls")" = 2 ] && echo restarts-libvirt
+    [ -z "$(ls -A "$t/hooks")" ] && echo no-libvirt-hook
+    [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables" "$t/br/bridge-nf-call-ip6tables" "$t/br/bridge-nf-call-arptables" | tr -d '\n')" = 000 ] &&
+      [ "$(tr '\n' ' ' <"$t/calls")" = "udevadm control --reload systemctl daemon-reload modprobe br_netfilter sysctl --prefix=/net/bridge nft -f $t/isolation.nft " ] && echo own-bridge-only
+    # Loaded before (docker): the global values are someone else's.
+    echo 1 >"$t/br/bridge-nf-call-iptables"
+    echo 0 >"$t/net/virbr-dc/bridge/nf_call_iptables"
+    : >"$t/calls"
+    sh "$s" && [ "$(flag)" = 1 ] && [ "$(cat "$t/br/bridge-nf-call-iptables")" = 1 ] && [ "$(cat "$t/calls")" = "nft -f $t/isolation.nft" ] && echo others-kept
+    rm -r "$t/net/virbr-dc/bridge"
+    { sleep 1 && mkdir "$t/net/virbr-dc/bridge"; } &
+    sh "$s"
+    wait
+    [ "$(flag)" = 1 ] && echo late-sysfs
+    chmod 775 "$t/dcvm"
+    bridge_script_safe || echo writable-refused
+    bridge_filtering_on || echo writable-off
+    enable_bridge_filtering >/dev/null 2>&1
+    [ "$(stat -c %a "$t/dcvm")" = 755 ] && bridge_script_safe && echo mode-fixed
+    chmod 664 "$t/isolation.nft"
+    bridge_script_safe || echo nft-writable-refused
+    enable_bridge_filtering >/dev/null 2>&1
+    [ ! -e "$t/isolation.nft" ] && bridge_filtering_on && echo nft-writable-removed
+    rm "$t/dropin/dcvm.conf"
+    bridge_filtering_on || echo no-dropin-off
+    mv "$s" "$s.real" && ln -s "$s.real" "$s"
+    bridge_script_safe || echo link-refused
+    bridge_filtering_on || echo link-off
+    { bridge_filtering_on || enable_bridge_filtering; } >/dev/null 2>&1 && [ ! -L "$s" ] && bridge_filtering_on && echo link-fixed
+    echo '#!/bin/sh' >"$t/hooks/network"
+    mkdir "$t/hooks/network.d"
+    printf '#!/bin/sh\n# dcvm: old\n' >"$t/hooks/network.d/dcvm"
+    : >"$t/isolation.nft"
+    : >"$t/calls"
+    BRIDGE_NAME=dcvm-test-no-bridge remove_bridge_hook
+    [ ! -e "$t/udev/90-dcvm-bridge.rules" ] && [ ! -e "$s" ] && [ ! -e "$t/hooks/network.d/dcvm" ] && [ "$(cat "$t/hooks/network")" = '#!/bin/sh' ] &&
+      [ ! -e "$t/isolation.nft" ] && [ ! -e "$t/dropin" ] && grep -qx 'nft delete table bridge dcvm' "$t/calls" && grep -qx 'systemctl daemon-reload' "$t/calls" && echo removed-admin-kept
+    printf '#!/bin/sh\n# dcvm: old\n' >"$t/hooks/network"
+    remove_rc_net_hook
+    [ ! -e "$t/hooks/network" ] && echo rc-hook-removed
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "rule real-paths installed on table-first dropin unflushed-kept restarts-libvirt no-libvirt-hook own-bridge-only others-kept late-sysfs writable-refused writable-off mode-fixed nft-writable-refused nft-writable-removed no-dropin-off link-refused link-off link-fixed removed-admin-kept rc-hook-removed " ]; then
+    log_test "PASS" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again after a start, reload or stop that removed them, then marks the flush and starts dcvm-boot.service (not at shutdown); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)"
+  else
+    log_test "FAIL" "bridge netfilter: a udev rule turns iptables on for dcvm's bridge only, from a script only root can change (doctor's check fails otherwise) that loads dcvm's nftables tables first, and nftables.service loads them again after a start, reload or stop that removed them, then marks the flush and starts dcvm-boot.service (not at shutdown); the global switches go back off only when dcvm loaded the module; removal keeps an admin's libvirt hook (#220, #208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_remove_bridge_hook_flag() {
+  if [ ! -d /sys/class/net ]; then
+    log_test "SKIP" "removing dcvm's bridge rule turns the bridge's iptables flag back off (no /sys/class/net)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  mkdir -p "$t/br/bridge" "$t/dropin"
+  echo 1 >"$t/br/bridge/nf_call_iptables"
+  r=$(
+    nft_stub
+    systemctl() { echo "systemctl $*" >>"$t/log"; }
+    : >"$t/isolation.nft"
+    : >"$t/isolation.nft.failed"
+    : >"$t/dropin/dcvm.conf"
+    echo table >"$t/nft-inet-dcvm"
+    echo table >"$t/nft-bridge-dcvm"
+    # /sys/class/net/../../.. is /, so the flag lives under $t and no host bridge is touched.
+    BRIDGE_NAME="../../..$t/br" DCVM_NET_HOOK="$t/network" DCVM_BRIDGE_RULE="$t/rule" DCVM_BRIDGE_SCRIPT="$t/script" remove_bridge_hook
+    [ "$(cat "$t/br/bridge/nf_call_iptables")" = 0 ] && echo flag-off
+    grep -qx 'nft delete table inet dcvm' "$t/log" && grep -qx 'nft delete table bridge dcvm' "$t/log" && [ ! -e "$t/nft-inet-dcvm" ] && echo tables-deleted
+    [ ! -e "$t/isolation.nft" ] && [ ! -e "$t/isolation.nft.failed" ] && [ ! -e "$t/dropin" ] && grep -qx 'systemctl daemon-reload' "$t/log" && echo files-removed
+    nft() { [ "$1" != list ] || echo table; }
+    remove_isolation_tables || echo still-there
+    # Revert must not stop on a host that never had nft.
+    (
+      command_exists() { [ "$1" != nft ]; }
+      remove_isolation_tables
+    ) && echo no-nft-ok
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "flag-off tables-deleted files-removed still-there no-nft-ok " ]; then
+    log_test "PASS" "removing dcvm's bridge rule (uninstall, revert) turns the bridge's iptables flag back off and deletes dcvm's nftables tables, their file and the nftables.service drop-in (#220, #208)"
+  else
+    log_test "FAIL" "removing dcvm's bridge rule (uninstall, revert) turns the bridge's iptables flag back off and deletes dcvm's nftables tables, their file and the nftables.service drop-in (#220, #208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by setup_vm_isolation
+test_isolation_prerequisites() {
+  local r
+  r=$(
+    distro_family() { echo fedora; }
+    bridge_filtering_on() { echo bridge; }
+    define_vm_filters() { echo define; }
+    refresh_vm_filters() { echo refresh; }
+    use_iptables_backend() { :; }
+    virsh() { [ "$1" = nwfilter-list ] && printf ' UUID   Name\n---\n 1   %s\n' "${FILTERS:-allow-arp}"; }
+    # Without nft the filters still go on: only the tables wait for it.
+    command_exists() { [ "$1" != nft ] && { [ "$1" != ebtables ] || [ -n "${EBT:-}" ]; }; }
+    out=$(setup_vm_isolation 2>&1) || echo "refused: $out"
+    out=$(FILTERS=clean-traffic setup_vm_isolation 2>&1) || echo "refused: $out"
+    FILTERS=clean-traffic EBT=1 setup_vm_isolation 2>&1
+  )
+  if [ "$(grep -c '^refused: .*VM isolation needs' <<<"$r")" = 2 ] && grep -q 'needs libvirt-daemon-config-nwfilter iptables-nft:' <<<"$r" &&
+    grep -q '^refused: .*needs iptables-nft:' <<<"$r" && ! grep -q nftables <<<"$r" && [ "$(grep -vc '^refused' <<<"$r")" = 3 ] && [ "$(tail -3 <<<"$r" | tr '\n' ' ')" = "bridge define refresh " ]; then
+    log_test "PASS" "VM isolation changes nothing and names the packages when libvirt's clean-traffic filter or ebtables is missing (#221)"
+  else
+    log_test "FAIL" "VM isolation changes nothing and names the packages when libvirt's clean-traffic filter or ebtables is missing (#221)" "$(tr '\n' '|' <<<"$r")"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by the pre-revert functions
+test_pre_revert_filters() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "pre-revert takes the filters off (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t/state"
+    eval "$(sed -n '/^strip_dcvm_filterrefs()/,/^}/p; /^remove_vm_filters()/,/^}/p' "$SCRIPT_DIR/../installation/pre-revert.sh")"
+    get_vm_state() { [ "$1" = a1 ] && echo running || echo "shut off"; }
+    check_vm_exists() { :; }
+    virsh() {
+      local after="$*"
+      case "$1" in
+      list) [ -z "${LISTFAIL:-}" ] && printf 'a1\nb1\n' ;;
+      dumpxml)
+        printf "<domain>\n  <devices>\n    <interface type='network'>\n      <mac address='52:54:00:00:00:%s'/>\n      <source network='datacenter-net'/>\n      <filterref filter='dcvm-private'>\n        <parameter name='DCVM_PEERS' value='52:54:00:00:00:a1'/>\n      </filterref>\n    </interface>\n    <interface type='network'>\n      <source network='other'/>\n    </interface>\n  </devices>\n</domain>\n" "${*: -1}"
+        ;;
+      update-device)
+        after=${after#*-- }
+        [[ " $after " != *" --"* ]] || return 1
+        cp "$5" "$t/upd-$4$2"
+        [ -z "${FAIL:-}" ]
+        ;;
+      nwfilter-undefine) echo "$2" >>"$t/undef" ;;
+      esac
+    }
+    remove_vm_filters && echo ok
+    ls "$t" | grep '^upd-' | tr '\n' ' '
+    echo
+    ! grep -q filterref "$t"/upd-* && grep -q 'address="52:54:00:00:00:a1"' "$t/upd-a1--live" && grep -q 'network="datacenter-net"' "$t/upd-b1--config" &&
+      [ "$(cat "$t"/upd-* | grep -c .)" = 3 ] && ! grep -q 'network="other"' "$t"/upd-* && echo stripped
+    [ "$(tr '\n' ' ' <"$t/undef")" = "dcvm-private dcvm-shared dcvm-base dcvm-shared-arp dcvm-private-arp dcvm-mac dcvm-hairpin dcvm-new " ] && echo undefined
+    rm -f "$t"/upd-* "$t/undef"
+    FAIL=1 remove_vm_filters || echo failed
+    [ ! -e "$t/undef" ] && echo filters-kept
+    LISTFAIL=1 remove_vm_filters || { exec {fd}>>"$t/state/run/locks/nic-filters" && flock -n "$fd" && echo lock-freed; }
+    load_dcvm_config() { :; }
+    remove_vm_filters() { echo strip >>"$t/order"; }
+    remove_bridge_hook() { echo hook >>"$t/order"; }
+    remove_nwfilter_selinux() { echo selinux >>"$t/order"; }
+    remove_isolation_tables() { echo tables >>"$t/order" && [ -z "${TABLES_STAY:-}" ]; }
+    : >"$t/conf"
+    body=$(sed -n '/^if \[ -f \/etc\/dcvm-install.conf \]; then$/,/^fi$/p' "$SCRIPT_DIR/../installation/pre-revert.sh" | sed "s#/etc/dcvm-install.conf#$t/conf#")
+    (eval "$body") >/dev/null 2>&1 && [ "$(tr '\n' ' ' <"$t/order")" = "tables strip hook selinux " ] && echo tables-strip-hook
+    rm -f "$t/order"
+    out=$(TABLES_STAY=1 && eval "$body" 2>&1)
+    # Left loaded, 0.9 VMs' traffic would meet tables that don't know their MACs.
+    [ $? = 1 ] && [ "$(cat "$t/order")" = tables ] && grep -q 'nft delete table inet dcvm' <<<"$out" && echo tables-stay-stops
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok upd-a1--config upd-a1--live upd-b1--config  stripped undefined failed filters-kept lock-freed tables-strip-hook tables-stay-stops " ]; then
+    log_test "PASS" "pre-revert deletes dcvm's nftables tables (stops if they stay, #208) and the SELinux module, takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222); a failed VM list frees the filter lock (#213)"
+  else
+    log_test "FAIL" "pre-revert deletes dcvm's nftables tables (stops if they stay, #208) and the SELinux module, takes dcvm's filter off every VM's saved and running NICs, then undefines the filters; a refused update keeps them (#222); a failed VM list frees the filter lock (#213)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_post_update_keeps_protected_vms() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t/state"
+    eval "$(sed -n '/^keep_protected_vms()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
+    for from in 1.0.0 0.9.13; do
+      registry_set a protected=1 expires=1
+      registry_set b protected=0 expires=1
+      registry_set c protected=1 expires=4102444800
+      keep_protected_vms "$from" 2>&1
+      echo "$from a=$(registry_get a expires) b=$(registry_get b expires) c=$(registry_get c expires)"
+    done
+  )
+  if grep -qx '1.0.0 a=1 b=1 c=4102444800' <<<"$r" && grep -qx '0.9.13 a= b=1 c=' <<<"$r" && [ "$(grep -c 'kept [ac]: protected' <<<"$r")" = 2 ]; then
+    log_test "PASS" "post-update from 0.9 removes the expiry of protected VMs, so 1.0's reaper keeps them as 0.9 did (#206, #213)"
+  else
+    log_test "FAIL" "post-update from 0.9 removes the expiry of protected VMs, so 1.0's reaper keeps them as 0.9 did (#206, #213)" "$(tr '\n' '|' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016,SC2034,SC2317 # stubs; globals read by the code under test
+test_post_update_from_0_9_10() {
+  local t r="" post="$SCRIPT_DIR/../installation/post-update.sh"
+  local old='-A PREROUTING -p tcp -m tcp --dport 2221 -j DNAT --to-destination 10.10.10.5:22'
+  local new='-A PREROUTING ! -i virbr-dc -p tcp -m addrtype --dst-type LOCAL -m tcp --dport 2221 -j DNAT --to-destination 10.10.10.5:22'
+  t=$(mktemp -d)
+  mkdir -p "$t/installation" "$t/network" "$t/base/vms/web/cloud-init"
+  printf '#!/bin/sh\necho "ports $*" >>"%s/calls"\n' "$t" >"$t/network/port-forward.sh"
+  chmod +x "$t/network/port-forward.sh"
+  printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\nweb 10.10.10.5 2221 8081\n' >"$t/map"
+  ports() {
+    : >"$t/calls"
+    (
+      eval "$(sed -n '/^replace_old_port_rules()/,/^}/p' "$post")"
+      SCRIPT_DIR="$t/installation" NETWORK_SUBNET=10.10.10 MAP=$1
+      get_port_mappings_file() { echo "$MAP"; }
+      iptables() { printf '%s\n' '-P PREROUTING ACCEPT' "$RULE"; }
+      RULE=$2 replace_old_port_rules
+    ) >/dev/null 2>&1
+    cat "$t/calls"
+  }
+  [ "$(ports "$t/map" "$old")" = "ports apply" ] && [ -z "$(ports "$t/map" "$new")" ] && [ -z "$(ports "$t/none" "$old")" ] && r+="ports "
+  chmod 755 "$t/base/vms" "$t/base/vms/web/cloud-init"
+  : >"$t/base/vms/web/web-disk.qcow2"
+  chmod 644 "$t/base/vms/web/web-disk.qcow2"
+  (DATACENTER_BASE="$t/base" && close_vm_permissions) 2>/dev/null
+  [ "$(stat -c %a "$t/base/vms" "$t/base/vms/web/cloud-init" "$t/base/vms/web/web-disk.qcow2" | tr '\n' ' ')" = "711 700 600 " ] &&
+    grep -qx '  close_vm_permissions' "$post" && grep -qx '    close_vm_permissions' "$SCRIPT_DIR/doctor.sh" && r+="permissions "
+  grep -A1 '^  replace_old_port_rules$' "$post" | grep -qx '  reserve_forwarded_ips' && r+="order "
+  if [ "$r" = "ports permissions order " ]; then
+    log_test "PASS" "self-update replaces port forward rules from 0.9.10 and older (no LOCAL match) with ports apply, and closes the VM files older installers left open, as doctor --fix does (#213)"
+  else
+    log_test "FAIL" "self-update replaces port forward rules from 0.9.10 and older (no LOCAL match) with ports apply, and closes the VM files older installers left open, as doctor --fix does (#213)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs are called by the code under test
+test_isolation_packages_and_refusal() {
+  local t r="" out rc ts=20260101_120000
+  t=$(mktemp -d)
+  out=$(
+    exec 2>&1
+    unset DEBIAN_FRONTEND
+    eval "$(sed -n '/^install_isolation_packages()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
+    virsh() { :; }
+    command_exists() { false; }
+    apt-get() {
+      echo "apt-get $* ${DEBIAN_FRONTEND:-}" >>"$t/pm"
+      [ "$1" = update ] && touch "$t/updated"
+      [ "$1" != install ] || [ -z "${STALE:-}" ] || [ -e "$t/updated" ]
+    }
+    dnf() {
+      echo "dnf $*" >>"$t/pm"
+      [ -z "${FAIL:-}" ]
+    }
+    pacman() { echo "pacman $*" >>"$t/pm"; }
+    # package_for has a local named family, so the stub reads another name.
+    for fam in debian fedora arch; do
+      distro_family() { echo "$fam"; }
+      install_isolation_packages
+    done
+    distro_family() { echo debian; }
+    STALE=1 install_isolation_packages
+    distro_family() { echo fedora; }
+    FAIL=1 install_isolation_packages
+    virsh() { echo " 1  clean-traffic"; }
+    command_exists() { :; }
+    install_isolation_packages
+  )
+  [ "$(cat "$t/pm")" = "$(printf '%s\n' "apt-get install -y libvirt-daemon-config-nwfilter ebtables nftables lsof noninteractive" \
+    "dnf install -y libvirt-daemon-config-nwfilter iptables-nft nftables lsof" "pacman -S --noconfirm --needed libvirt iptables nftables lsof" \
+    "apt-get install -y libvirt-daemon-config-nwfilter ebtables nftables lsof noninteractive" "apt-get update " \
+    "apt-get install -y libvirt-daemon-config-nwfilter ebtables nftables lsof noninteractive" "dnf install -y libvirt-daemon-config-nwfilter iptables-nft nftables lsof")" ] && r+="installed "
+  [ "$(grep -c 'Could not install' <<<"$out")" = 2 ] && grep -q 'Could not install libvirt-daemon-config-nwfilter iptables-nft nftables: create' <<<"$out" &&
+    grep -q 'Could not install lsof: dcvm fix-lock' <<<"$out" && r+="warned "
+  out=$(
+    exec 2>&1
+    eval "$(sed -n '/^install_isolation_packages()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
+    virsh() { echo " 1  clean-traffic"; }
+    command_exists() { [ "$1" != lsof ]; }
+    distro_family() { echo fedora; }
+    dnf() { false; }
+    install_isolation_packages
+  )
+  grep -q 'Could not install lsof: dcvm fix-lock' <<<"$out" && ! grep -q 'refuse new VMs' <<<"$out" && r+="lsof-only-warning "
+  out=$(
+    exec 2>&1
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    for c in mkisofs virt-customize virsh qemu-img openssl bc nft; do eval "$c() { :; }"; done
+    virt-install() { echo VIRT-INSTALL; }
+    isolation_missing() { echo ebtables; }
+    check_dependencies
+  )
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs ebtables: install it' <<<"$out" && r+="create-refused "
+  out=$(
+    exec 2>&1
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    for c in mkisofs virt-customize virsh qemu-img openssl bc; do eval "$c() { :; }"; done
+    virt-install() { echo VIRT-INSTALL; }
+    isolation_missing() { :; }
+    command_exists() { [ "$1" != nft ] && command -v "$1" >/dev/null 2>&1; }
+    check_dependencies
+  )
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs nftables: install it' <<<"$out" && ! grep -q VIRT-INSTALL <<<"$out" && r+="create-refused-nft "
+  out=$(
+    exec 2>&1
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    for c in mkisofs virt-customize qemu-img openssl bc virt-install; do eval "$c() { :; }"; done
+    virsh() { [ "$1" != list ]; }
+    check_dependencies
+  )
+  rc=$?
+  [ "$rc" = 69 ] && grep -q 'libvirt is not answering' <<<"$out" && ! grep -q 'install it' <<<"$out" && r+="create-libvirt-down "
+  out=$(
+    exec 2>&1
+    source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1
+    for c in require_root virsh virt-install qemu-img nft; do eval "$c() { :; }"; done
+    isolation_missing() { echo iptables-nft; }
+    check_iso_dependencies
+  )
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs iptables-nft: install it' <<<"$out" && r+="iso-refused "
+  out=$(
+    exec 2>&1
+    source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1
+    for c in require_root virt-install qemu-img; do eval "$c() { :; }"; done
+    virsh() { [ "$1" != list ]; }
+    check_iso_dependencies
+  )
+  rc=$?
+  [ "$rc" = 69 ] && grep -q 'libvirt is not answering' <<<"$out" && ! grep -q 'install it' <<<"$out" && r+="iso-libvirt-down "
+  mkdir -p "$t/backups/vm1-$ts" "$t/st/vms"
+  echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices>\n    <disk type='file' device='disk'><source file='x'/></disk>\n  </devices>\n</domain>\n" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  rst() {
+    rm -f "$t/calls"
+    (
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      stage_backup_disk() { echo staged >>"$t/calls"; }
+      DCVM_STATE_DIR="$t/st" DCVM_VM_LOCKS=vm1-new
+      eval "$1"
+      restore_vm vm1 "$ts" "" "" "${2:-vm1-new}" </dev/null
+    ) >"$t/out" 2>&1
+  }
+  rst 'isolation_missing() { echo ebtables; }'
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs ebtables: install it' "$t/out" && ! grep -q 'staged\|virsh define' "$t/calls" 2>/dev/null && r+="restore-refused "
+  rst 'virsh() { [ "$1" != list ]; }'
+  rc=$?
+  [ "$rc" = 69 ] && grep -q 'libvirt is not answering' "$t/out" && ! grep -q 'install it' "$t/out" && r+="restore-libvirt-down "
+  # In place: refused before the confirmation prompt, which would wait for an answer first.
+  echo ' 1    vm1    running' >"$t/list"
+  rst 'isolation_missing() { echo ebtables; }' vm1
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs ebtables: install it' "$t/out" && ! grep -q 'already exists\|No answer' "$t/out" && r+="in-place-refused-first "
+  rm -f "$t/list"
+  rst ':'
+  grep -q staged "$t/calls" 2>/dev/null && r+="restore-runs "
+  if [ "$r" = "installed warned lsof-only-warning create-refused create-refused-nft create-libvirt-down iso-refused iso-libvirt-down restore-refused restore-libvirt-down in-place-refused-first restore-runs " ]; then
+    log_test "PASS" "post-update installs the packages VM isolation needs with the distro's package manager and warns by what failed (#213); create, create-iso and restore refuse without them (libvirt-unavailable when libvirt doesn't answer), before any disk, virt-install or prompt (#221)"
+  else
+    log_test "FAIL" "post-update installs the packages VM isolation needs with the distro's package manager and warns by what failed (#213); create, create-iso and restore refuse without them (libvirt-unavailable when libvirt doesn't answer), before any disk, virt-install or prompt (#221)" "$r; $(tr '\n' '|' <"$t/pm")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016,SC2034,SC2317 # stubs are called by the code under test; the literal block in post-update.sh
+test_isolation_waits_for_libvirt() {
+  local t r="" out post="$SCRIPT_DIR/../installation/post-update.sh"
+  t=$(mktemp -d)
+  mkdir "$t/bin"
+  # A file, not a function: wait_for_libvirt runs virsh through timeout.
+  cat >"$t/bin/virsh" <<EOF
+#!/bin/sh
+n=\$((\$(cat "$t/n" 2>/dev/null || echo 0) + 1))
+echo "\$n" >"$t/n"
+[ "\$n" -gt "\$(cat "$t/fails")" ] || exit 1
+[ "\$1" != nwfilter-list ] || echo " 1  clean-traffic"
+EOF
+  chmod +x "$t/bin/virsh"
+  out=$(
+    exec 2>&1
+    PATH="$t/bin:$PATH"
+    eval "$(sed -n '/^install_isolation_packages()/,/^}/p' "$post")"
+    eval "restart_block() {
+$(sed -n '/^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$/,/^  fi$/p' "$post")
+}"
+    use_iptables_backend() { :; }
+    systemctl() { echo "systemctl $*" >>"$t/calls"; }
+    remove_stale_nwfilter_tables() { :; }
+    nwfilter_nft_tables() { :; }
+    sleep() { :; }
+    distro_family() { echo debian; }
+    command_exists() { :; }
+    apt-get() { echo "apt-get $*" >>"$t/calls"; }
+    bridge_filtering_on() { :; }
+    define_vm_filters() { echo define >>"$t/calls"; }
+    refresh_vm_filters() { echo refresh >>"$t/calls"; }
+    echo 3 >"$t/fails"
+    restart_block
+    install_isolation_packages
+    setup_vm_isolation && echo set-up
+    rm -f "$t/n"
+    echo 1000 >"$t/fails"
+    wait_for_libvirt 0 || echo gave-up
+    install_isolation_packages
+    setup_vm_isolation || echo not-set-up
+  )
+  [ "$(tr '\n' ' ' <"$t/calls")" = "systemctl try-restart libvirtd virtnwfilterd define refresh " ] && r+="waited "
+  grep -qx set-up <<<"$out" && grep -qx gave-up <<<"$out" && grep -qx not-set-up <<<"$out" && r+="status "
+  grep -q "libvirt is not answering, so the VMs' network filters were not set up" <<<"$out" && ! grep -q 'Installing\|needs libvirt-daemon-config-nwfilter' <<<"$out" && r+="no-package-blamed "
+  sed -n '/^start_libvirtd()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh" | tail -2 | head -1 | grep -q '^  wait_for_libvirt 300 || print_status "WARNING"' && r+="installer-waits "
+  if [ "$r" = "waited status no-package-blamed installer-waits " ]; then
+    log_test "PASS" "self-update and the installer wait for a restarted libvirt to answer before setting up VM isolation, and a libvirt that does not answer is named as such, not as a missing libvirt-daemon-config-nwfilter (#208)"
+  else
+    log_test "FAIL" "self-update and the installer wait for a restarted libvirt to answer before setting up VM isolation, and a libvirt that does not answer is named as such, not as a missing libvirt-daemon-config-nwfilter (#208)" "$r; $(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by refresh_vm_filters, remove_vm_filters and legacy_name_warnings
+test_legacy_vm_names() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "legacy VM names (python3 not installed)"
+    return
+  fi
+  local t r uuid=0f8fad5b-d9cb-469f-a165-70867728950e
+  t=$(mktemp -d)
+  mkdir -p "$t/base/vms/123" "$t/base/vms/$uuid" "$t/base/vms/other.vm" "$t/base/config/network"
+  printf 'VM_NAME="123"\nIP="10.10.10.77"\n' >"$t/base/config/network/123.conf"
+  r=$(
+    DCVM_STATE_DIR="$t/state" DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net NETWORK_SUBNET=10.10.10 BRIDGE_NAME=none
+    nft_stub
+    eval "$(sed -n '/^legacy_name_warnings()/,/^}/p' "$SCRIPT_DIR/../installation/post-update.sh")"
+    eval "$(sed -n '/^strip_dcvm_filterrefs()/,/^}/p; /^remove_vm_filters()/,/^}/p' "$SCRIPT_DIR/../installation/pre-revert.sh")"
+    get_vm_state() { echo "shut off"; }
+    check_vm_exists() { :; }
+    virsh() {
+      case "$1" in
+      net-dumpxml) echo "<network><mac address='52:54:00:AA:BB:CC'/></network>" ;;
+      list) [ "${*: -1}" = --uuid ] && printf 'u-web1\nu-123\nu-uuid\nu-other\n\n' || printf 'web1\n123\n%s\nother.vm\n' "$uuid" ;;
+      domname) printf 'u-web1 web1\nu-123 123\nu-uuid %s\nu-other other.vm\n' "$uuid" | awk -v u="$3" '$1 == u { print $2; f = 1 } END { exit !f }' ;;
+      domiflist)
+        echo "${*: -1}" >>"$t/touched"
+        printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:01\n'
+        ;;
+      dumpxml)
+        echo "${*: -1}" >>"$t/touched"
+        echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:01'/><source network='datacenter-net'/><filterref filter='dcvm-private'/></interface></devices></domain>"
+        ;;
+      update-device) cp "${*: -1}" "$t/upd-${*: -2:1}" ;;
+      esac
+    }
+    refresh_vm_filters >/dev/null 2>&1
+    echo "touched: $(sort -u "$t/touched" | tr '\n' ' ')"
+    echo "filtered: $(ls "$t" | grep '^upd-' | tr '\n' ' ')"
+    grep -q '"IP" value="10.10.10.77"' "$t/upd-u-123" && echo legacy-static-ip
+    rm -f "$t"/upd-*
+    remove_vm_filters >/dev/null 2>&1
+    echo "stripped: $(grep -L filterref "$t"/upd-* | sed 's#.*/##' | tr '\n' ' ')"
+    legacy_name_warnings 2>&1
+  )
+  if grep -qx 'touched: u-123 u-other u-uuid u-web1 ' <<<"$r" && grep -qx 'filtered: upd-u-123 upd-u-other upd-u-uuid upd-u-web1 ' <<<"$r" &&
+    grep -qx 'legacy-static-ip' <<<"$r" && grep -qx 'stripped: upd-u-123 upd-u-other upd-u-uuid upd-u-web1 ' <<<"$r" &&
+    grep -q '123: 1.0 refuses all-digit and UUID-shaped names.*virsh domrename' <<<"$r" && grep -q "$uuid: 1.0 refuses" <<<"$r" && ! grep -q 'web1: 1.0\|other.vm: 1.0' <<<"$r"; then
+    log_test "PASS" "filter refresh and revert address every VM by UUID, so all-digit and UUID-shaped names from 0.9 keep their filter; post-update names only those VMs with how to rename them (#218)"
+  else
+    log_test "FAIL" "filter refresh and revert address every VM by UUID, so all-digit and UUID-shaped names from 0.9 keep their filter; post-update names only those VMs with how to rename them (#218)" "$(tr '\n' '|' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # the literal call in post-update.sh
+test_post_update_steps() {
+  local post="$SCRIPT_DIR/../installation/post-update.sh" r=""
+  [ "$(sed -n '/^require_root$/,$p' "$post" | grep -v '^ *#' | sed -n 2p)" = 'keep_protected_vms "${1:-}"' ] && r+="protected-first "
+  [ "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  setup_vm_isolation ' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="packages-before-filters "
+  grep -qx '  legacy_name_warnings' "$post" && r+="legacy-warned "
+  [ "$(grep -n '^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="pin-before-packages "
+  # libvirt reads nwfilter.conf only when it starts, and keeps its nftables tables, empty, when it goes back to iptables.
+  grep -A1 '^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$' "$post" | grep -qx '    systemctl try-restart libvirtd virtnwfilterd 2>/dev/null || true' &&
+    [ "$(grep -n '^  remove_stale_nwfilter_tables$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  setup_vm_isolation ' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="pin-restarts "
+  [ "$(grep -n '^  use_iptables_backend$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="network-pin-before-packages "
+  # libvirt empties the tables it leaves behind only while it applies the filters again, after this script returned.
+  sed -n '/^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$/,/^  fi$/p' "$post" | grep -v '^ *#' | tr -s ' \n' ' ' |
+    grep -qF 'try-restart libvirtd virtnwfilterd 2>/dev/null || true for _ in $(seq 60); do remove_stale_nwfilter_tables [ -n "$(nwfilter_nft_tables)" ] || break sleep 1 done wait_for_libvirt 300 fi' && r+="restore-after "
+  if [ "$r" = "protected-first packages-before-filters legacy-warned pin-before-packages pin-restarts network-pin-before-packages restore-after " ]; then
+    log_test "PASS" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables (restarting libvirt when it pinned the filters, then deleting the nftables tables libvirt left behind, waiting up to a minute for libvirt to empty them), installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)"
+  else
+    log_test "FAIL" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables (restarting libvirt when it pinned the filters, then deleting the nftables tables libvirt left behind, waiting up to a minute for libvirt to empty them), installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)" "$r"
+  fi
+}
+
+# shellcheck disable=SC2016 # the literal calls in the installer and post-update.sh
+test_iptables_backend_pin() {
+  local t r="" f
+  t=$(mktemp -d)
+  mkdir "$t/bin"
+  printf '#!/bin/sh\n' >"$t/bin/iptables"
+  chmod +x "$t/bin/iptables"
+  f="$t/nwfilter.conf"
+  r=$(
+    PATH="$t/bin:$PATH"
+    ! use_iptables_backend "$t/none" keep && [ ! -e "$t/none" ] && echo missing-file
+    printf '# a comment\n#firewall_backend = "nftables"\n' >"$f"
+    use_iptables_backend "$f" keep && [ "$(cat "$f")" = "$(printf '# a comment\n#firewall_backend = "nftables"\nfirewall_backend = "iptables"')" ] && echo commented-pinned
+    cp "$f" "$t/before"
+    ! use_iptables_backend "$f" keep && cmp -s "$f" "$t/before" && echo idempotent
+    printf 'firewall_backend = "nftables"\n' >"$f"
+    ! use_iptables_backend "$f" keep && [ "$(cat "$f")" = 'firewall_backend = "nftables"' ] && echo admin-kept
+    use_iptables_backend "$f" && [ "$(cat "$f")" = 'firewall_backend = "iptables"' ] && echo network-replaced
+    printf 'log_level = 1\n' >"$f"
+    ! use_iptables_backend "$f" keep && [ "$(cat "$f")" = 'log_level = 1' ] && echo no-key-untouched
+  )
+  declare -f setup_vm_isolation | grep -qF 'use_iptables_backend "$DCVM_NWFILTER_CONF" keep' &&
+    grep -qF 'if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then' "$SCRIPT_DIR/../installation/install-dcvm.sh" && r+=" callers"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "missing-file commented-pinned idempotent admin-kept network-replaced no-key-untouched callers " ]; then
+    log_test "PASS" "libvirt's VM filters stay on iptables: nwfilter.conf gets firewall_backend = \"iptables\" once where the key is only commented, a backend the admin set stays, network.conf keeps being pinned (#208)"
+  else
+    log_test "FAIL" "libvirt's VM filters stay on iptables: nwfilter.conf gets firewall_backend = \"iptables\" once where the key is only commented, a backend the admin set stays, network.conf keeps being pinned (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2030,SC2031,SC2034 # stubs; globals read by doctor.sh
+test_doctor_legacy_names() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/vms/123" "$t/state/vms"
+  : >"$t/calls"
+  out=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
+    TERM=dumb QUIET=true FIX=true FAST=true DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state"
+    vm_disks() { printf '123\t%s\t\n' "$t/vms/123/123-disk.qcow2"; }
+    is_vm_in_network() { :; }
+    get_vm_state() { echo "shut off"; }
+    base_status() { echo "ok|fine"; }
+    virsh() {
+      echo "virsh $*" >>"$t/calls"
+      [ "$1" = dominfo ] && echo "Autostart:      disable"
+      [ "$1" = list ] && echo 123
+      return 0
+    }
+    check_vms
+  ) 2>&1
+  if grep -q 'Legacy names.*123: all-digit or UUID-shaped name from 0.9' <<<"$out" && ! grep -q 'virsh dominfo\|virsh autostart' "$t/calls"; then
+    log_test "PASS" "doctor reports an all-digit VM name under Legacy names and runs no virsh command on that name, which virsh may read as another domain's ID (#218)"
+  else
+    log_test "FAIL" "doctor reports an all-digit VM name under Legacy names and runs no virsh command on that name, which virsh may read as another domain's ID (#218)" "$(tr '\n' '|' <<<"$out" | cut -c1-400); $(tr '\n' '|' <"$t/calls")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by network_ignore_clid and create_network
+test_network_ignore_clid() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "dhcp-ignore-clid (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  printf "<network>\n  <name>net</name>\n  <ip address='10.10.10.1' netmask='255.255.255.0'>\n    <dhcp>\n      <range start='10.10.10.10' end='10.10.10.200'/>\n      <host mac='52:54:00:00:00:01' ip='10.10.10.50'/>\n    </dhcp>\n  </ip>\n</network>\n" >"$t/orig.xml"
+  cp "$t/orig.xml" "$t/net.xml"
+  r=$(
+    virsh() {
+      echo "virsh $*" >>"$t/calls"
+      case "$1" in
+      net-dumpxml) cat "$t/net.xml" ;;
+      net-define) cp "$3" "$t/net.xml" ;;
+      esac
+    }
+    unchanged() { ! grep -q net-define "$t/calls" && cmp -s "$t/orig.xml" "$t/net.xml"; }
+    dnsmasq() { echo '  --dhcp-hostsfile=<path>'; }
+    ! network_ignore_clid net && unchanged && echo old-dnsmasq
+    dnsmasq() { return 127; }
+    ! network_ignore_clid net && unchanged && echo no-dnsmasq
+    # More than a pipe holds: a "dnsmasq --help | grep -q" check would see dnsmasq die of SIGPIPE.
+    dnsmasq() {
+      echo '  --dhcp-ignore-clid  Ignore client identifier option sent by DHCP clients.'
+      seq 100000
+    }
+    network_ignore_clid net && grep -q net-define "$t/calls" && echo long-help
+    cp "$t/orig.xml" "$t/net.xml"
+    dnsmasq() { printf '  --dhcp-hostsfile=<path>\n  --dhcp-ignore-clid  Ignore client identifier option sent by DHCP clients.\n'; }
+    network_ignore_clid net && echo added
+    python3 -I -S -c 'import sys, xml.etree.ElementTree as ET
+r = ET.parse(sys.argv[1]).getroot()
+print(" ".join(o.get("value") for o in r.iter("{http://libvirt.org/schemas/network/dnsmasq/1.0}option")), len(r.findall("./ip/dhcp/host")))' "$t/net.xml"
+    grep -q '<network xmlns:dnsmasq="http://libvirt.org/schemas/network/dnsmasq/1.0">' "$t/net.xml" && echo prefixed
+    : >"$t/calls"
+    network_ignore_clid net && [ "$(cat "$t/calls")" = "virsh net-dumpxml --inactive -- net" ] && echo once
+    eval "$(sed -n '/^create_network()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh")"
+    print_status_log() { :; }
+    uuidgen() { echo u; }
+    network_ignore_clid() { echo "clid $1" >>"$t/calls"; }
+    virsh() {
+      case $1 in
+      net-info) return 1 ;;
+      net-start) echo start >>"$t/calls" ;;
+      esac
+    }
+    : >"$t/calls"
+    create_network n virbr-n && [ "$(tr '\n' ' ' <"$t/calls")" = "clid n start " ] && echo new-network
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "old-dnsmasq no-dnsmasq long-help added dhcp-ignore-clid 1 prefixed once new-network " ]; then
+    log_test "PASS" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once; not with a dnsmasq older than 2.81 or none (#233)"
+  else
+    log_test "FAIL" "the dcvm network's dnsmasq ignores DHCP client-ids: a new network starts with it, an existing one gets it in its saved config, once; not with a dnsmasq older than 2.81 or none (#233)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by the access.sh functions
+test_share_and_owner_refresh_filters() {
+  local t r=""
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t" DCVM_USER_GROUP=dcvm DCVM_ADMIN_GROUP=dcvm-admin
+    eval "$(sed -n '/^set_shared()/,/^}/p; /^hand_vms_to_root()/,/^}/p; /^manage_users()/,/^}/p; /^set_owner()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    require_admin() { :; }
+    check_vm_exists() { :; }
+    is_vm_in_network() { :; }
+    lock_vm_name() { :; }
+    gpasswd() { [ "$3" = dcvm ]; }
+    id() { [ "$1" = -nG ] && echo "alice dcvm" || echo 1001; }
+    refresh_vm_filters() {
+      echo "refresh${1:+ $1} shared=$(registry_get web shared) owner=$(registry_get web owner_uid)" >>"$t/log"
+      [ -z "${FAIL_REFRESH:-}" ]
+    }
+    registry_set web owner_uid=1002 owner=bob
+    set_shared web 1 >/dev/null 2>&1 && echo share-ok >>"$t/log"
+    set_shared web 0 >/dev/null 2>&1 && echo unshare-ok >>"$t/log"
+    out=$(FAIL_REFRESH=1 set_shared web 1 2>&1) || { grep -q 'web is marked shared, but .*next filter refresh' <<<"$out" && echo share-later >>"$t/log"; }
+    set_owner web alice >/dev/null 2>&1
+    manage_users remove alice >/dev/null 2>&1
+    cat "$t/log"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "refresh web shared=1 owner=1002 share-ok refresh web shared=0 owner=1002 unshare-ok refresh web shared=1 owner=1002 share-later refresh shared=1 owner=1001 refresh shared=1 owner=0 " ]; then
+    log_test "PASS" "share and unshare record the choice and re-derive the NIC filters of their VM, failing (the choice kept for the next refresh) if libvirt can't; owner and user remove re-derive them after the hand-over (#208, #238)"
+  else
+    log_test "FAIL" "share and unshare record the choice and re-derive the NIC filters of their VM, failing (the choice kept for the next refresh) if libvirt can't; owner and user remove re-derive them after the hand-over (#208, #238)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_share_policy() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms"
+  printf 'owner_uid=4242\nowner=u\n' >"$t/h/vms/web"
+  printf 'owner_uid=9999\nowner=x\n' >"$t/h/vms/other"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.domain_known = lambda vm: False
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def du(*argv):
+    ctx = user()
+    try:
+        return "%s %s" % (s.decide_user(ctx, list(argv)), "mut" if ctx.get("mutating") and ctx.get("vm") == argv[1] else "ro")
+    except s.Denied as e:
+        return "denied"
+def pc(iso, *a):
+    try:
+        return "--shared" in s.parse_create(user(), list(a), iso)
+    except s.Denied as e:
+        return str(e)
+ok = []
+if du("share", "web") == "['share', 'web'] mut" and du("unshare", "web") == "['unshare', 'web'] mut" and \
+        du("share", "other") == "denied" and du("share", "web", "other") == "denied":
+    ok.append("user")
+if pc(False, "xvm", "-f", "--shared") is True and pc(True, "xvm", "--shared") is True:
+    ok.append("create")
+if s.admin_vms(["share", "web"]) == ["web"] and s.admin_vms(["unshare", "web"]) == ["web"]:
+    ok.append("admin-lock")
+print(" ".join(ok))
+PY
+  )
+  if [ "$out" = "user create admin-lock" ]; then
+    log_test "PASS" "users share and unshare their own VMs and create shared ones through the socket; admins' changes lock the VM (#208)"
+  else
+    log_test "FAIL" "users share and unshare their own VMs and create shared ones through the socket; admins' changes lock the VM (#208)" "$out"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs are called by delete_single_vm
 test_delete_names_and_leftovers() {
   local t r=""
@@ -5920,6 +8477,60 @@ test_delete_all_libvirt_down() {
     log_test "PASS" "delete --all without libvirt deletes nothing and keeps every folder, mapping and rule (#110)"
   else
     log_test "FAIL" "delete --all without libvirt deletes nothing and keeps every folder, mapping and rule (#110)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034,SC1090,SC1091 # stubs; globals are read by the sourced scripts
+test_users_status_console_vnc() {
+  local t r="" out rc
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/core" "$t/utils"
+  printf '#!/bin/sh\necho "virsh $*"\n' >"$t/bin/virsh"
+  printf '#!/bin/sh\necho doctor-summary\n' >"$t/utils/doctor.sh"
+  chmod +x "$t/bin/virsh" "$t/utils/doctor.sh"
+  st() {
+    (
+      source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null 2>&1
+      SCRIPT_DIR="$t/core" NETWORK_NAME=datacenter-net BRIDGE_NAME=virbr-dc DCVM_CALLER_ROLE=$1
+      show_vm_table() { :; }
+      read_port_mappings() { printf 'mine 10.10.10.2\ntheirs 10.10.10.3\n'; }
+      vm_visible() { [ "$1" = mine ] || [ "$(caller_role)" != user ]; }
+      virsh() { echo " datacenter-net active yes yes"; }
+      show_enhanced_status 2>&1
+    )
+  }
+  out=$(st user)
+  ! grep -q 'Network\|virbr-dc' <<<"$out" && grep -q 'Port forwards.*1 VM' <<<"$out" && r+="user-status-own "
+  out=$(st admin)
+  grep -q 'Network.*virbr-dc' <<<"$out" && grep -q 'Port forwards.*2 VMs' <<<"$out" && r+="admin-status-host "
+  out=$(
+    source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null 2>&1
+    load_dcvm_config() { :; }
+    check_vm_exists() { :; }
+    get_vm_state() { echo running; }
+    PATH="$t/bin:$PATH" main console web </dev/null 2>&1
+  )
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'needs a terminal' <<<"$out" && ! grep -q 'Connected\|virsh console' <<<"$out" && r+="console-needs-tty "
+  out=$(
+    source "$SCRIPT_DIR/../network/network-manager.sh" >/dev/null 2>&1
+    check_vm_exists() { :; }
+    vnc_password_of() { echo pw; }
+    virsh() {
+      case "$1" in
+      dumpxml) echo "<graphics type='vnc' port='5901'/>" ;;
+      vncdisplay) echo "127.0.0.1:1" ;;
+      esac
+    }
+    DCVM_CALLER_USER=alice cmd_vnc status web
+    cmd_vnc enable web
+  ) 2>&1
+  grep -q 'alice@<host>' <<<"$out" && ! grep -q 'root@' <<<"$out" && grep -q 'already on for web' <<<"$out" && r+="vnc-wording "
+  if [ "$r" = "user-status-own admin-status-host console-needs-tty vnc-wording " ]; then
+    log_test "PASS" "a user's status shows only their VMs and forwards, not the host network; console without a terminal fails before 'Connected'; the VNC tunnel hint names the caller (#244 #215)"
+  else
+    log_test "FAIL" "a user's status shows only their VMs and forwards, not the host network; console without a terminal fails before 'Connected'; the VNC tunnel hint names the caller (#244 #215)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-300)"
   fi
   rm -rf "$t"
 }
@@ -6029,6 +8640,279 @@ test_static_ip_reason() {
 }
 
 # shellcheck disable=SC2317 # stubs
+test_ttl_command() {
+  local t r="" out now e
+  t=$(mktemp -d)
+  now=$(date +%s)
+  out=$(
+    DCVM_STATE_DIR="$t"
+    unset DCVM_CALLER_ROLE
+    eval "$(sed -n '/^json_str()/p; /^no_such_vm()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    check_vm_exists() { [ "$1" != ghost ]; }
+    is_vm_in_network() { :; }
+    vm_ttl web 2h --json
+    registry_get web owner
+    registry_set web protected=1
+    vm_ttl web "" --json
+    vm_ttl web off --json
+    registry_get web protected
+    (vm_ttl web 99999d 2>/dev/null) || echo cap
+    (vm_ttl web 2x 2>/dev/null) || echo bad
+    (vm_ttl ghost 2h 2>/dev/null) || echo ghost
+  )
+  e=$(sed -n '1s/.*"expires":\([0-9]*\)}/\1/p' <<<"$out")
+  [[ "$e" =~ ^[0-9]+$ ]] && [ $((e - now - 7200)) -ge 0 ] && [ $((e - now - 7200)) -le 5 ] && r+="renew "
+  [ "$(sed -n 2p <<<"$out")" = root ] && [ "$(sed -n 3p <<<"$out")" = "{\"api\":1,\"name\":\"web\",\"expires\":$e}" ] && r+="show "
+  [ "$(sed -n 4,5p <<<"$out" | tr '\n' ' ')" = '{"api":1,"name":"web","expires":null} 1 ' ] && [ -z "$(DCVM_STATE_DIR="$t" registry_get web expires)" ] && r+="off "
+  [ "$(sed -n 6,8p <<<"$out" | tr '\n' ' ')" = "cap bad ghost " ] && r+="refused "
+  out=$(
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    _dcvm_vm_list() { echo web; }
+    COMP_WORDS=(dcvm ttl web o) COMP_CWORD=3
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+    _dcvm_commands
+  )
+  [ "$(head -1 <<<"$out")" = off ] && tail -1 <<<"$out" | tr ' ' '\n' | grep -qx ttl && r+="completion "
+  if [ "$r" = "renew show off refused completion " ]; then
+    log_test "PASS" "dcvm ttl renews a VM's expiry from now, shows it and removes it with off, keeping protection (#206)"
+  else
+    log_test "FAIL" "dcvm ttl renews a VM's expiry from now, shows it and removes it with off, keeping protection (#206)" "$r; $(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_ttl_reaper_beats_protect() {
+  local t r="" out access="$SCRIPT_DIR/../core/access.sh"
+  t=$(mktemp -d)
+  printf '#!/bin/bash\necho "$1" >>"%s/deleted"\n' "$t" >"$t/delete-vm.sh"
+  chmod +x "$t/delete-vm.sh"
+  out=$(
+    DCVM_STATE_DIR="$t"
+    SCRIPT_DIR="$t"
+    eval "$(sed -n '/^reap_expired()/,/^}/p' "$access")"
+    virsh() { :; }
+    log_to_file() { :; }
+    registry_set prot "expires=1" "protected=1"
+    registry_set renewed "expires=1"
+    registry_set later "expires=$(($(date +%s) + 3600))"
+    # A dcvm ttl that finishes between the reaper's first look and its lock.
+    flock() {
+      [ "$vm" != renewed ] || registry_set renewed "expires=$(($(date +%s) + 3600))"
+      command flock "$@"
+    }
+    reap_expired >/dev/null
+    sort "$t/deleted" | tr '\n' ' '
+  )
+  [ "$out" = "prot " ] && r+="reaped "
+  out=$(
+    source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t"
+    check_vm_exists() { return 1; }
+    delete_leftovers() { echo "deleted $1"; }
+    registry_set p1 "protected=1" "expires=1"
+    registry_set p2 "protected=1" "expires=$(($(date +%s) + 3600))"
+    registry_set p3 "protected=1"
+    delete_single_vm p1
+    delete_single_vm p2 2>&1
+    delete_single_vm p3 2>&1
+  )
+  [ "$(sed -n 1p <<<"$out")" = "deleted p1" ] && grep -q "p2 is protected" <<<"$out" && grep -q "p3 is protected" <<<"$out" && r+="delete "
+  if [ "$r" = "reaped delete " ]; then
+    log_test "PASS" "the reaper deletes an expired VM even when protected, and spares one renewed while it waited for the lock (#206)"
+  else
+    log_test "FAIL" "the reaper deletes an expired VM even when protected, and spares one renewed while it waited for the lock (#206)" "$r; $(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+test_ttl_policy() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms"
+  printf 'owner_uid=4242\nowner=u\n' >"$t/h/vms/web"
+  printf 'owner_uid=9999\nowner=x\n' >"$t/h/vms/other"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.domain_known = lambda vm: False
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def du(*argv):
+    ctx = user()
+    try:
+        return "%s %s" % (s.decide_user(ctx, list(argv)), "mut" if ctx.get("mutating") and ctx.get("vm") == argv[1] else "ro")
+    except s.Denied as e:
+        return str(e)
+def pc(*a):
+    try:
+        return "allowed %s" % s.parse_create(user(), list(a), False)
+    except s.Denied as e:
+        return str(e)
+ok = []
+if du("ttl", "web") == "['ttl', 'web'] ro" and du("ttl", "web", "--json", "2h") == "['ttl', 'web', '2h', '--json'] mut" and \
+        du("ttl", "web", "off") == "['ttl', 'web', 'off'] mut" and "at most 3650d" in du("ttl", "web", "99999d") and \
+        "look like 90m" in du("ttl", "web", "2x") and "no VM named other" in du("ttl", "other", "1h") and \
+        du("ttl").startswith("usage: dcvm ttl") and du("ttl", "web", "2h", "x").startswith("usage: dcvm ttl") and \
+        du("ttl", "web", "--force").startswith("usage: dcvm ttl") and pc("xvm", "-f").startswith("allowed"):
+    ok.append("user")
+with open(s.LIMITS, "w") as f:
+    f.write("user.u.max_ttl = 2d\nmax_ttl=1d\nuser.bob.max_ttl=7\n")
+if "at most 2d for you" in du("ttl", "web", "3d") and du("ttl", "web", "2d").endswith("mut") and \
+        "must keep a TTL of at most 2d" in du("ttl", "web", "off") and du("ttl", "web").endswith("ro") and \
+        "need --ttl, at most 2d" in pc("xvm", "-f") and "at most 2d for you" in pc("xvm", "--ttl", "49h") and \
+        pc("xvm", "--ttl=48h").startswith("allowed") and s.limits_for("alice")["max_ttl"] == "1d" and \
+        s.limits_for("bob")["max_ttl"] == "1d" and s.limits_for("alice")["vms"] == 5:
+    ok.append("max-ttl")
+if s.admin_vms(["ttl", "web", "2h", "--json"]) == ["web"] and s.admin_vms(["ttl", "web", "--json"]) == []:
+    ok.append("admin-lock")
+print(" ".join(ok))
+PY
+  )
+  if [ "$out" = "user max-ttl admin-lock" ]; then
+    log_test "PASS" "users set, renew and show the TTL of their own VMs through the socket; max_ttl caps it, requires one at create and refuses off; admins' renewals lock the VM (#206)"
+  else
+    log_test "FAIL" "users set, renew and show the TTL of their own VMs through the socket; max_ttl caps it, requires one at create and refuses off; admins' renewals lock the VM (#206)" "$out"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_reaper_waits_for_lock() {
+  local t out access="$SCRIPT_DIR/../core/access.sh"
+  t=$(mktemp -d)
+  printf '#!/bin/bash\necho "$1" >>"%s/deleted"\n' "$t" >"$t/delete-vm.sh"
+  chmod +x "$t/delete-vm.sh"
+  mkdir -p "$t/run/locks"
+  out=$(
+    DCVM_STATE_DIR="$t"
+    SCRIPT_DIR="$t"
+    eval "$(sed -n '/^reap_expired()/,/^}/p' "$access")"
+    virsh() { :; }
+    log_to_file() { :; }
+    registry_set busy "expires=1"
+    # A user's unanswered question holds the VM's lock when the reaper comes.
+    (exec 9>>"$t/run/locks/vm-busy" && flock 9 && : >"$t/held" && sleep 2) &
+    until [ -e "$t/held" ]; do sleep 0.1; done
+    reap_expired >/dev/null
+    wait
+    cat "$t/deleted" 2>/dev/null
+  )
+  if [ "$out" = busy ]; then
+    log_test "PASS" "the reaper waits for a VM's lock instead of skipping it, so a user looping a question keeps no expired VM (#206)"
+  else
+    log_test "FAIL" "the reaper waits for a VM's lock instead of skipping it, so a user looping a question keeps no expired VM (#206)" "$out"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2030,SC2031,SC2317,SC1091 # stubs are called by wait_for_vm
+test_wait_gives_up_on_stopped_vm() {
+  local r
+  r=$(
+    get_vm_state() { echo "shut off"; }
+    get_vm_ip() { echo N/A; }
+    sleep() { exit 3; }
+    (wait_for_vm web 600)
+    echo "wait=$?"
+    # virsh failing once (libvirtd restarting) must not end the wait.
+    (get_vm_state() { echo not-found; } && wait_for_vm web 600)
+    echo "blip=$?"
+    echo "create=$( (source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1 && get_vm_state() { echo "shut off"; } && sleep() { exit 3; } &&
+      FLAG_WAIT=true FLAG_JSON=false VM_NAME=web && report_vm false) 2>&1 | grep -c 'web is shut off, so SSH cannot answer; start it with dcvm start web')"
+    echo "iso=$( (source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1 && get_vm_state() { echo "shut off"; } && sleep() { exit 3; } &&
+      WAIT=true JSON=false VM_NAME=web VM_CREATED=false && print_result) 2>&1 | grep -c 'web is shut off, so SSH cannot answer; start it with dcvm start web')"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "wait=1 blip=3 create=1 iso=1 " ]; then
+    log_test "PASS" "create --wait and create-iso --wait give up at once on a VM that is not running and say to start it (#215)"
+  else
+    log_test "FAIL" "create --wait and create-iso --wait give up at once on a VM that is not running and say to start it (#215)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317,SC1091 # stubs; globals are read by create-vm.sh
+test_multi_create_retry_summary() {
+  local out
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    eval "$(sed -n '/^main()/,/^}/p' "$SCRIPT_DIR/../core/create-vm.sh" | sed '/dcvm-install.conf ] &&/,/^  }/d')"
+    load_dcvm_config() { :; }
+    check_dependencies() { :; }
+    get_host_info() { :; }
+    check_vm_exists() { :; }
+    registry_get() { :; }
+    same_vm_or_die() { :; }
+    lock_vm_name() { :; }
+    vnc_password_of() { :; }
+    main ta-a,ta-b -f -p pw-one 2>&1
+  )
+  if grep -q '0 VMs created, 2 already existed' <<<"$out" && ! grep -q 'All 2 VMs created' <<<"$out"; then
+    log_test "PASS" "a multi-name create retry says how many VMs it made and how many already existed (#215)"
+  else
+    log_test "FAIL" "a multi-name create retry says how many VMs it made and how many already existed (#215)" "$(tail -3 <<<"$out" | tr '\n' '|')"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs; globals are read by create-vm.sh
+test_display_required_os() {
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/storage/templates"
+  : >"$t/storage/templates/ubuntu-24.04-server-cloudimg-amd64.img"
+  vnc() {
+    (
+      source "$SCRIPT_DIR/../network/network-manager.sh" >/dev/null 2>&1
+      check_vm_exists() { :; }
+      get_vm_disk_path() { echo /x/vm-disk.qcow2; }
+      disk_backing() { cat "$t/base"; }
+      virsh() {
+        case "$1" in
+        dumpxml) cat "$t/in.xml" ;;
+        define) cp "$2" "$t/out.xml" ;;
+        vncdisplay)
+          echo
+          return 1
+          ;;
+        esac
+      }
+      cmd_vnc "$1" vm 2>&1
+    )
+  }
+  printf "<domain><devices>\n<graphics type='vnc' port='-1'/>\n<video>\n<model type='virtio'/>\n</video>\n</devices></domain>\n" >"$t/in.xml"
+  echo /srv/datacenter/storage/templates/builds/debian-13-genericcloud-amd64-1a2b.qcow2 >"$t/base"
+  out=$(vnc disable)
+  [ $? = 2 ] && grep -q 'do not boot without a display' <<<"$out" && [ ! -e "$t/out.xml" ] && r+="debian13-keeps "
+  echo /srv/datacenter/storage/templates/kali-linux-cloud-genericcloud-amd64.qcow2 >"$t/base"
+  vnc disable >/dev/null
+  [ $? = 2 ] && [ ! -e "$t/out.xml" ] && r+="kali-keeps "
+  echo /srv/datacenter/storage/templates/builds/ubuntu-24.04-server-cloudimg-amd64-1a2b.img >"$t/base"
+  vnc disable >/dev/null && [ -e "$t/out.xml" ] && ! grep -q '<video>' "$t/out.xml" && r+="others-off "
+  out=$(vnc enable)
+  grep -q 'already on for vm.*display assigned on start' <<<"$out" && r+="one-line "
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    DATACENTER_BASE="$t"
+    download_image_ui() { exit 9; }
+    for c in 1 8 4; do
+      (FORCE_MODE=true FLAG_OS=$c VM_OS_CHOICE=$c FLAG_GRAPHICS=none && select_os >/dev/null 2>&1)
+      echo "$c=$?"
+    done
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "1=2 8=2 4=0 " ] && r+="create-refuses"
+  if [ "$r" = "debian13-keeps kali-keeps others-off one-line create-refuses" ]; then
+    log_test "PASS" "Kali and Debian 13 keep a display: create --graphics none and network vnc disable refuse them; vnc enable on a stopped VM stays on one line (#215)"
+  else
+    log_test "FAIL" "Kali and Debian 13 keep a display: create --graphics none and network vnc disable refuse them; vnc enable on a stopped VM stays on one line (#215)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
 test_reap_needs_libvirt() {
   local t r=""
   t=$(mktemp -d)
@@ -6037,9 +8921,8 @@ test_reap_needs_libvirt() {
     eval "$(sed -n '/^reap_expired()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
     registry_set gone "expires=1"
     registry_set alive "expires=1"
-    mkdir() { :; }
     flock() {
-      echo "${*: -1}" >>"$t/flocked"
+      echo "$vm" >>"$t/flocked"
       return 1
     }
     virsh() { return 1; }
@@ -6068,11 +8951,11 @@ test_info_and_connect_exit() {
   printf '#!/bin/bash\nprintf "%%s\\n" "$@" >"%s/argv"\n' "$t" >"$t/bin/ssh"
   chmod +x "$t/dcvm" "$t/bin/ssh"
   (
-    eval "$(sed -n '/^show_info()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    eval "$(sed -n '/^no_such_vm()/,/^}/p; /^show_info()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
     load_dcvm_config() { :; }
-    virsh() { return 1; }
-    main info nosuch >/dev/null 2>&1 || echo missing-fails
-    main info >/dev/null 2>&1 || echo usage-fails
+    virsh() { [ "$1" = list ]; }
+    (main info nosuch >/dev/null 2>&1) || echo missing-fails
+    (main info >/dev/null 2>&1) || echo usage-fails
   ) >"$t/out"
   conn() { (eval "$(sed -n '/^resolve_vm()/,/^}/p; /^ssh_opts()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/connect.sh")" &&
     SCRIPT_DIR="$t/a/b" HOME="$t" PATH="$t/bin:$PATH" && main "$@") 2>&1 </dev/null; }
@@ -6088,6 +8971,298 @@ test_info_and_connect_exit() {
     log_test "PASS" "dcvm info fails for a missing VM; ssh/exec keep its exit code and pass nothing as an ssh option"
   else
     log_test "FAIL" "dcvm info fails for a missing VM; ssh/exec keep its exit code and pass nothing as an ssh option" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs and helpers run in subshells
+test_json_contract() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "JSON output and error contract (python3 not installed)"
+    return
+  fi
+  local t r="" out rc
+  t=$(mktemp -d)
+  mkdir -p "$t/bin" "$t/state/vms" "$t/h"
+  jc_nf() { die not-found "No VM named x"; }
+  jc_usage() {
+    print_error $'Usage: "q"\ttab'
+    exit 2
+  }
+  jc_half() {
+    echo '{"api":1,"ready":false}'
+    exit 1
+  }
+  jc_quiet() { exit 75; }
+  out=$(json_run jc_nf 2>/dev/null)
+  rc=$?
+  [ "$rc" = 1 ] && [ "$out" = '{"api":1,"error":{"code":"not-found","message":"No VM named x"}}' ] && r+="die "
+  out=$(json_run jc_usage 2>/dev/null)
+  rc=$?
+  [ "$rc" = 2 ] && [ "$out" = '{"api":1,"error":{"code":"invalid-argument","message":"Usage: \"q\"\ttab"}}' ] && r+="status-code "
+  out=$(json_run jc_half 2>/dev/null)
+  rc=$?
+  [ "$rc" = 1 ] && [ "$out" = '{"api":1,"ready":false}' ] && r+="result-kept "
+  out=$(json_run jc_quiet 2>/dev/null)
+  rc=$?
+  [ "$rc" = 75 ] && grep -q '"code":"busy","message":"the command failed with exit status 75' <<<"$out" && r+="no-message "
+  cat >"$t/bin/virsh" <<'STUB'
+#!/bin/bash
+case "$*" in
+"list --all --name") echo web ;;
+domiflist*) printf ' Interface Type Source Model MAC\n vnet0 network datacenter-net virtio 52:54:00:00:00:01\n' ;;
+domstate*) echo "shut off" ;;
+dominfo*) printf 'CPU(s):         2\nMax memory:     2097152 KiB\n' ;;
+esac
+STUB
+  chmod +x "$t/bin/virsh"
+  {
+    (
+      eval "$(sed -n '/^show_whoami()/,/^}/p; /^show_info()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+      check_vm_exists() { :; }
+      is_vm_in_network() { :; }
+      get_vm_state() { echo running; }
+      get_vm_ip_trusted() { echo 10.10.10.40; }
+      virsh() { :; }
+      registry_get() { :; }
+      vm_login() { echo u; }
+      show_whoami --json
+      show_info web --json
+      vm_ttl web "" --json
+    )
+    (PATH="$t/bin:$PATH" DCVM_STATE_DIR="$t/state" NETWORK_NAME=datacenter-net && source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null && show_vm_table --json)
+    "$SCRIPT_DIR/../../dcvm" version --json
+  } >"$t/json" 2>/dev/null
+  python3 -I -S - "$t/json" "$("$SCRIPT_DIR/../../dcvm" version 2>/dev/null | sed -n 's/^Version: //p')" <<'PY' && r+="api-field "
+import json, sys
+docs = [json.loads(l) for l in open(sys.argv[1])]
+objs = [o for d in docs for o in (d if isinstance(d, list) else [d])]
+assert len(docs) == 5 and len(objs) == 5 and all(o.get("api") == 1 for o in objs), docs
+assert docs[4]["version"] == sys.argv[2] and "dry-run" in docs[4]["extensions"], docs[4]
+PY
+  grep -q "printf '{\"api\":%s,\"name\".*\"\$DCVM_API\" \"\$VM_NAME\"" "$SCRIPT_DIR/../core/create-vm.sh" &&
+    grep -A1 "printf '{\"api\":%s,\"name\"" "$SCRIPT_DIR/../core/custom-iso.sh" | grep -q '"$DCVM_API" "$VM_NAME"' && r+="create-api "
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  : >"$t/limits"
+  out=$(
+    timeout 120 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>/dev/null <<'PY'
+import contextlib, importlib.util, io, json, os, socket, struct, subprocess, sys
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(sys.argv[1], name + ".py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+s, c, t = load("dcvm-server"), load("dcvm-client"), sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.domain_known = lambda vm: False
+s.ROLE_MAP[os.getuid()] = "user"
+bash = subprocess.run(["bash", "-c", 'source "$1/../utils/common.sh"; for c in "${@:2}"; do echo "$c $(error_status "$c")"; done', "_",
+                       sys.argv[1]] + sorted(s.EXIT), stdout=subprocess.PIPE).stdout.decode()
+if s.EXIT == c.EXIT and bash == "".join("%s %d\n" % kv for kv in sorted(s.EXIT.items())):
+    print("same-statuses")
+def serve(handler):
+    path = os.path.join(t, "sock%d" % len(os.listdir(t)))
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(path)
+    srv.listen(1)
+    if os.fork() == 0:
+        handler(srv.accept()[0])
+        os._exit(0)
+    srv.close()
+    c.SOCKET = path
+def client(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    rc = None
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            c.main(list(argv))
+        except SystemExit as e:
+            rc = e.code
+    os.wait()
+    return rc, out.getvalue(), err.getvalue()
+serve(s.handle)
+rc, out, _ = client("info", "nosuch", "--json")
+if rc == 1 and json.loads(out) == {"api": 1, "error": {"code": "not-found", "message": "you have no VM named nosuch"}}:
+    print("server-code")
+serve(s.handle)
+rc, out, _ = client("list", "extra", "--json")
+if rc == 2 and json.loads(out)["error"]["code"] == "invalid-argument":
+    print("usage-code")
+serve(s.handle)
+rc, out, _ = client("list", "extra")
+if rc == 2 and out == "":
+    print("human-plain")
+a, b = socket.socketpair()
+if os.fork() == 0:
+    s.handle(b)
+    os._exit(0)
+d = json.dumps({"v": 1, "argv": ["list"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+a.sendall(struct.pack(">I", len(d)) + d)
+n = struct.unpack(">I", c.recv_exact(a, 4))[0]
+resp = json.loads(c.recv_exact(a, n))
+os.wait()
+if resp["v"] == 2 and resp["exit"] == 70 and resp["code"] == "version-mismatch" and "protocol 1" in resp["error"]:
+    print("old-client")
+def old_server(conn):
+    conn.recv(65536)
+    d = json.dumps({"exit": 77, "error": "this dcvm client and server don't match; update dcvm", "show": True}).encode()
+    conn.sendall(struct.pack(">I", len(d)) + d)
+serve(old_server)
+rc, out, err = client("whoami", "--json")
+if rc == 70 and "older than this dcvm client" in err and json.loads(out)["error"]["code"] == "version-mismatch":
+    print("old-server")
+PY
+  )
+  for w in same-statuses server-code usage-code human-plain old-client old-server; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  if [ "$r" = "die status-code result-kept no-message api-field create-api same-statuses server-code usage-code human-plain old-client old-server " ]; then
+    log_test "PASS" "every --json output carries \"api\": 1, failures print the error envelope with a stable code and exit status, client and server refuse each other's old protocol (#203 #204)"
+  else
+    log_test "FAIL" "every --json output carries \"api\": 1, failures print the error envelope with a stable code and exit status, client and server refuse each other's old protocol (#203 #204)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC2016,SC1091 # stubs; globals are read by the sourced scripts
+test_idempotent_create_delete() {
+  local t r="" out rc
+  t=$(mktemp -d)
+  mkdir -p "$t/state/vms" "$t/base/vms" "$t/bin"
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    command -v openssl >/dev/null || generate_password_hash() { printf '$6$%s$%s\n' "${2:-salt}" "$(printf '%s%s' "${2:-salt}" "$1" | sha256sum | cut -c1-40)"; }
+    export DCVM_STATE_DIR="$t/state" DCVM_CALLER_UID=4242
+    FORCE_MODE=true FLAG_PASSWORD=pw-one VM_NAMES=(n1 n2) BASE_STATIC_IP=10.10.10.50
+    for i in 0 1; do registry_set "n$((i + 1))" owner_uid=4242 "spec=$(create_spec "$i")" "spec_secret=$(generate_password_hash "$(create_secrets)")"; done
+    registry_set n3 owner_uid=4242 state=ready
+    try() { (DCVM_ERROR_FILE="$t/err" && "$@" >/dev/null 2>&1) && echo same || head -1 "$t/err"; }
+    echo "match=$(try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "second=$(try same_vm_or_die n2 "$(create_spec 1)" "$(create_secrets)")"
+    echo "ip=$(try same_vm_or_die n1 "$(create_spec 1)" "$(create_secrets)")"
+    echo "cpus=$(FLAG_CPUS=4 && try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "password=$(FLAG_PASSWORD=pw-two && try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "foreign=$(DCVM_CALLER_UID=1 && try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "asked=$(FORCE_MODE=false && try same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)")"
+    echo "old=$(try same_vm_or_die n3 "$(create_spec 0)" "$(create_secrets)")"
+    get_vm_state() { echo running; }
+    get_vm_ip() { :; }
+    FLAG_JSON=true VM_NAME=n1 VM_USERNAME=u VNC_PW=""
+    echo "json=$(report_vm false 3>&1 >/dev/null 2>&1)"
+  )
+  grep -qx 'match=same' <<<"$out" && grep -qx 'second=same' <<<"$out" && r+="same "
+  [ "$(grep -c '=exists-different$' <<<"$out")" = 3 ] && grep -qx 'ip=exists-different' <<<"$out" && r+="different "
+  grep -qx 'foreign=exists' <<<"$out" && grep -qx 'asked=exists' <<<"$out" && grep -qx 'old=exists' <<<"$out" && r+="exists "
+  ! grep -rq pw-one "$t/state" && grep -q '^spec_secret=\$6\$' "$t/state/vms/n1" && r+="no-clear-secret "
+  grep -q '"created":false}$' <<<"$out" && r+="created-false "
+  [ "$(grep -c 'same_vm_or_die "$\(vm\|VM_NAME\)" "${SPECS\[i\]:-}"' "$SCRIPT_DIR/../core/create-vm.sh")" = 2 ] &&
+    grep -qF '"spec=${SPECS[i]:-}"' "$SCRIPT_DIR/../core/create-vm.sh" && grep -qF '"spec=${ISO_SPEC:-}"' "$SCRIPT_DIR/../core/custom-iso.sh" && r+="wired "
+
+  printf 'iso data\n' >"$t/x.iso"
+  for c in virsh virt-install qemu-img; do printf '#!/bin/sh\nexit 1\n' >"$t/bin/$c" && chmod +x "$t/bin/$c"; done
+  iso_main() {
+    (
+      export PATH="$t/bin:$PATH" DCVM_STATE_DIR="$t/state" DCVM_CALLER_UID=4242 DCVM_ORIGIN=terminal
+      source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1
+      load_dcvm_config() { DATACENTER_BASE=$t/base; }
+      require_root() { :; }
+      check_vm_exists() { [ "$1" = iso1 ]; }
+      get_vm_state() { echo running; }
+      get_vm_ip() { :; }
+      vnc_password_of() { echo vncpw; }
+      virsh() { :; }
+      isolation_missing() { :; }
+      nft() { :; }
+      DCVM_ISOLATION_NFT="$t/isolation.nft"
+      json_run main "$@"
+    ) 2>/dev/null
+  }
+  printf 'owner_uid=4242\nuser=runner\nspec=%s\n' "$(source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1 && parse_args iso1 --iso "$t/x.iso" -f -m 1024 && iso_spec)" >"$t/state/vms/iso1"
+  out=$(iso_main iso1 --iso "$t/x.iso" -f -m 1024 --json)
+  rc=$?
+  [ "$rc" = 0 ] && grep -q '"name":"iso1".*"user":"runner".*"display_password":"vncpw","created":false}$' <<<"$out" && r+="iso-same "
+  out=$(DCVM_ISO_BYTES=9 iso_main iso1 --iso "$t/base/vms/iso1/installer.iso" -f -m 1024 --json)
+  [ $? = 0 ] && grep -q '"created":false' <<<"$out" && r+="iso-not-staged "
+  out=$(iso_main iso1 --iso "$t/x.iso" -f -m 2048 --json)
+  rc=$?
+  [ "$rc" = 1 ] && grep -q '"code":"exists-different"' <<<"$out" && r+="iso-different "
+
+  del_main() {
+    (
+      export DCVM_STATE_DIR="$t/state"
+      source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+      load_dcvm_config() { DATACENTER_BASE=$t/base NETWORK_NAME=n; }
+      virsh() { [ "$1" = list ]; }
+      prune_builds() { :; }
+      list_datacenter_vms() { :; }
+      main "$@"
+    )
+  }
+  out=$(del_main ghost --yes --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 0 ] && [ "$out" = '{"api":1,"name":"ghost","deleted":false}' ] && r+="delete-absent "
+  del_main ghost --yes >/dev/null 2>&1
+  [ $? = 1 ] && r+="delete-human-error "
+  printf 'owner_uid=0\n' >"$t/state/vms/gone"
+  out=$(del_main gone --json 2>/dev/null)
+  [ "$out" = '{"api":1,"name":"gone","deleted":true}' ] && [ ! -e "$t/state/vms/gone" ] && r+="delete-leftover "
+  del_main --all --json >/dev/null 2>&1
+  [ $? = 2 ] && r+="delete-all-unchanged "
+  if [ "$r" = "same different exists no-clear-secret created-false wired iso-same iso-not-staged iso-different delete-absent delete-human-error delete-leftover delete-all-unchanged " ]; then
+    log_test "PASS" "a retried create gets the caller's own VM made with the same spec (created:false), else exists or exists-different; delete --json of a missing VM is deleted:false (#207)"
+  else
+    log_test "FAIL" "a retried create gets the caller's own VM made with the same spec (created:false), else exists or exists-different; delete --json of a missing VM is deleted:false (#207)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+test_idempotent_socket() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "retried create and delete over the socket (python3 not installed)"
+    return
+  fi
+  local t r="" uid srv out rc
+  t=$(mktemp -d)
+  uid=$(id -u)
+  mkdir -p "$t/state/vms" "$t/base/vms" "$t/home/.ssh"
+  echo "ssh-ed25519 AAAAtest test@x" >"$t/home/.ssh/id_ed25519.pub"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  printf 'vms=3\n' >"$t/limits"
+  printf 'iso data\n' >"$t/x.iso"
+  printf 'owner_uid=%s\nowner=me\nstate=ready\nspec=os=4 cpus=2\ncpus=2\nmemory_mb=2048\ndisk_gb=30\n' "$uid" >"$t/state/vms/mine"
+  printf 'owner_uid=%s\nowner=me\nstate=ready\ncpus=2\nmemory_mb=2048\ndisk_gb=30\n' "$uid" >"$t/state/vms/old"
+  printf 'owner_uid=99999\nowner=else\nstate=ready\nspec=os=4 cpus=2\n' >"$t/state/vms/theirs"
+  python3 -I -S "$SCRIPT_DIR/../server/dcvm-server.py" --listen "$t/sock" --dry-run --state "$t/state" \
+    --config "$t/conf" --limits "$t/limits" --role "$uid=user" 2>"$t/server.log" &
+  srv=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -S "$t/sock" ] && break
+    sleep 0.2
+  done
+  ask() { DCVM_SOCKET="$t/sock" DCVM_ORIGIN=agent HOME="$t/home" python3 -I -S "$SCRIPT_DIR/../server/dcvm-client.py" "$@" </dev/null; }
+  out=$(ask create old -f 2>&1)
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'the name old is taken' <<<"$out" && [ "${out//old/X}" = "$(ask create theirs -f 2>&1 | sed 's/theirs/X/g')" ] && r+="taken-alike "
+  # At the quota now: a retry asks for nothing new, another VM is over it.
+  printf 'vms=2\n' >"$t/limits"
+  out=$(ask create mine -f -p pwpw --json 2>&1)
+  grep -q '"argv": \["create", "mine", "-f", "--json"\]' <<<"$out" && grep -q '"DCVM_QUOTA_LIMITS"' <<<"$out" && r+="retry-reaches-module "
+  grep -q 'over your VM quota' <<<"$(ask create other -f 2>&1)" && r+="quota "
+  out=$(ask create mine -o "$t/x.iso" -f --json 2>&1)
+  grep -qF "\"-o\", \"$t/base/vms/mine/installer.iso\"" <<<"$out" && grep -q '"DCVM_ISO_BYTES": "9"' <<<"$out" &&
+    [ ! -e "$t/base/vms/mine/installer.iso" ] && r+="iso-not-staged "
+  out=$(ask delete ghost --yes --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 0 ] && [ "$out" = '{"api":1,"name":"ghost","deleted":false}' ] &&
+    [ "$(ask delete theirs --yes --json 2>/dev/null)" = '{"api":1,"name":"theirs","deleted":false}' ] && r+="delete-absent "
+  grep -q '"argv": \["delete", "mine", "--json"\]' <<<"$(ask delete mine --yes --json 2>&1)" && r+="delete-own "
+  out=$(ask delete theirs --yes 2>&1)
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'you have no VM named theirs' <<<"$out" && r+="delete-human "
+  kill "$srv" 2>/dev/null
+  wait "$srv" 2>/dev/null
+  if [ "$r" = "taken-alike retry-reaches-module quota iso-not-staged delete-absent delete-own delete-human " ]; then
+    log_test "PASS" "socket: a retried create reaches the module only for the caller's own VM with a spec; delete --json of another user's VM looks missing (#207)"
+  else
+    log_test "FAIL" "socket: a retried create reaches the module only for the caller's own VM with a spec; delete --json of another user's VM looks missing (#207)" "$r | $(tail -c 400 "$t/server.log" | tr '\n' ' ')"
   fi
   rm -rf "$t"
 }
@@ -6129,6 +9304,204 @@ XML
     log_test "PASS" "fix-lock repairs virsh's single-quoted definition, only the VM's own disk, never calls a raw disk qcow2, and says when nothing changed"
   else
     log_test "FAIL" "fix-lock repairs virsh's single-quoted definition, only the VM's own disk, never calls a raw disk qcow2, and says when nothing changed" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_fix_lock_ns0_prefix() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "fix-lock reads an ns0: definition (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  cat >"$t/vm.xml" <<'XML'
+<domain type="kvm"><name>web</name><metadata><ns0:libosinfo xmlns:ns0="http://libosinfo.org/xmlns/libvirt/domain/1.0"><ns0:os id="http://debian.org/debian/13"/></ns0:libosinfo></metadata><devices><disk type="file" device="disk"><driver name="qemu" type="qcow2" cache="none"/><source file="/srv/vms/web/web-disk.qcow2"/><target dev="vda" bus="virtio"/></disk></devices></domain>
+XML
+  (
+    source "$SCRIPT_DIR/fix-lock.sh" >/dev/null 2>&1
+    [ "$(clean_definition "$t/vm.xml" /srv/vms/web/web-disk.qcow2 true qcow2 2>&1)" = "cache setting removed" ] && grep -q 'os id="http://debian.org/debian/13"' "$t/vm.xml" && echo ns0
+    virsh() { [ "$1" != define ] || cp "$2" "$t/defined.xml"; }
+    fake_vi() { echo '<domain><name>vm1</name><metadata><libosinfo:libosinfo xmlns:libosinfo="http://libosinfo.org/xmlns/libvirt/domain/1.0"><libosinfo:os id="x"/></libosinfo:libosinfo></metadata><devices><graphics type="vnc"/></devices></domain>'; }
+    virt_install_with_vnc_password pw fake_vi >/dev/null 2>&1
+    grep -q '<libosinfo:libosinfo' "$t/defined.xml" && ! grep -q 'ns0' "$t/defined.xml" && echo libosinfo
+  ) >"$t/out"
+  r=$(tr '\n' ' ' <"$t/out")
+  if [ "$r" = "ns0 libosinfo " ]; then
+    log_test "PASS" "fix-lock reads a definition with an ns0: prefix; VNC creates keep the libosinfo prefix"
+  else
+    log_test "FAIL" "fix-lock reads a definition with an ns0: prefix; VNC creates keep the libosinfo prefix" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2030,SC2031 # stubs run in subshells
+test_backup_restore_base_checked() {
+  local t r="" rec b a
+  t=$(mktemp -d)
+  rec="$t/backups/vm1-20260101_120000/base"
+  mkdir -p "${rec%/*}"
+  echo good-build >"$t/good.img"
+  echo other-build >"$t/bad.img"
+  chmod 0600 "$t/good.img"
+  printf 'image=ubuntu-24.04.img\nsha256=%s\n' "$(sha256sum "$t/good.img" | cut -d' ' -f1)" >"$rec"
+  base() {
+    (
+      load_backup_sh_for_test "$t"
+      disk_backing() { echo /elsewhere/ubuntu-24.04.img; }
+      qemu-img() { :; }
+      current_build() { return 1; }
+      download_image_ui() { return 1; }
+      RESTORE_BASE=$1
+      restore_disk_base "$t/disk.qcow2" "$rec"
+    ) >/dev/null 2>&1
+  }
+  ! base "$t/bad.img" && [ -z "$(ls -A "$t/storage/templates/builds" | grep -v '^\.lock$')" ] && r+="mismatch-refused "
+  base "$t/good.img" && b=$(ls "$t/storage/templates/builds"/ubuntu-24.04-*.img) && [ ! "$b" -ef "$t/good.img" ] &&
+    [ "$(stat -c '%a %h' "$b")" = "644 1" ] && r+="copied "
+  sed -i '/^sha256=/d' "$rec"
+  rm -rf "$t/storage/templates/builds"
+  base "$t/bad.img" && r+="no-sha-accepted "
+  for a in "--base" "--base=" "--base -y" "--base=-y" "--base $t/missing.img"; do
+    # shellcheck disable=SC2086 # one word or two
+    (load_backup_sh_for_test "$t" && main restore vm1 latest $a) >/dev/null 2>&1
+    [ $? = 2 ] || r+="accepted:$a "
+  done
+  if command -v python3 >/dev/null 2>&1; then
+    r+=$(
+      cd "$t" && python3 -I -S - "$SCRIPT_DIR/../server/dcvm-client.py" "$SCRIPT_DIR/../server/dcvm-server.py" <<'PY' 2>&1
+import importlib.util, os, sys
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+c, s = load("cli", sys.argv[1]), load("srv", sys.argv[2])
+ok = []
+files = c.Files()
+argv = c.attach_files(["backup", "restore", "vm1", "latest", "--base", "good.img", "-y"], files)
+if argv == ["backup", "restore", "vm1", "latest", "--base", "fd:3", "-y"] and os.path.samestat(os.fstat(files.fds[3]), os.stat("good.img")):
+    ok.append("client-cwd")
+files = c.Files()
+if c.attach_files(["restore", "vm1", "--base=good.img"], files) == ["restore", "vm1", "--base", "fd:3"] and \
+        c.attach_files(["backup", "restore", "vm1", "--base", "-y"], c.Files()) == ["backup", "restore", "vm1", "--base", "-y"]:
+    ok.append("client-forms")
+final = s.admin_argv({"uid": 0, "files": [files.fds[3]]}, ["restore", "vm1", "--base", "fd:0"])
+if final[-1].startswith("/proc/self/fd/") and final[:3] == ["restore", "vm1", "--base"]:
+    ok.append("server-fd")
+print(" ".join(ok), end=" ")
+PY
+    )
+  else
+    r+="client-cwd client-forms server-fd "
+  fi
+  if [ "$r" = "mismatch-refused copied no-sha-accepted client-cwd client-forms server-fd " ]; then
+    log_test "PASS" "backup restore --base: refuses a file whose sha256 differs from the record, copies it root-owned into builds, refuses an empty or option-looking value, reads a relative path from the caller's folder (#215)"
+  else
+    log_test "FAIL" "backup restore --base: refuses a file whose sha256 differs from the record, copies it root-owned into builds, refuses an empty or option-looking value, reads a relative path from the caller's folder (#215)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+test_backup_help_location() {
+  local out
+  out=$(DATACENTER_BASE="" NO_COLOR=1 bash "$SCRIPT_DIR/../storage/backup.sh" help 2>&1)
+  if grep -q 'Location    /srv/datacenter/backups$' <<<"$out" && grep -q 'default dir: /srv/datacenter/backups/exports' <<<"$out"; then
+    log_test "PASS" "backup help names the real backup folder without dcvm's config loaded (#215)"
+  else
+    log_test "FAIL" "backup help names the real backup folder without dcvm's config loaded (#215)" "$(grep -E 'Location|default dir' <<<"$out")"
+  fi
+}
+
+# shellcheck disable=SC2317 # stubs
+test_backup_delete_duplicate_selection() {
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    load_backup_sh_for_test "$t"
+    list_backup_timestamps_desc() { printf '20260102_120000\n20260101_120000\n'; }
+    list_backups() { :; }
+    get_file_size() { echo 1 MB; }
+    confirm_action() { echo "ask: $1"; }
+    remove_backup_artifacts() { echo "rm: $2"; }
+    delete_backups vm1 <<<"1,1" 2>&1
+  )
+  if grep -qx 'ask: Delete 1 backup of vm1?' <<<"$out" && [ "$(grep -c '^rm: 20260102_120000$' <<<"$out")" = 1 ]; then
+    log_test "PASS" "backup delete: a number picked twice counts once (#215)"
+  else
+    log_test "FAIL" "backup delete: a number picked twice counts once (#215)" "$(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2030,SC2031 # stubs run in subshells
+test_admin_usage_statuses() {
+  local t r="" rc c
+  t=$(mktemp -d)
+  mkdir -p "$t/bin"
+  for c in virsh wget qemu-img; do printf '#!/bin/sh\n' >"$t/bin/$c" && chmod +x "$t/bin/$c"; done
+  st() {
+    "$@" >"$t/out" 2>&1
+    echo $?
+  }
+  [ "$(st bash "$SCRIPT_DIR/doctor.sh" --bogus)" = 2 ] && [ "$(st bash "$SCRIPT_DIR/doctor.sh" --only host,bogus)" = 2 ] && r+="doctor-usage "
+  doc() {
+    (
+      source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+      nwfilter_selinux_ok() { :; }
+      load_dcvm_config() { :; }
+      require_root() { :; }
+      caller_role() { echo root; }
+      timeout() { shift && "$@"; }
+      check_vms() { echo checked; }
+      eval "$1"
+      main --vm nosuch --only vms --quiet
+    )
+  }
+  rc=$(st doc 'virsh() { [ "$1" = list ]; }')
+  [ "$rc" = 1 ] && ! grep -q checked "$t/out" && grep -q "VM 'nosuch' does not exist" "$t/out" && r+="doctor-vm "
+  rc=$(st doc 'virsh() { return 1; }')
+  grep -q checked "$t/out" && r+="doctor-libvirt-down "
+  for c in download check best; do
+    [ "$(st bash "$SCRIPT_DIR/mirror-manager.sh" "$c")" = 2 ] || r+="template-$c "
+  done
+  bk() { (load_backup_sh_for_test "$t" && PATH="$t/bin:$PATH" && main "$@"); }
+  for c in create restore export; do
+    [ "$(st bk "$c")" = 2 ] || r+="backup-$c "
+  done
+  net() {
+    (
+      source "$SCRIPT_DIR/../network/network-manager.sh" >/dev/null 2>&1
+      load_dcvm_config() { :; }
+      require_root() { :; }
+      check_dependencies() { :; }
+      cmd_status() { echo ran; }
+      cmd_leases() { echo ran; }
+      main "$@"
+    )
+  }
+  for c in "status extra" "leases extra" "ip-forwarding maybe" "ip-forwarding on off" "show extra"; do
+    # shellcheck disable=SC2086 # split into words
+    rc=$(st net $c)
+    [ "$rc" = 2 ] && ! grep -q '^ran' "$t/out" || r+="network:$c "
+  done
+  [ "$(st bash "$SCRIPT_DIR/../storage/storage-manager.sh" storage --bogus)" = 2 ] && r+="storage "
+  acc() {
+    (
+      eval "$(sed -n '/^manage_users()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+      load_dcvm_config() { :; }
+      require_admin() { :; }
+      reap_expired() { echo reaped; }
+      ui_table() { cat >/dev/null; }
+      main "$@"
+    )
+  }
+  [ "$(st acc reap extra)" = 2 ] && ! grep -q reaped "$t/out" && [ "$(st acc user list extra)" = 2 ] && [ "$(st acc reap)" = 0 ] && r+="access "
+  if [ "$r" = "doctor-usage doctor-vm doctor-libvirt-down storage access " ]; then
+    log_test "PASS" "admin commands exit 2 on usage errors (doctor, template, backup, network, storage, user list, reap) and doctor --vm of an unknown VM exits 1 (#243)"
+  else
+    log_test "FAIL" "admin commands exit 2 on usage errors (doctor, template, backup, network, storage, user list, reap) and doctor --vm of an unknown VM exits 1 (#243)" "$r"
   fi
   rm -rf "$t"
 }
@@ -6322,6 +9695,97 @@ PY
   fi
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs; COMP_* are read by the completion
+test_completion_by_role() {
+  local out user admin
+  out=$(
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    dcvm() { [ "$*" = "list --json" ] && echo '[{"name":"web"}]'; }
+    _dcvm_lease_macs() { echo 52:54:00:aa:bb:cc; }
+    c() {
+      COMP_WORDS=(dcvm "$@") COMP_CWORD=$#
+      _dcvm_completion
+      echo "${COMPREPLY[*]}"
+    }
+    _dcvm_admin() { false; }
+    echo "$(c network dhcp clear "")|$(c delete --)|$(c network ports add "")|$(c stop --)|$(c start --)|$(c network vnc status "")"
+    _dcvm_admin() { :; }
+    echo "$(c network dhcp clear "")|$(c delete --)"
+    c ""
+  )
+  user=$(sed -n 1p <<<"$out")
+  admin=$(sed -n 2p <<<"$out")
+  if [ "$user" = "|--yes --json|web --dry-run|--all --force|--all|web" ] && [ "$admin" = "web 52:54:00:aa:bb:cc --dry-run|--yes --json --all" ] &&
+    [ "$(sed -n 3p <<<"$out" | tr ' ' '\n' | grep -cxE 'update|-v')" = 2 ]; then
+    log_test "PASS" "completion offers dhcp lease MACs and delete --all only to root and admins, ports add/remove, network vnc, --all and the update/-v aliases (#244 #215)"
+  else
+    log_test "FAIL" "completion offers dhcp lease MACs and delete --all only to root and admins, ports add/remove, network vnc, --all and the update/-v aliases (#244 #215)" "user: $user | admin: $admin"
+  fi
+}
+
+# shellcheck disable=SC2016 # the stub scripts expand their own arguments
+test_group_help_and_json_names() {
+  local t f out bad="" rc
+  t=$(mktemp -d)
+  mkdir -p "$t/bin"
+  # A non-root caller: without the group help, these would go to the (missing) dcvm socket.
+  printf '#!/bin/sh\n[ "$1" = -u ] && echo 1000 && exit 0\nexec %s "$@"\n' "$(command -v id)" >"$t/bin/id"
+  for f in virsh iptables qemu-img; do
+    printf '#!/bin/sh\necho "%s $*" >>"%s/ran"\n' "$f" "$t" >"$t/bin/$f"
+  done
+  chmod +x "$t/bin/"*
+  for f in "backup" "backup help" "network ports" "network ports help" "network dhcp" "network dhcp help" "network vnc" \
+    "network vnc help" "network help" "template help"; do
+    # shellcheck disable=SC2086
+    out=$(PATH="$t/bin:$PATH" NO_COLOR=1 DCVM_SOCKET="$t/none" bash "$SCRIPT_DIR/../../dcvm" $f </dev/null 2>&1) &&
+      grep -q 'Usage: dcvm' <<<"$out" || bad+="$f: $(head -1 <<<"$out"); "
+  done
+  [ -f "$t/ran" ] && bad+="ran: $(tr '\n' ' ' <"$t/ran"); "
+  dm() { (eval "$(sed -n '/^command_name()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && route_command() { echo "ran $*"; } && main "$@") 2>/dev/null; }
+  grep -qF '"message":"dcvm network ports show has no --json output"' <<<"$(dm network ports show --json)" || bad+="root ports name; "
+  grep -qF '"message":"dcvm backup export has no --json output"' <<<"$(dm backup export web latest --json)" || bad+="root export name; "
+  grep -qF '"message":"dcvm network has no --json output"' <<<"$(dm network bogus --json)" &&
+    grep -qF '"message":"dcvm network ports show has no --json output"' <<<"$(dm network --json ports show)" || bad+="root walk is not the server's; "
+  for f in network-manager port-forward dhcp; do
+    # shellcheck disable=SC1090
+    (source "$SCRIPT_DIR/../network/$f.sh" && load_dcvm_config() { :; } && require_root() { :; } && check_dependencies() { :; } && main bogus) >/dev/null 2>&1
+    rc=$?
+    [ "$rc" = 2 ] || bad+="root $f bogus exits $rc; "
+  done
+  bash "$SCRIPT_DIR/../storage/backup.sh" bogus >/dev/null 2>&1 </dev/null
+  rc=$?
+  [ "$rc" = 2 ] || bad+="root backup bogus exits $rc; "
+  bash "$SCRIPT_DIR/mirror-manager.sh" bogus >/dev/null 2>&1 </dev/null
+  rc=$?
+  [ "$rc" = 2 ] || bad+="root template bogus exits $rc; "
+  if command -v python3 >/dev/null 2>&1; then
+    out=$(
+      python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" <<'PY' 2>&1
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("srv", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+for argv in (["network", "ports", "show", "--json"], ["backup", "export", "web", "latest", "--json"], ["network", "vnc", "status", "web", "--json"], ["network", "bogus", "--json"]):
+    try:
+        s.decide_user({"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}, argv)
+        print("allowed")
+    except s.Denied as e:
+        print(e)
+PY
+    )
+    [ "$(tr '\n' '|' <<<"$out")" = "dcvm network ports show has no --json output|dcvm backup export has no --json output|dcvm network vnc has no --json output|dcvm network has no --json output|" ] || bad+="server names: $out; "
+  fi
+  out=$(NO_COLOR=1 bash "$SCRIPT_DIR/mirror-manager.sh" status nosuchimg 2>&1)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q 'Usage: dcvm template status' <<<"$out" || bad+="template status took an image ($rc); "
+  if [ -z "$bad" ]; then
+    log_test "PASS" "bare groups and 'help' as a subcommand show the group's help (exit 0) without the socket; --json refusals name the subcommand alike for root and users; an unknown subcommand exits 2 for root as for users; template status refuses an argument (#243)"
+  else
+    log_test "FAIL" "bare groups and 'help' as a subcommand show the group's help (exit 0) without the socket; --json refusals name the subcommand alike for root and users; an unknown subcommand exits 2 for root as for users; template status refuses an argument (#243)" "$bad"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2030,SC2031,SC2317 # stubs in subshells
 test_import_tmp_and_yes() {
   local t r=""
@@ -6353,6 +9817,221 @@ test_import_tmp_and_yes() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2016,SC2317 # stubs run through eval
+test_import_unpacks_under_backups() {
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/pkg" "$t/backups/.import-zzzzzz"
+  echo x >"$t/pkg/web-disk-20260101_000000.qcow2.gz"
+  echo x >"$t/pkg/web-config-20260101_000000.xml"
+  tar -czf "$t/pkg.tar.gz" -C "$t/pkg" .
+  echo garbage >"$t/bad.tar.gz"
+  cp "$t/pkg/"* "$t/backups/.import-zzzzzz/" && echo 0 >"$t/backups/.import-zzzzzz/owner"
+  echo build=/x/leftover.qcow2 >"$t/backups/.import-zzzzzz/base"
+  imp() { (load_backup_sh_for_test "$t" && BACKUP_DIR="$t/backups" && caller_uid() { echo 0; } && restore_vm() { :; } && virsh() { return 1; } && eval "$1") >"$t/out" 2>&1; }
+  imp 'list_all_backups; backup_builds'
+  grep -q 'No backups found' "$t/out" && ! grep -q leftover "$t/out" && r+="leftover-ignored "
+  rm -rf "$t/backups/.import-zzzzzz"
+  imp 'tar() { stat -c %a "${@: -1}" >"$t/mode"; printf %s "${@: -1}" >"$t/dir"; command tar "$@"; }; import_backup "$t/pkg.tar.gz"'
+  [[ "$(cat "$t/dir")" == "$t/backups/.import-"* ]] && [ "$(cat "$t/mode")" = 700 ] && [ ! -e "$(cat "$t/dir")" ] &&
+    [ -f "$t/backups/web-20260101_000000/web-disk-20260101_000000.qcow2.gz" ] && r+="under-backups "
+  rm -rf "$t/backups/web-20260101_000000"
+  imp 'me=$BASHPID; tar() { printf %s "${@: -1}" >"$t/dir"; command tar "$@"; kill -TERM "$me"; }; import_backup "$t/pkg.tar.gz"'
+  [ -s "$t/dir" ] && [ ! -e "$(cat "$t/dir")" ] && [ ! -e "$t/backups/web-20260101_000000" ] && r+="interrupted-removed "
+  imp 'tar() { echo "tar: ./x: Cannot write: No space left on device" >&2; return 2; }; import_backup "$t/pkg.tar.gz"'
+  grep -q "No space left in $t/backups" "$t/out" && r+="enospc "
+  imp 'import_backup "$t/bad.tar.gz"'
+  grep -qE 'corrupt archive: .*\((gzip|tar): ' "$t/out" && r+="tar-error-shown "
+  imp 'free_bytes() { echo 0; }; tar() { echo called >"$t/tar-called"; }; import_backup "$t/pkg.tar.gz"'
+  grep -q 'Not enough space' "$t/out" && [ ! -e "$t/tar-called" ] && r+="space-checked "
+  [ -z "$(find "$t/backups" -name '.import-*')" ] && r+="no-leftovers "
+  if [ "$r" = "leftover-ignored under-backups interrupted-removed enospc tar-error-shown space-checked no-leftovers " ]; then
+    log_test "PASS" "backup import unpacks in a 700 folder under the backup directory, removes it however it ends, checks space and shows tar's error (#223)"
+  else
+    log_test "FAIL" "backup import unpacks in a 700 folder under the backup directory, removes it however it ends, checks space and shows tar's error (#223)" "$r; $(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
+test_restore_deleted_vm() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "a deleted VM is restored under its own name (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  echo 4242 >"$t/base/backups/web-20260101_120000/owner"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+defined = set()
+s.domain_known = lambda vm: vm in defined
+s.run_module = lambda ctx, *_a: defined.add(ctx["vm"]) or 0
+def decide(uid, *args):
+    ctx = {"uid": uid, "user": "u", "role": "user", "origin": "agent", "files": {}}
+    argv = ["backup", "restore"] + list(args)
+    try:
+        return ctx, s.decide_user(ctx, argv)
+    except s.Denied as e:
+        return ctx, e.code
+with open(s.LIMITS, "w") as f:
+    f.write("user.u.max_ttl=2d\nvms=0\n")
+ctx, argv = decide(4242, "web", "--yes")
+try:
+    s.execute(ctx, None, argv, {}, {})
+except s.Denied as e:
+    if e.code == "quota-exceeded" and s.registry_read("web") is None:
+        print("quota")
+with open(s.LIMITS, "w") as f:
+    f.write("user.u.max_ttl=2d\n")
+if decide(4242, "web", "20260101_120000")[1] == ["backup", "restore", "web", "20260101_120000", "web"]:
+    print("with-id")
+if decide(5151, "web")[1] == "not-found":
+    print("not-theirs")
+ctx, argv = decide(4242, "web", "--yes")
+if argv == ["backup", "restore", "web", "latest", "web", "--yes"] and ctx.get("new_vm"):
+    s.execute(ctx, None, argv, {"argv": ["backup", "restore", "web", "--yes"]}, {})
+    e = s.registry_read("web")
+    if e.get("state") == "ready" and int(e["expires"]) - int(e["created"]) == 172800:
+        print("own-name")
+if decide(4242, "web", "--yes")[1] == ["backup", "restore", "web", "--yes"]:
+    print("in-place")
+PY
+  )
+  if [ "$(tr '\n' ' ' <<<"$out")" = "quota with-id not-theirs own-name in-place " ]; then
+    log_test "PASS" "a user's backup of a deleted VM is restored under its own name as a new VM: VM quota, max_ttl and backup ownership apply (#242)"
+  else
+    log_test "FAIL" "a user's backup of a deleted VM is restored under its own name as a new VM: VM quota, max_ttl and backup ownership apply (#242)" "$(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+test_lsof_installed() {
+  local r=""
+  [ "$(grep -cE '^ *local (debian|arch|fedora)_packages=\(.* lsof[ )]' "$SCRIPT_DIR/../installation/install-dcvm.sh")" = 3 ] && r+="installer "
+  grep -qE '^ *for cmd in .* lsof[ ;]' "$SCRIPT_DIR/doctor.sh" && r+="doctor "
+  if [ "$r" = "installer doctor " ]; then
+    log_test "PASS" "the installer installs lsof (fix-lock needs it) and doctor reports it missing (#242)"
+  else
+    log_test "FAIL" "the installer installs lsof (fix-lock needs it) and doctor reports it missing (#242)" "$r"
+  fi
+}
+
+test_restore_max_ttl() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "restored VMs get max_ttl (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  echo 4242 >"$t/base/backups/web-20260101_120000/owner"
+  printf 'owner_uid=4242\nowner=u\nexpires=4102444800\n' >"$t/h/vms/web"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+defined = {"web"}
+s.domain_known = lambda vm: vm in defined
+s.run_module = lambda ctx, *_a: defined.add(ctx["vm"]) or 0
+def restore(*args):
+    ctx = {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+    argv = ["backup", "restore"] + list(args)
+    s.execute(ctx, None, s.decide_user(ctx, argv), {"argv": argv}, {})
+    return s.registry_read(ctx["vm"])
+with open(s.LIMITS, "w") as f:
+    f.write("max_ttl=1d\nuser.u.max_ttl=2d\n")
+e = restore("web", "latest", "copy")
+if e.get("state") == "ready" and int(e["expires"]) - int(e["created"]) == 172800:
+    print("capped")
+if restore("web", "latest", "--yes").get("expires") == "4102444800":
+    print("in-place-kept")
+os.unlink(s.LIMITS)
+if "expires" not in restore("web", "latest", "free"):
+    print("uncapped")
+PY
+  )
+  if [ "$(echo $out)" = "capped in-place-kept uncapped" ]; then
+    log_test "PASS" "a backup restored as a new VM expires after the caller's max_ttl; an in-place restore keeps the VM's expiry (#224)"
+  else
+    log_test "FAIL" "a backup restored as a new VM expires after the caller's max_ttl; an in-place restore keeps the VM's expiry (#224)" "$(echo $out)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_sanitize_nvram_own_vars() {
+  local t r="" f
+  t=$(mktemp -d)
+  for f in web_VARS.fd other_VARS.fd ../nvram/web_VARS.fd; do
+    printf "<domain><name>old</name><os><nvram template='/usr/share/OVMF/OVMF_VARS.fd'>/var/lib/libvirt/qemu/nvram/%s</nvram></os><devices><disk type='file' device='disk'><target dev='vda'/></disk></devices></domain>\n" "$f" >"$t/vm.xml"
+    sanitize_domain_xml "$t/vm.xml" web /x/web-disk.qcow2 false && grep -q '<nvram' "$t/vm.xml" && r+="kept:$f "
+  done
+  if [ "$r" = "kept:web_VARS.fd " ]; then
+    log_test "PASS" "domain XML sanitizer keeps an NVRAM file only when it is the VM's own <name>_VARS.fd (#235)"
+  else
+    log_test "FAIL" "domain XML sanitizer keeps an NVRAM file only when it is the VM's own <name>_VARS.fd (#235)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+test_sanitize_nvram_template() {
+  local t r="" f
+  t=$(mktemp -d)
+  for f in /usr/share/OVMF/OVMF_VARS.fd /usr/share/../../etc/shadow /usr/share/OVMF/../../../etc/shadow /etc/shadow; do
+    printf "<domain><name>old</name><os><nvram template='%s'>/var/lib/libvirt/qemu/nvram/web_VARS.fd</nvram></os><devices><disk type='file' device='disk'><target dev='vda'/></disk></devices></domain>\n" "$f" >"$t/vm.xml"
+    sanitize_domain_xml "$t/vm.xml" web /x/web-disk.qcow2 false && grep -q '<nvram' "$t/vm.xml" && r+="kept:$f "
+  done
+  if [ "$r" = "kept:/usr/share/OVMF/OVMF_VARS.fd " ]; then
+    log_test "PASS" "domain XML sanitizer drops an NVRAM template outside /usr/share, such as one with '..' (#237)"
+  else
+    log_test "FAIL" "domain XML sanitizer drops an NVRAM template outside /usr/share, such as one with '..' (#237)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2030,SC2031,SC2317 # stubs in subshells
+test_backup_owner_cloud_init() {
+  local t r="" ts=20260101_120000 owner
+  t=$(mktemp -d)
+  mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1/cloud-init" "$t/config/network" "$t/state/vms"
+  echo backup-disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices><disk type='file' device='disk'><source file='%s'/></disk></devices></domain>\n" "$t/vms/vm1/vm1-disk.qcow2" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  echo 1000 >"$t/backups/vm1-$ts/owner"
+  echo 'dhcp4: false' >"$t/vms/vm1/cloud-init/network-config"
+  printf 'VM_NAME="vm1"\nIP="10.10.10.50"\n' >"$t/config/network/vm1.conf"
+  for owner in 2000 1000; do
+    printf 'owner_uid=%s\n' "$owner" >"$t/state/vms/vm1"
+    (
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      export DCVM_STATE_DIR="$t/state"
+      DCVM_CALLER_ROLE=user DCVM_CALLER_UID=1000 export_backup vm1 latest "$t/exp-$owner" </dev/null >/dev/null 2>&1
+      restore_vm vm1 "$ts" "" "" "copy$owner" </dev/null >"$t/out-$owner" 2>&1
+    )
+    tar -tzf "$t/exp-$owner/vm1-$ts.tar.gz" 2>/dev/null | grep -q network-config && r+="export-$owner "
+    grep -q 'keeps static IP 10.10.10.50' "$t/out-$owner" && r+="restore-$owner "
+  done
+  if [ "$r" = "export-1000 restore-1000 " ]; then
+    log_test "PASS" "backup export and restore as a new VM use the live VM's cloud-init and static IP only while it has the backup's owner (#236)"
+  else
+    log_test "FAIL" "backup export and restore as a new VM use the live VM's cloud-init and static IP only while it has the backup's owner (#236)" "$r; $(tail -2 "$t/out-2000" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317,SC1091 # stubs
 test_uninstall_leftovers() {
   local r="" main_text
@@ -6364,11 +10043,11 @@ test_uninstall_leftovers() {
     require_confirmation "x" >/dev/null 2>&1
     echo "unreached"
   ) >/dev/null
-  [ $? = 1 ] && r+="cancel "
+  [ $? = 130 ] && r+="cancel "
   if [ "$r" = "removed cancel " ]; then
-    log_test "PASS" "uninstall removes limits, audit and storage logs and dcvm's state; a cancel exits 1 (#199)"
+    log_test "PASS" "uninstall removes limits, audit and storage logs and dcvm's state; a cancel exits 130 (#199, #243)"
   else
-    log_test "FAIL" "uninstall removes limits, audit and storage logs and dcvm's state; a cancel exits 1 (#199)" "$r"
+    log_test "FAIL" "uninstall removes limits, audit and storage logs and dcvm's state; a cancel exits 130 (#199, #243)" "$r"
   fi
 }
 
@@ -6472,7 +10151,7 @@ test_doctor_seed_permissions() {
   ) 2>&1
   grep -q 'open to other local users' <<<"$out" && grep -q '^problems=1' <<<"$out" && r+="found "
   # Without root the seed can't become root's, so the last check still reports it.
-  grep -q 'closed VM disks, cloud-init seeds' <<<"$out" && { [ "$(id -u)" != 0 ] || grep -q '1 cloud-init seed, backups and network records closed' <<<"$out"; } && r+="fixed "
+  grep -q 'closed VM disks, cloud-init seeds' <<<"$out" && { [ "$(id -u)" != 0 ] || grep -q '1 cloud-init seed, backups, network records and logs closed' <<<"$out"; } && r+="fixed "
   [ "$(stat -c %a "$t/vms" "$t/vms/web/cloud-init" "$t/vms/web/cloud-init/user-data" | tr '\n' ' ')" = "711 700 600 " ] && r+="modes "
   if [ "$(id -u)" = 0 ]; then
     chown nobody "$t/vms/web/cloud-init/user-data"
@@ -6487,6 +10166,34 @@ test_doctor_seed_permissions() {
     log_test "PASS" "doctor checks cloud-init seeds (700/600, root's) and the vms folder (711) and fixes them"
   else
     log_test "FAIL" "doctor checks cloud-init seeds (700/600, root's) and the vms folder (711) and fixes them" "$r; $(tr '\n' '|' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2030,SC2031,SC1091 # globals read by doctor.sh
+test_private_logs() {
+  local t r="" out
+  t=$(mktemp -d)
+  (umask 022 && log_to_file "$t/new.log" "deleted web") && [ "$(stat -c %a "$t/new.log")" = 600 ] && r+="created-600 "
+  echo old >"$t/backup.log"
+  echo other >"$t/target"
+  chmod 644 "$t/backup.log" "$t/target"
+  ln -s "$t/target" "$t/link.log"
+  out=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    TERM=dumb DATACENTER_BASE="$t/none" DCVM_PRIVATE_LOGS=("$t/backup.log" "$t/link.log" "$t/missing.log")
+    FIX=false vm_permissions
+    FIX=true vm_permissions
+    FIX=false vm_permissions
+  ) 2>&1
+  grep -q "dcvm's logs" <<<"$out" && grep -q 'closed VM disks, cloud-init seeds, backups, network records and logs' <<<"$out" &&
+    grep -q 'network records and logs closed to other users' <<<"$out" && r+="doctor "
+  [ "$(stat -c %a "$t/backup.log" "$t/target" | tr '\n' ' ')" = "600 644 " ] && r+="modes "
+  grep -qx 'close_private_logs' "$SCRIPT_DIR/../installation/post-update.sh" && r+="post-update "
+  if [ "$r" = "created-600 doctor modes post-update " ]; then
+    log_test "PASS" "dcvm's logs, which name other users' VMs, are made 0600; doctor --fix and self-update close older ones and never follow a symlink (#244)"
+  else
+    log_test "FAIL" "dcvm's logs, which name other users' VMs, are made 0600; doctor --fix and self-update close older ones and never follow a symlink (#244)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-400)"
   fi
   rm -rf "$t"
 }
@@ -6655,6 +10362,14 @@ test_update_completion_and_units() {
   rm -rf "$t"
 }
 
+test_uninstall_private_logs() {
+  if sed -n '/^main()/,/^}/p' "$SCRIPT_DIR/../installation/uninstall-dcvm.sh" | grep -q '^  rm -f .*"${DCVM_PRIVATE_LOGS\[@\]}"'; then
+    log_test "PASS" "uninstall removes every private log, also dcvm-backup.log and dcvm-reaper.log (#244)"
+  else
+    log_test "FAIL" "uninstall removes every private log, also dcvm-backup.log and dcvm-reaper.log (#244)"
+  fi
+}
+
 test_quota_reads_and_export_target() {
   if ! command -v python3 >/dev/null 2>&1; then
     log_test "SKIP" "quota and export target checks (python3 not installed)"
@@ -6802,8 +10517,8 @@ test_create_undo_and_name_lock() {
     mkdir -p "$t/run/locks"
     flock "$t/run/locks/vm-web" sleep 2 &
     sleep 0.5
-    lock() { (unset DCVM_CALLER_ROLE && DCVM_STATE_DIR="$t" && flock() { command flock -n "${@: -1}"; } && eval "$1") >/dev/null 2>&1; }
-    ! lock 'lock_vm_name web' && lock 'DCVM_CALLER_ROLE=user lock_vm_name web' && r+="held "
+    lock() { (unset DCVM_CALLER_ROLE DCVM_VM_LOCKS && DCVM_STATE_DIR="$t" && flock() { command flock -n "${@: -1}"; } && eval "$1") >/dev/null 2>&1; }
+    ! lock 'lock_vm_name web' && lock 'DCVM_CALLER_ROLE=user DCVM_VM_LOCKS="db web" lock_vm_name web' && r+="held "
     wait
     lock 'lock_vm_name web' && r+="free "
   else
@@ -6813,6 +10528,788 @@ test_create_undo_and_name_lock() {
     log_test "PASS" "create undoes only what it made, by the UUID it gave the VM; root's create takes the server's per-VM lock (#199)"
   else
     log_test "FAIL" "create undoes only what it made, by the UUID it gave the VM; root's create takes the server's per-VM lock (#199)" "$r; $(tr '\n' ' ' <"$t/virsh")"
+  fi
+  rm -rf "$t"
+}
+
+wave4_server() {
+  python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" "$1" 2>&1 <<PY
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("srv", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+os.makedirs(t + "/h/vms", exist_ok=True)
+with open(t + "/conf", "w") as f:
+    f.write('DATACENTER_BASE="%s/base"\n' % t)
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def code(f, *a):
+    try:
+        f(*a)
+        return "allowed"
+    except s.Denied as e:
+        return e.code
+$(cat)
+PY
+}
+
+# shellcheck disable=SC2317 # helpers run in subshells
+test_vm_name_not_virsh_id() {
+  local t r="" uuid=550e8400-e29b-41d4-a716-446655440000
+  t=$(mktemp -d)
+  ! (validate_vm_name 005) 2>/dev/null && ! (validate_vm_name "$uuid") 2>/dev/null && ! (validate_vm_name "${uuid//-/}") 2>/dev/null &&
+    (validate_vm_name 1web && validate_vm_name web-005 && validate_vm_name deadbeef) >/dev/null 2>&1 && r+="bash "
+  (DCVM_ERROR_FILE="$t/err" && validate_vm_name 123) 2>/dev/null
+  [ "$(head -1 "$t/err")" = invalid-argument ] && grep -q "ID or UUID" "$t/err" && r+="why "
+  ! safe_vm_name 005 && ! registry_file "${uuid^^}" >/dev/null && safe_vm_name web && r+="registry "
+  if command -v python3 >/dev/null 2>&1; then
+    [ "$(
+      wave4_server "$t" <<PY
+names = ["005", "$uuid", "${uuid//-/}", "${uuid^^}"]
+print(all(code(s.new_vm_name, n) == code(s.own_vm, user(), n) == "invalid-argument" for n in names)
+      and code(s.new_vm_name, "1web") == code(s.new_vm_name, "web-005") == "allowed")
+try:
+    s.new_vm_name("005")
+except s.Denied as e:
+    print("UUID" in str(e))
+PY
+    )" = $'True\nTrue' ] && r+="server "
+  else
+    r+="server "
+  fi
+  if [ "$r" = "bash why registry server " ]; then
+    log_test "PASS" "VM names that are all digits or shaped like a UUID are refused (virsh would read them as another VM's ID or UUID) (#218)"
+  else
+    log_test "FAIL" "VM names that are all digits or shaped like a UUID are refused (virsh would read them as another VM's ID or UUID) (#218)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs are called by vm-manager.sh
+test_bulk_start_stop_locks() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "start/stop/restart --all skip a VM another command holds (flock not installed)"
+    return
+  fi
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/run/locks"
+  out=$(
+    source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t"
+    unset DCVM_VM_LOCKS
+    load_dcvm_config() { :; }
+    flock() { command flock -n "${@: -1}"; }
+    virsh() { echo "virsh $*" >>"$t/calls"; }
+    prepare_vm_disk() { :; }
+    restart_vm() { echo "restart $1" >>"$t/calls"; }
+    vms_in_state() { printf 'web\n%s\n' "$([ "$1" = running ] && echo db || echo off1)"; }
+    exec {held}>>"$t/run/locks/vm-web"
+    command flock -n "$held"
+    (main start --all 2>&1)
+    echo "start-rc=$?"
+    (main stop --all 2>&1)
+    echo "stop-rc=$?"
+    (main restart --all 2>&1)
+    echo "restart-rc=$?"
+    stop_vms() { echo "stop_vms $*"; }
+    (main stop web 2>&1)
+    echo "single-rc=$?"
+    (DCVM_VM_LOCKS=web main stop web 2>&1)
+    echo "server-rc=$?"
+  )
+  [ "$(sort "$t/calls" | tr '\n' ' ')" = "restart db virsh shutdown db virsh start off1 virsh start off1 " ] && r+="others-run "
+  [ "$(grep -c 'web.*skipped' <<<"$out")" = 4 ] && grep -qx start-rc=1 <<<"$out" && grep -qx stop-rc=1 <<<"$out" && grep -qx restart-rc=1 <<<"$out" && r+="skipped "
+  grep -qx single-rc=75 <<<"$out" && r+="single-busy "
+  [ "$(grep -cx 'stop_vms web false' <<<"$out")" = 1 ] && grep -qx server-rc=0 <<<"$out" && r+="server-held "
+  if [ "$r" = "others-run skipped single-busy server-held " ]; then
+    log_test "PASS" "start/stop/restart --all skip (and report) a VM another command holds and fail; one VM waits for its lock unless the server holds it (#225)"
+  else
+    log_test "FAIL" "start/stop/restart --all skip (and report) a VM another command holds and fail; one VM waits for its lock unless the server holds it (#225)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400) | $(tr '\n' ' ' <"$t/calls")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs are called by access.sh functions
+test_libvirt_down_is_not_missing() {
+  local t r="" out
+  t=$(mktemp -d)
+  out=$(
+    eval "$(sed -n '/^no_such_vm()/,/^}/p; /^show_info()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    check_vm_exists() { return 1; }
+    virsh() { return 1; }
+    json_run show_info web --json 2>/dev/null
+    echo "rc=$?"
+    json_run vm_ttl web "" --json 2>/dev/null
+    echo "rc=$?"
+    virsh() { :; }
+    json_run show_info web --json 2>/dev/null
+    echo "rc=$?"
+  )
+  [ "$(grep -c '"code":"libvirt-unavailable"' <<<"$out")" = 2 ] && [ "$(grep -c '^rc=69$' <<<"$out")" = 2 ] &&
+    grep -q '"code":"not-found"' <<<"$out" && [ "$(tail -1 <<<"$out")" = rc=1 ] && r+="bash "
+  if ! command -v python3 >/dev/null 2>&1; then
+    r+="server "
+  elif [ "$(
+    wave4_server "$t" <<'PY'
+s.domain_known = lambda vm: None
+print(code(s.name_taken, "newvm"), s.EXIT["libvirt-unavailable"])
+s.domain_known = lambda vm: False
+print(code(s.name_taken, "newvm"))
+PY
+  )" = $'libvirt-unavailable 69\nallowed' ]; then
+    r+="server "
+  fi
+  if [ "$r" = "bash server " ]; then
+    log_test "PASS" "with libvirt down, info and ttl say libvirt-unavailable (69), not not-found, and the service no longer calls every new name taken (#226)"
+  else
+    log_test "FAIL" "with libvirt down, info and ttl say libvirt-unavailable (69), not not-found, and the service no longer calls every new name taken (#226)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC1091 # globals are read by the sourced create-vm.sh
+test_spec_secret_long_keys() {
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    command -v openssl >/dev/null || generate_password_hash() { printf '$6$%s$%s\n' "${2:-salt}" "$(printf '%s%s' "${2:-salt}" "${1:0:256}" | sha256sum | cut -c1-40)"; }
+    export DCVM_STATE_DIR="$t" DCVM_CALLER_UID=4242
+    FORCE_MODE=true FLAG_PASSWORD=pw VM_NAMES=(n1) BASE_STATIC_IP=""
+    create_secrets | grep -qE '^[0-9a-f]{64}$' && echo digest
+    FLAG_TAILSCALE_AUTHKEY="$(printf '%0300d' 0)a"
+    registry_set n1 owner_uid=4242 "spec=$(create_spec 0)" "spec_secret=$(generate_password_hash "$(create_secrets)")"
+    FLAG_TAILSCALE_AUTHKEY="$(printf '%0300d' 0)b"
+    (DCVM_ERROR_FILE="$t/err" && same_vm_or_die n1 "$(create_spec 0)" "$(create_secrets)" >/dev/null 2>&1) || head -1 "$t/err"
+  )
+  if [ "$(tr '\n' ' ' <<<"$out")" = "digest exists-different " ]; then
+    log_test "PASS" "a create retry with secrets that differ only after 256 bytes (a long Tailscale key) gets exists-different (#228)"
+  else
+    log_test "FAIL" "a create retry with secrets that differ only after 256 bytes (a long Tailscale key) gets exists-different (#228)" "$(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC1091 # globals and stubs are read by the extracted lines of create-vm.sh
+test_create_root_env_secrets() {
+  local r=""
+  sec() {
+    (
+      source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+      read_dcvm_secrets() { :; }
+      eval "$1"
+      eval "$(sed -n '/^  read_dcvm_secrets$/,/DCVM_SECRET_TAILSCALE_AUTHKEY/p' "$SCRIPT_DIR/../core/create-vm.sh")"
+      echo "$FLAG_ROOT_PASSWORD/$FLAG_ENABLE_ROOT/$FLAG_TAILSCALE_AUTHKEY"
+    )
+  }
+  export DCVM_ROOT_PASSWORD=rp DCVM_TAILSCALE_AUTHKEY=tskey-env
+  [ "$(DCVM_CALLER_ROLE=root sec 'FLAG_OS=4')" = "rp/y/tskey-env" ] && r+="root-env "
+  [ "$(DCVM_CALLER_ROLE=root sec 'FLAG_ROOT_PASSWORD=flag FLAG_TAILSCALE_AUTHKEY=tskey-flag')" = "flag//tskey-flag" ] && r+="flag-wins "
+  [ "$(DCVM_CALLER_ROLE=root sec 'FLAG_OS=/srv/iso/x.iso')" = "//" ] && r+="iso-ignores "
+  [ "$(DCVM_CALLER_ROLE=user sec 'FLAG_OS=4')" = "//" ] && r+="user-ignores "
+  unset DCVM_ROOT_PASSWORD DCVM_TAILSCALE_AUTHKEY
+  if [ "$r" = "root-env flag-wins iso-ignores user-ignores " ]; then
+    log_test "PASS" "root's own create reads DCVM_ROOT_PASSWORD (enabling root, as -r does) and DCVM_TAILSCALE_AUTHKEY, a flag wins, and an ISO create or a user's module ignores them (#244)"
+  else
+    log_test "FAIL" "root's own create reads DCVM_ROOT_PASSWORD (enabling root, as -r does) and DCVM_TAILSCALE_AUTHKEY, a flag wins, and an ISO create or a user's module ignores them (#244)" "$r"
+  fi
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs are called by delete-vm.sh and access.sh
+test_delete_locks_and_spares_creating() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "delete takes the VM's lock and leaves a create in progress alone (flock not installed)"
+    return
+  fi
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/run/locks" "$t/base/vms/mk" "$t/base/vms/web" "$t/fake"
+  out=$(
+    source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t" DATACENTER_BASE="$t/base"
+    unset DCVM_VM_LOCKS
+    flock() { command flock -n "${@: -1}"; }
+    virsh() { :; }
+    check_vm_exists() { return 1; }
+    get_port_mappings_file() { echo "$t/pm"; }
+    drop_port_mapping() { :; }
+    registry_set mk owner_uid=4242 state=creating
+    registry_set web owner_uid=0 state=ready
+    exec {held}>>"$t/run/locks/vm-web"
+    command flock -n "$held"
+    (delete_single_vm web >/dev/null 2>&1)
+    echo "busy-rc=$?"
+    [ -f "$t/vms/web" ] && [ -d "$t/base/vms/web" ] && echo web-kept
+    (DCVM_VM_LOCKS=web delete_single_vm web >/dev/null 2>&1)
+    echo "held-rc=$?"
+    [ ! -e "$t/vms/web" ] && [ ! -e "$t/base/vms/web" ] && echo web-gone
+    (delete_single_vm mk >/dev/null 2>&1)
+    echo "creating-rc=$?"
+    [ -f "$t/vms/mk" ] && [ -d "$t/base/vms/mk" ] && echo mk-kept
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "busy-rc=75 web-kept held-rc=0 web-gone creating-rc=75 mk-kept " ] && r+="delete "
+  printf '#!/bin/bash\necho "$DCVM_VM_LOCKS" >"%s/seen"\n' "$t" >"$t/fake/delete-vm.sh"
+  chmod +x "$t/fake/delete-vm.sh"
+  (
+    DCVM_STATE_DIR="$t"
+    eval "$(sed -n '/^reap_expired()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    SCRIPT_DIR="$t/fake"
+    virsh() { :; }
+    log_to_file() { :; }
+    registry_set old "expires=1"
+    reap_expired
+  ) >/dev/null 2>&1
+  [ "$(cat "$t/seen" 2>/dev/null)" = old ] && r+="reaper "
+  if [ "$r" = "delete reaper " ]; then
+    log_test "PASS" "delete takes the VM's lock (busy, 75) unless the server or reaper holds it, and leaves a record still being created alone (#229)"
+  else
+    log_test "FAIL" "delete takes the VM's lock (busy, 75) unless the server or reaper holds it, and leaves a record still being created alone (#229)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs are called by access.sh and backup.sh functions
+test_busy_and_protected_statuses() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "busy, protected and unknown-command exit statuses (flock not installed)"
+    return
+  fi
+  local t r="" out ts=20260101_120000
+  t=$(mktemp -d)
+  mkdir -p "$t/state/run/locks" "$t/backups/vm1-$ts"
+  echo disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  echo '<domain><name>vm1</name></domain>' >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  printf ' 1    vm1    running\n' >"$t/list"
+  out=$(
+    DCVM_STATE_DIR="$t/state"
+    unset DCVM_VM_LOCKS
+    eval "$(sed -n '/^set_shared()/,/^}/p; /^vm_ttl()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    flock() { command flock -n "${@: -1}"; }
+    check_vm_exists() { :; }
+    is_vm_in_network() { :; }
+    exec {held}>>"$t/state/run/locks/vm-web"
+    command flock -n "$held"
+    (vm_ttl web 2h >/dev/null 2>&1)
+    echo "ttl=$?"
+    (set_shared web 1 >/dev/null 2>&1)
+    echo "share=$?"
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "ttl=75 share=75 " ] && r+="access "
+  out=$(
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    DCVM_STATE_DIR="$t/state"
+    unset DCVM_VM_LOCKS DCVM_CALLER_ROLE
+    flock() { command flock -n "${@: -1}"; }
+    registry_set vm1 protected=1
+    (restore_vm vm1 "$ts" true </dev/null >/dev/null 2>&1)
+    echo "protected=$?"
+    exec {held}>>"$t/state/run/locks/vm-vm1"
+    command flock -n "$held"
+    (restore_vm vm1 "$ts" true </dev/null >/dev/null 2>&1)
+    echo "busy=$?"
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "protected=77 busy=75 " ] && [ "$(cat "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2")" = disk ] && r+="restore "
+  # Root's own dispatch: a group user's dcvm hands every command to the service.
+  (eval "$(sed -n '/^show_usage()/,/^}/p; /^route_command()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && DCVM_ERROR_FILE="$t/err" && route_command no-such-command) >/dev/null 2>&1
+  [ $? = 2 ] && [ "$(head -1 "$t/err")" = invalid-argument ] && r+="unknown "
+  if [ "$r" = "access restore unknown " ]; then
+    log_test "PASS" "ttl, share and restore keep busy (75) from the VM's lock, restoring over a protected VM is denied (77) for root too, and an unknown command is bad usage (2) (#230)"
+  else
+    log_test "FAIL" "ttl, share and restore keep busy (75) from the VM's lock, restoring over a protected VM is denied (77) for root too, and an unknown command is bad usage (2) (#230)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # Python, not shell
+test_server_numbers_and_restore_target() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "server numeric options and restore target (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    wave4_server "$t" <<'PY'
+pc = lambda *a: code(s.parse_create, user(), list(a), False)
+print("digits", pc("vm1", "-m", "\u00b2"), pc("vm1", "-c", "\u0661"), pc("vm1", "-m", "2048", "-c", "2"))
+with open(s.LIMITS, "w") as f:
+    f.write("vms=\u00b2\n")
+print("limits", s.limits_for("u")["vms"])
+os.unlink(s.LIMITS)
+ran = []
+s.run_module = lambda ctx, conn, argv, *_a: ran.append(argv[0]) or 0
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+s.registry_write("b", {"owner_uid": 4242, "owner": "u", "state": "ready", "spec": "os=4", "cpus": 2, "memory_mb": 2048, "disk_gb": 30})
+ctx = dict(user(), vm="b", new_vm=True, quota=(0, 0, 0), mutating=True)
+print("restore", code(s.execute, ctx, None, ["backup", "restore", "a", "latest", "b", "--yes"], {}, {}), ran)
+ctx = dict(user(), vm="b", new_vm=True, quota=(2, 2048, 30), mutating=True)
+print("create", code(s.execute, ctx, None, ["create", "b", "-f"], {}, {}), ran)
+PY
+  )
+  if [ "$out" = $'digits invalid-argument invalid-argument allowed\nlimits 5\nrestore exists []\ncreate allowed [\'create\']' ]; then
+    log_test "PASS" "the server takes only ASCII digits for -m/-c and limits, and a restore's new name never replaces the caller's own -f VM (#231 #232)"
+  else
+    log_test "FAIL" "the server takes only ASCII digits for -m/-c and limits, and a restore's new name never replaces the caller's own -f VM (#231 #232)" "$(tr '\n' '|' <<<"$out" | cut -c1-500)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # Python, not shell
+test_server_expired_and_races() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "server: expired VMs, restore --yes, create races, admin forms, refusal lines (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/base/backups/gone-20260101_120000"
+  echo 4242 >"$t/base/backups/gone-20260101_120000/owner"
+  out=$(
+    wave4_server "$t" <<'PY'
+import json, socket, struct, time
+ran, real_run = [], s.run_module
+s.run_module = lambda ctx, conn, argv, *_a: ran.append(argv[0]) or 0
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+def vm(name, owner=4242, **extra):
+    s.registry_write(name, dict({"owner_uid": owner, "owner": "u", "state": "ready", "cpus": 2, "memory_mb": 2048, "disk_gb": 30}, **extra))
+vm("old", expires=1)
+vm("fresh", expires=int(time.time()) + 3600)
+def run(argv, ctx=None):
+    ctx = ctx or user()
+    final = s.admin_argv(ctx, argv) if ctx["role"] == "admin" else s.decide_user(ctx, argv)
+    return code(s.execute, ctx, None, final, {"argv": argv}, {})
+admin = dict(user(), role="admin")
+print("expired", run(["start", "old"]), run(["backup", "restore", "old", "--yes"]), run(["network", "vnc", "enable", "old"]),
+      run(["network", "vnc", "enable", "old"], dict(admin)), run(["start", "fresh"]), run(["ttl", "old", "2h"]),
+      run(["delete", "old", "--yes"]), run(["ttl", "fresh", "1h"], dict(admin)))
+def du(argv, origin="agent", uid=4242):
+    try:
+        s.decide_user(dict(user(), origin=origin, uid=uid), argv)
+        return "allowed"
+    except s.Denied as e:
+        return "%s:%s" % (e.code, "--yes" in str(e))
+print("restore-yes", du(["backup", "restore", "fresh"]), du(["backup", "restore", "fresh", "--yes"]),
+      du(["backup", "restore", "fresh"], origin="terminal"), du(["backup", "restore", "fresh"], uid=5151), du(["backup", "restore", "gone"]))
+real_lock = s.lock
+def racing(name):
+    fd = real_lock(name)
+    # The first create finishes while this one waits for the VM's lock.
+    if name in ("vm-race", "vm-race2", "vm-race3"):
+        vm(name[3:], owner=1 if name == "vm-race2" else 4242, spec="os=4")
+    return fd
+s.lock = racing
+real_known, seen = s.domain_known, []
+def known(name):
+    # The owner's first create records itself while this one checks the name before any lock.
+    if name == "race3" and not seen:
+        seen.append(name)
+        vm("race3", state="creating")
+        return False
+    return real_known(name)
+s.domain_known = known
+def create(name):
+    ctx = user()
+    return code(s.execute, ctx, None, ["create"] + s.parse_create(ctx, [name, "-f"], False), {}, {}), ctx.get("retry")
+print("race", create("race"), create("race2"), create("race3"))
+s.lock, s.domain_known = real_lock, real_known
+# The reaper deletes the VM while an in-place restore waits for its lock.
+vm("reaped", expires=int(time.time()) + 3600)
+os.makedirs(t + "/base/backups/reaped-20260101_120000", exist_ok=True)
+open(t + "/base/backups/reaped-20260101_120000/owner", "w").write("4242\n")
+def reaping(name):
+    fd = real_lock(name)
+    if name == "vm-reaped":
+        os.unlink(s.registry_path("reaped"))
+    return fd
+s.lock = reaping
+print("reaped", run(["backup", "restore", "reaped", "--yes"]))
+try:
+    s.decide_user(user(), ["delete", "fresh", "--force", "--yes"])
+except s.Denied as e:
+    print("delete-option", e.code, str(e).startswith("unknown option for delete: --force"))
+s.lock = real_lock
+print("admin-first", du(["create", "-c", "0", "a1x,b2x"]), du(["create-iso", "--iso", "fd:9", "a1x,b2x"]), du(["fix-lock", "--all", "--json"]),
+      du(["backup", "delete", "--all", "--json"]), du(["create", "-k", "nginx,curl", "web"]))
+m, sl = os.openpty()
+said = []
+for req in ({"term": "xterm", "env": {"NO_COLOR": "1"}}, {"term": "dumb"}, {"term": "xterm"}):
+    s.say(sl, "nope", req)
+    said.append("colour" if b"\x1b" in os.read(m, 4096) else "plain")
+print("colour", *said)
+s.ROLE_MAP[os.getuid()] = "user"
+a, b = socket.socketpair()
+null = os.open(os.devnull, os.O_RDWR)
+d = json.dumps({"v": 2, "argv": ["info", "x\x1b[31my"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+a.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("3i", null, null, null))])
+sys.stderr = open(os.devnull, "w")
+s.handle(b)
+sys.stderr = sys.__stderr__
+err = json.loads(a.recv(65536)[4:])["error"]
+print("error-field", "\x1b" not in err and "x?[31my" in err)
+s.DCVM = "/bin/sh"
+r, w = os.pipe()
+os.close(r)
+conn, peer = socket.socketpair()
+print("lost-output", real_run(user(), conn, ["-c", "echo hi"], {}, {"stdout": w, "stderr": null}),
+      real_run(user(), conn, ["-c", "echo hi"], {}, {"stdout": null, "stderr": null}),
+      real_run(user(), conn, ["-c", "echo hi"], {}, {"stdout": os.open("/dev/full", os.O_WRONLY), "stderr": null}))
+def absent(out):
+    a, b = socket.socketpair()
+    d = json.dumps({"v": 2, "argv": ["delete", "nosuch", "--yes", "--json"], "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+    a.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("3i", null, out, null))])
+    sys.stderr = open(os.devnull, "w")
+    s.handle(b)
+    sys.stderr = sys.__stderr__
+    return json.loads(a.recv(65536)[4:])["exit"]
+r, w = os.pipe()
+os.close(r)
+print("absent", absent(w), absent(os.open("/dev/full", os.O_WRONLY)), absent(null))
+PY
+  )
+  if [ "$out" = $'expired denied denied denied denied allowed allowed allowed allowed\nrestore-yes invalid-argument:True allowed allowed not-found:False allowed\nrace (\'allowed\', True) (\'exists\', False) (\'allowed\', True)\nreaped busy\ndelete-option invalid-argument True\nadmin-first denied:False denied:False denied:False denied:False allowed\ncolour plain plain colour\nerror-field True\nlost-output 141 0 1\nabsent 141 1 0' ]; then
+    log_test "PASS" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)"
+  else
+    log_test "FAIL" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)" "$(tr '\n' '|' <<<"$out" | cut -c1-600)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # Python, not shell
+test_client_signals_and_paths() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "client: early Ctrl-C, socket paths, key files, ssh identity (python3 not installed)"
+    return
+  fi
+  local t r="" out rc client="$SCRIPT_DIR/../server/dcvm-client.py"
+  t=$(mktemp -d)
+  # Ctrl-C while the client imports signal's own imports.
+  out=$(DCVM_SOCKET="$t/none.sock" timeout 30 python3 -I -S -c '
+import posix, sys
+class Interrupt:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name == "enum":
+            posix.kill(posix.getpid(), 2)
+sys.meta_path.insert(0, Interrupt)
+sys.argv = [sys.argv[1], "list", "--json"]
+exec(compile(open(sys.argv[0]).read(), sys.argv[0], "exec"), {"__name__": "__main__"})' "$client" 2>"$t/err" </dev/null)
+  rc=$?
+  [ "$rc" = 130 ] && [ "$out" = '{"api":1,"error":{"code":"interrupted","message":"interrupted before the command was sent"}}' ] &&
+    ! grep -q Traceback "$t/err" && r+="early-int "
+  mkdir -p "$t/closed" "$t/k/.ssh" "$t/w/.ssh"
+  mkfifo "$t/k/.ssh/id_ed25519.pub"
+  out=$(
+    timeout 60 python3 -I -S - "$client" "$t" 2>&1 <<'PY'
+import contextlib, fcntl, importlib.util, io, json, os, signal, subprocess, sys, time
+spec = importlib.util.spec_from_file_location("dcvm_client", sys.argv[1])
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+t = sys.argv[2]
+def captured(fn):
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            fn()
+    except SystemExit as e:
+        return e.code, out.getvalue(), err.getvalue()
+c.JSON = True
+rc, out, _ = captured(lambda: c.fail("bad \x1b[2J name"))
+print("envelope", rc, json.loads(out)["error"]["message"])
+c.JSON = False
+os.chmod(t + "/closed", 0)
+c.SOCKET = t + "/closed/dcvm.sock"
+rc, _, err = captured(c.connect)
+print("untraversable", rc if os.getuid() else 70, "dcvm group" not in err)
+c.SOCKET = "/" + "a" * 300
+rc, _, err = captured(c.connect)
+print("long", rc, "None" not in err)
+import socket as so
+closed = so.socket(so.AF_UNIX)
+closed.bind(t + "/shut.sock")
+os.chmod(t + "/shut.sock", 0)
+c.SOCKET = os.environ["DCVM_SOCKET"] = t + "/shut.sock"
+rc, _, err = captured(c.connect)
+print("eacces", rc if os.getuid() else 70, "dcvm group" not in err)
+del os.environ["DCVM_SOCKET"]
+os.environ["HOME"] = t + "/k"
+print("fifo-key", c.public_key() is None)
+os.environ["HOME"] = t + "/w"
+held = open(t + "/w/.ssh/.dcvm-keygen.lock", "a")
+fcntl.flock(held, fcntl.LOCK_EX)
+p = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import importlib.util, sys\n"
+                      "spec = importlib.util.spec_from_file_location('c', sys.argv[1])\n"
+                      "c = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(c)\nc.public_key()", sys.argv[1]],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1)
+p.send_signal(signal.SIGINT)
+try:
+    print("lock-int", p.wait(10))
+except subprocess.TimeoutExpired:
+    p.kill()
+    print("lock-int hung")
+PY
+  )
+  [ "$(sed -n 's/^envelope //p' <<<"$out")" = "2 bad ?[2J name" ] && r+="envelope "
+  [ "$(sed -n 's/^untraversable //p' <<<"$out")" = "70 True" ] && [ "$(sed -n 's/^long //p' <<<"$out")" = "70 True" ] && [ "$(sed -n 's/^eacces //p' <<<"$out")" = "70 True" ] && r+="paths "
+  [ "$(sed -n 's/^fifo-key //p' <<<"$out")" = True ] && [ "$(sed -n 's/^lock-int //p' <<<"$out")" = 130 ] && r+="key-int "
+  chmod 700 "$t/closed"
+  mkdir -p "$t/h"
+  out=$(
+    eval "$(sed -n '/^ssh_opts()/,/^}/p' "$SCRIPT_DIR/../core/connect.sh")"
+    HOME="$t/h"
+    ssh_opts | grep -c IdentityFile
+    : >"$t/h/.ssh/id_ed25519"
+    : >"$t/h/.ssh/id_rsa"
+    ssh_opts | grep IdentityFile
+  )
+  [ "$out" = $'0\nIdentityFile='"$t"$'/h/.ssh/id_ed25519\nIdentityFile='"$t/h/.ssh/id_rsa" ] && r+="identity "
+  if [ "$r" = "early-int envelope paths key-int identity " ]; then
+    log_test "PASS" "client: Ctrl-C during its first imports exits 130 with the interrupted error; --json messages have no control characters; socket path errors say what is wrong; a FIFO key or a held key lock doesn't block Ctrl-C; ssh/exec/cp use the keys under \$HOME/.ssh (#215 #243)"
+  else
+    log_test "FAIL" "client: Ctrl-C during its first imports exits 130 with the interrupted error; --json messages have no control characters; socket path errors say what is wrong; a FIFO key or a held key lock doesn't block Ctrl-C; ssh/exec/cp use the keys under \$HOME/.ssh (#215 #243)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-400) | $(head -c 300 "$t/err")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs run in subshells
+test_json_only_where_supported() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "--json is refused by commands without JSON output (python3 not installed)"
+    return
+  fi
+  local t r="" out rc
+  t=$(mktemp -d)
+  dm() { (eval "$(sed -n '/^command_name()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && route_command() { echo "ran $*"; } && main "$@") 2>/dev/null; }
+  out=$(dm start web --json)
+  rc=$?
+  [ "$rc" = 2 ] && [ "$out" = '{"api":1,"error":{"code":"invalid-argument","message":"dcvm start has no --json output"}}' ] && r+="root-refused "
+  [ "$(dm list --json)" = "ran list --json" ] && [ "$(dm exec web -- cat --json)" = "ran exec web -- cat --json" ] && r+="root-kept "
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>/dev/null <<'PY'
+import contextlib, importlib.util, io, json, os, socket, sys
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(sys.argv[1], name + ".py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+s, c, t = load("dcvm-server"), load("dcvm-client"), sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.domain_known = lambda vm: False
+s.ROLE_MAP[os.getuid()] = "user"
+def code(*argv):
+    try:
+        s.decide_user({"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}, list(argv))
+        return "allowed"
+    except s.Denied as e:
+        return e.code
+    except s.Absent:
+        return "absent"
+refused = [["start", "web", "--json"], ["protect", "web", "--json"], ["share", "web", "--json"], ["status", "--json"],
+           ["console", "--json"], ["backup", "list", "--json"], ["template", "list", "--json"], ["network", "ports", "show", "--json"]]
+kept = [["list", "--json"], ["whoami", "--json"], ["create", "web", "-f", "--json"], ["create-iso", "web", "--json"],
+        ["info", "web", "--json"], ["ttl", "web", "--json"], ["delete", "web", "--yes", "--json"]]
+if all(code(*a) == "invalid-argument" for a in refused) and not any(code(*a) == "invalid-argument" for a in kept):
+    print("server-refused")
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(t + "/sock")
+srv.listen(1)
+if os.fork() == 0:
+    s.handle(srv.accept()[0])
+    os._exit(0)
+srv.close()
+c.SOCKET = t + "/sock"
+out, rc = io.StringIO(), None
+with contextlib.redirect_stdout(out):
+    try:
+        c.main(["network", "show", "--json"])
+    except SystemExit as e:
+        rc = e.code
+os.wait()
+if rc == 2 and json.loads(out.getvalue()) == {"api": 1, "error": {"code": "invalid-argument", "message": "dcvm network show has no --json output"}}:
+    print("client-envelope")
+PY
+  )
+  for w in server-refused client-envelope; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  if [ "$r" = "root-refused root-kept server-refused client-envelope " ]; then
+    log_test "PASS" "commands without JSON output refuse --json with invalid-argument and an error envelope, for root and users, before running (#241)"
+  else
+    log_test "FAIL" "commands without JSON output refuse --json with invalid-argument and an error envelope, for root and users, before running (#241)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-300)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC1091,SC2016 # stubs; globals are read by the sourced scripts; code is matched literally
+test_exit_statuses_match_contract() {
+  local t r="" out rc
+  t=$(mktemp -d)
+  mkdir -p "$t/a/b" "$t/state/vms"
+  st() {
+    ("$@") >/dev/null 2>&1 </dev/null
+    echo $?
+  }
+  conn() { eval "$(sed -n '/^resolve_vm()/,/^}/p; /^ssh_opts()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/connect.sh")" && SCRIPT_DIR="$t/a/b" HOME="$t" && main "$@"; }
+  [ "$(st conn exec t1)$(st conn exec t1 --)$(st conn ssh)$(st conn cp a)$(st conn cp a b)" = 22222 ] && r+="connect "
+  vmm() { source "$SCRIPT_DIR/../core/vm-manager.sh" && load_dcvm_config() { :; } && main "$@"; }
+  [ "$(st vmm status x)$(st vmm start)" = 22 ] && r+="status "
+  acc() { eval "$(sed -n '/^show_whoami()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")" && load_dcvm_config() { :; } && main "$@"; }
+  out=$(json_run acc whoami extra --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q '"code":"invalid-argument"' <<<"$out" && [ "$(st acc whoami extra)" = 2 ] && r+="whoami "
+  out=$("$SCRIPT_DIR/../../dcvm" version extra --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q '"code":"invalid-argument"' <<<"$out" && [ "$(st "$SCRIPT_DIR/../../dcvm" version extra)" = 2 ] && r+="version "
+  cv() { source "$SCRIPT_DIR/../core/create-vm.sh" && FORCE_MODE=true VM_OS=ubuntu24.04 MAX_VM_MEMORY=99999 MAX_VM_CPUS=99 && eval "$1"; }
+  [ "$(st cv setup_user_account)$(st cv 'FLAG_PASSWORD=abc; setup_user_account')$(st cv 'FLAG_DISK_SIZE=5G; setup_vm_resources')" = 222 ] &&
+    [ "$(st cv 'FLAG_DISK_SIZE=10G; setup_vm_resources')" = 0 ] && r+="create-args "
+  [ "$(st cv 'NETWORK_SUBNET=10.10.10 FLAG_STATIC_IP=10.10.11.5; setup_static_ip')$(st cv 'NETWORK_SUBNET=10.10.10 FLAG_STATIC_IP=10.10.10.1; setup_static_ip')$(st cv 'NETWORK_SUBNET=10.10.10 FLAG_STATIC_IP=10.10.10.255; setup_static_ip')$(st cv 'NETWORK_SUBNET=10.10.10 FLAG_STATIC_IP=10.10.10.05; setup_static_ip')" = 2222 ] && r+="static-ip "
+  ci() { source "$SCRIPT_DIR/../core/custom-iso.sh" && NETWORK_SUBNET=10.10.10 DCVM_ERROR_FILE="$t/err" MEMORY=2048 CPUS=2 DISK_SIZE=20G STATIC_IP=$1 && validate_iso_options; }
+  [ "$(st ci 10.10.11.5)" = 2 ] && grep -q 'not in subnet' "$t/err" && [ "$(st ci 10.10.10.255)" = 2 ] && grep -q broadcast "$t/err" &&
+    [ "$(st ci 10.10.10.5)" = 0 ] && r+="iso-ip "
+  grep -qF '[ -z "$BASE_STATIC_IP" ] || validate_ip_in_subnet "$BASE_STATIC_IP" >&2 || exit "$(error_status invalid-argument)"' "$SCRIPT_DIR/../core/create-vm.sh" &&
+    grep -q 'die invalid-argument "No terminal to ask on' "$SCRIPT_DIR/../core/create-vm.sh" && r+="create-wired "
+  (DCVM_STATE_DIR="$t/state" DCVM_CALLER_UID=1001 DCVM_QUOTA_LIMITS="1 512 1" DCVM_ERROR_FILE="$t/qerr" && within_quota 2 512 1 q1) >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 77 ] && [ "$(head -1 "$t/qerr")" = quota-exceeded ] && r+="quota-77 "
+  [ "$(grep -c 'within_quota .* || exit$' "$SCRIPT_DIR/../core/create-vm.sh" "$SCRIPT_DIR/../core/custom-iso.sh" | grep -c ':1$')" = 2 ] &&
+    grep -q 'return "$quota_rc"' "$SCRIPT_DIR/../storage/backup.sh" && r+="quota-callers "
+  if command -v python3 >/dev/null 2>&1; then
+    out=$(
+      wave4_server "$t" <<'PY'
+import json, socket, struct
+with open(s.LIMITS, "w") as f:
+    f.write("vms=1\nvcpus=2\n")
+ran = []
+s.run_module = lambda ctx, conn, argv, *_a: ran.append(argv[1]) or 0
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+s.registry_write("mine", {"owner_uid": 4242, "owner": "u", "state": "ready", "spec": "os=4", "cpus": 2, "memory_mb": 2048, "disk_gb": 30})
+s.registry_write("theirs", {"owner_uid": 1, "owner": "o", "state": "ready", "cpus": 2, "memory_mb": 2048, "disk_gb": 30})
+def create(*a):
+    ctx = user()
+    return code(lambda: s.execute(ctx, None, ["create"] + s.parse_create(ctx, list(a), False), {}, {}))
+print("order", create("mine", "-f", "-c", "4"), create("theirs", "-f"), ran)
+def restore(*a):
+    ctx = user()
+    return code(lambda: s.execute(ctx, None, s.decide_user(ctx, ["backup", "restore"] + list(a)), {}, {}))
+print("restore-order", restore("mine", "latest", "theirs"), restore("mine", "latest", "fresh"))
+rdonly = os.open(t + "/conf", os.O_RDONLY)
+wronly = os.open(t + "/out", os.O_WRONLY | os.O_CREAT, 0o600)
+print("fds", code(s.decide_user, dict(user(), files={0: rdonly}), ["backup", "export", "mine", "fd:0"]),
+      code(s.admin_argv, dict(user(), role="admin", files={0: wronly}), ["import", "fd:0"]))
+os.unlink(s.LIMITS)
+argv = s.parse_create(user(), ["vm1", "-m", "0512", "-c", "01"], False)
+print("numbers", argv[argv.index("-m") + 1], argv[argv.index("-c") + 1])
+s.DCVM = "/bin/false"
+null = os.open("/dev/null", os.O_RDWR)
+wonly = os.open(t + "/w.iso", os.O_WRONLY | os.O_CREAT, 0o600)
+os.makedirs(t + "/base", exist_ok=True)
+def raw(extra, fds=(null, null, null), role="user"):
+    s.ROLE_MAP[os.getuid()] = role
+    a, b = socket.socketpair()
+    if os.fork() == 0:
+        try:
+            a.close()
+            s.handle(b)
+        finally:
+            os._exit(0)
+    b.close()
+    req = dict({"v": 2, "stdin": 0, "stdout": 1, "stderr": 2}, **extra)
+    d = json.dumps(req).encode()
+    a.sendmsg([struct.pack(">I", len(d)) + d], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("%di" % len(fds), *fds))])
+    data = b""
+    while True:
+        chunk = a.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    os.wait()
+    return json.loads(data[4:]).get("code") if len(data) > 4 else None
+print("malformed", raw({"argv": ["template", "list", "a\x00b"]}), raw({"argv": ["list", "x\x00"]}, role="admin"),
+      raw({"argv": ["list"], "secrets": ["pw"]}), raw({"argv": ["list"], "term": 5}), raw({"argv": ["\ud800"]}),
+      raw({"argv": ["create-iso", "isow", "--iso", "fd:3"]}, fds=(null, null, null, wonly)))
+PY
+    )
+    [ "$(sed -n 's/^order //p' <<<"$out")" = "allowed exists ['mine']" ] && r+="quota-order "
+    [ "$(sed -n 's/^restore-order //p' <<<"$out")" = "exists quota-exceeded" ] && r+="restore-order "
+    [ "$(sed -n 's/^fds //p' <<<"$out")" = "invalid-argument invalid-argument" ] && r+="fds "
+    [ "$(sed -n 's/^numbers //p' <<<"$out")" = "512 1" ] && r+="numbers "
+    [ "$(sed -n 's/^malformed //p' <<<"$out")" = "invalid-argument invalid-argument invalid-argument invalid-argument invalid-argument invalid-argument" ] && r+="malformed "
+  else
+    r+="quota-order restore-order fds numbers malformed "
+  fi
+  if [ "$r" = "connect status whoami version create-args static-ip iso-ip create-wired quota-77 quota-callers quota-order restore-order fds numbers malformed " ]; then
+    log_test "PASS" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota (restores too), a wrong descriptor is invalid-argument, -m 0512 is -m 512, malformed requests are invalid-argument (#243)"
+  else
+    log_test "FAIL" "usage errors exit 2, a bad --ip, password or disk is invalid-argument, over-quota is 77, a taken name or another spec beats the quota (restores too), a wrong descriptor is invalid-argument, -m 0512 is -m 512, malformed requests are invalid-argument (#243)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC1091,SC2016 # stubs; globals are read by the sourced scripts; code is matched literally
+test_local_usage_errors_and_declines() {
+  local t r="" out rc d="$SCRIPT_DIR/.."
+  t=$(mktemp -d)
+  mkdir -p "$t/a/b" "$t/bin" "$t/state/vms"
+  st() {
+    ("$@") >/dev/null 2>&1 </dev/null
+    echo $?
+  }
+  cv() { source "$d/core/create-vm.sh" && FORCE_MODE=true VM_OS=ubuntu24.04 MAX_VM_MEMORY=99999 MAX_VM_CPUS=99 && eval "$1"; }
+  [ "$(st cv 'parse_arguments --bogus')$(st cv 'parse_arguments a b')$(st cv 'parse_arguments --graphics x')$(st cv 'parse_arguments --ttl')" = 2222 ] && r+="create-parse "
+  [ "$(st cv 'VM_NAMES=(a); ADDITIONAL_PACKAGES=nginx; iso_handoff_check')$(st cv 'VM_NAMES=(a b); iso_handoff_check')" = 22 ] &&
+    [ "$(st cv 'FLAG_DISABLE_ROOT=true FLAG_ENABLE_ROOT=y VM_USERNAME=u; setup_root_access')$(st cv 'VM_USERNAME=root VM_PASSWORD=a FLAG_ROOT_PASSWORD=b; setup_root_access')" = 22 ] &&
+    [ "$(st cv 'FLAG_MEMORY=abc; setup_vm_resources')$(st cv 'FLAG_CPUS=0; setup_vm_resources')$(st cv 'FLAG_TAILSCALE_AUTHKEY=bad; setup_tailscale')" = 222 ] && r+="create-checks "
+  out=$(json_run cv 'exec 1>&2; FLAG_USERNAME=admin FLAG_PASSWORD=x; setup_user_account' 2>/dev/null)
+  rc=$?
+  [ "$rc" = 2 ] && grep -q '"code":"invalid-argument","message":"Invalid username: admin (.*not admin' <<<"$out" && r+="username-json "
+  cm() {
+    source "$d/core/create-vm.sh" && eval "$(sed -n '/^main()/,/^}/p' "$d/core/create-vm.sh" | sed '/dcvm-install.conf ] &&/,/^  }/d')" && load_dcvm_config() { :; } &&
+      check_dependencies() { :; } && get_host_info() { :; } && check_vm_exists() { return 1; } && main "$@"
+  }
+  [ "$(st cm --ttl 2x web -f)$(st cm -f --json)$(st cm web -f -k nginx,apache2)$(st cm web -f -k 'a;b')$(st cm a,b)$(st cm)" = 222222 ] && r+="create-main "
+  ci() { source "$d/core/custom-iso.sh" && load_dcvm_config() { :; } && eval "$1"; }
+  [ "$(st ci 'parse_args a -k x')$(st ci 'parse_args a b')$(st ci 'parse_args --bogus')$(st ci 'parse_args a -m')$(st ci 'main a --ttl 2x')$(st ci 'main --json')" = 222222 ] &&
+    [ "$(st ci 'GRAPHICS=x MEMORY=2048 CPUS=2 DISK_SIZE=20G; validate_iso_options')$(st ci 'MEMORY=2048 CPUS=0 DISK_SIZE=20G; validate_iso_options')" = 22 ] && r+="create-iso "
+  acc() {
+    eval "$(sed -n '/^require_admin()/,/^}/p; /^manage_users()/,/^}/p; /^main()/,/^}/p' "$d/core/access.sh")" && load_dcvm_config() { :; } &&
+      show_info() { echo "info $1 $2"; } && set_protected() { echo "protect $1 $2"; } && set_owner() { echo "owner $1 $2"; } && main "$@"
+  }
+  [ "$(acc info --json web 2>&1)|$(acc info web 2>&1)|$(acc unprotect web 2>&1)|$(acc owner web bob 2>&1)" = "info web --json|info web |protect web 0|owner web bob" ] &&
+    [ "$(st acc info a b)$(st acc info --json)$(st acc protect)$(st acc share a b)$(st acc owner a)$(st acc user bogus)$(st acc user add)$(st acc user remove)" = 22222222 ] && r+="access "
+  vmm() { source "$d/core/vm-manager.sh" && load_dcvm_config() { :; } && main "$@"; }
+  [ "$(st vmm bogus)" = 2 ] && r+="vm-manager "
+  (DCVM_STATE_DIR="$t/state" DCVM_CALLER_UID=1001 DCVM_QUOTA_LIMITS="8 16384 200" DCVM_ERROR_FILE="$t/qerr" && flock() { return 1; } && within_quota 1 512 1 q1) >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 75 ] && [ "$(head -1 "$t/qerr")" = busy ] && r+="quota-busy "
+  printf '#!/bin/bash\necho %s\n' "'{\"name\":\"t1\",\"state\":\"running\",\"ip\":\"10.0.0.5\",\"user\":\"u\",\"created\":1}'" >"$t/dcvm"
+  printf '#!/bin/bash\nexit "$(cat "%s/scp-rc")"\n' "$t" >"$t/bin/scp"
+  printf '#!/bin/bash\n: >"%s/ssh-ran"\n' "$t" >"$t/bin/ssh"
+  chmod +x "$t/dcvm" "$t/bin/scp" "$t/bin/ssh"
+  conn() { eval "$(sed -n '/^resolve_vm()/,/^}/p; /^ssh_opts()/,/^}/p; /^main()/,/^}/p' "$d/core/connect.sh")" && SCRIPT_DIR="$t/a/b" HOME="$t" PATH="$t/bin:$PATH" && main "$@"; }
+  [ "$(st conn exec t1 -- '')$(st conn exec t1 -- '  ' '')" = 22 ] && [ ! -e "$t/ssh-ran" ] && r+="exec-blank "
+  echo 255 >"$t/scp-rc"
+  out=$(st conn cp x t1:/tmp/)
+  echo 0 >"$t/scp-rc"
+  [ "$out$(st conn cp x t1:/tmp/)" = 10 ] && r+="cp-status "
+  out=$(print_error $'a\e[2Jb \\033c' 2>&1)
+  [[ "$out" == *'a?[2Jb \033c' ]] && r+="error-escapes "
+  (require_confirmation "x") <<<n >/dev/null 2>&1
+  rc=$?
+  [ "$rc" = 130 ] && grep -qF 'Stop it now?" || return 130' "$d/network/network-manager.sh" &&
+    [ "$(grep -c 'stop_for_vnc_change "$vm_name" || return$' "$d/network/network-manager.sh")" = 2 ] &&
+    grep -qF 'clear its locks?" || exit 130' "$d/utils/fix-lock.sh" && grep -qF 'confirm_action "$1" || return 130' "$d/network/dhcp.sh" &&
+    [ "$(grep -c 'confirm_release ".*" || return$' "$d/network/dhcp.sh")" = 2 ] && r+="declines "
+  out=$("$d/../dcvm" version --help 2>&1)
+  rc=$?
+  [ "$rc" = 0 ] && grep -q '^Usage: dcvm version' <<<"$out" && [ "$(st "$d/../dcvm" version -h --json)" = 0 ] && r+="version-help "
+  [ "$(st "$d/../dcvm" help)$(st "$d/../dcvm" help agents)$(st "$d/../dcvm" help nosuchtopic)$(st "$d/../dcvm" help agents extra)" = 0022 ] && r+="help-topics "
+  if [ "$r" = "create-parse create-checks username-json create-main create-iso access vm-manager quota-busy exec-blank cp-status error-escapes declines version-help help-topics " ]; then
+    log_test "PASS" "root's and admins' usage errors exit 2 like users', info takes --json anywhere, the quota lock timing out is busy, a declined question is 130, exec refuses a blank command, cp maps scp's status, errors print no escapes, help topics and version --help (#243)"
+  else
+    log_test "FAIL" "root's and admins' usage errors exit 2 like users', info takes --json anywhere, the quota lock timing out is busy, a declined question is 130, exec refuses a blank command, cp maps scp's status, errors print no escapes, help topics and version --help (#243)" "$r"
   fi
   rm -rf "$t"
 }
@@ -6861,6 +11358,10 @@ test_common_functions() {
   run_test "validate_username (root)" "validate_username 'root'"
   run_test_expect_fail "validate_username (reserved admin)" "validate_username 'admin'"
   run_test_expect_fail "validate_username (reserved guest)" "validate_username 'guest'"
+  run_test_expect_fail "validate_username (capital letter, as the service refuses)" "validate_username 'Dev9'"
+  run_test_expect_fail "validate_username (system account in the image)" "validate_username 'daemon'"
+  run_test_expect_fail "validate_username (systemd account in the image)" "validate_username 'systemd-network'"
+  run_test_expect_fail "validate_username (an account dcvm's packages add)" "validate_username 'statd'"
   run_test "validate_password (valid 8char)" "validate_password 'password123'"
   run_test "validate_password (valid long)" "validate_password 'verylongpassword123'"
   run_test "validate_password (valid min 4char)" "validate_password 'abcd'"
@@ -6922,6 +11423,9 @@ test_common_functions() {
   test_backup_export_recompress
   test_backup_builds_kept
   test_backup_ssh_setup_ip_wait
+  test_enable_libvirt_at_boot
+  test_nwfilter_selinux
+  test_known_os_variant
   test_create_extra_packages_userdata
   test_root_username_userdata
   test_root_username_setup
@@ -6942,6 +11446,7 @@ test_common_functions() {
   test_dhcp_release_client_id
   test_dhcp_renew_link
   test_static_ip_reservation
+  test_static_ip_concurrent_claim
   test_ip_forward_last_wins
   test_installer_packages
   test_ui_output
@@ -6949,17 +11454,22 @@ test_common_functions() {
   test_ui_region_rows
   test_remove_old_alias
   test_distro_family
+  test_host_eol
   test_ui_width_injection
   test_build_names_and_sums
   test_vm_name_reserved
+  test_example_vm_names
   test_vm_ip_sources
   test_network_trust
+  test_delete_port_lock
   test_sanitize_domain_xml
   test_create_network_by_mac
   test_create_scrubs_seed
+  test_prompt_timeout_and_wait_cancel
   test_numbers_leading_zeros
   test_check_disk_image
   test_import_rejects_hostile_archives
+  test_python38_grammar
   test_socket_policy
   test_socket_hardening
   test_socket_admin_locks_and_iso
@@ -6986,25 +11496,72 @@ test_common_functions() {
   test_iso_and_display_safety
   test_base_builds
   test_doctor_report
+  test_doctor_vm_filters
+  test_doctor_libvirt_rules
+  test_doctor_libvirt_learning
+  test_doctor_host_libvirt
+  test_doctor_libvirt_probe
   test_doctor_lock_checks
   test_doctor_fix_guards
   test_reap_needs_libvirt
+  test_ttl_command
+  test_ttl_reaper_beats_protect
+  test_reaper_waits_for_lock
+  test_wait_gives_up_on_stopped_vm
+  test_multi_create_retry_summary
+  test_display_required_os
+  test_ttl_policy
   test_info_and_connect_exit
+  test_json_contract
+  test_json_only_where_supported
+  test_exit_statuses_match_contract
+  test_local_usage_errors_and_declines
+  test_client_key_once
+  test_client_edges
+  test_client_json_compact
+  test_idempotent_create_delete
+  test_vm_name_not_virsh_id
+  test_bulk_start_stop_locks
+  test_libvirt_down_is_not_missing
+  test_spec_secret_long_keys
+  test_create_root_env_secrets
+  test_delete_locks_and_spares_creating
+  test_busy_and_protected_statuses
+  test_server_numbers_and_restore_target
+  test_idempotent_socket
+  test_server_expired_and_races
+  test_client_signals_and_paths
   test_fix_lock_definition
+  test_fix_lock_ns0_prefix
+  test_backup_restore_base_checked
+  test_backup_help_location
+  test_backup_delete_duplicate_selection
+  test_admin_usage_statuses
   test_create_os_choice_and_batch
   test_storage_cleanup_reports
   test_fix_lock_counts_and_spares
   test_template_check_codes
   test_dhcp_renew_interrupted
   test_cli_args_and_completion
+  test_completion_by_role
+  test_group_help_and_json_names
   test_import_tmp_and_yes
+  test_import_unpacks_under_backups
+  test_restore_max_ttl
+  test_restore_deleted_vm
+  test_lsof_installed
+  test_sanitize_nvram_own_vars
+  test_sanitize_nvram_template
+  test_backup_owner_cloud_init
   test_uninstall_leftovers
   test_ui_escapes_guest_text
   test_doctor_seed_permissions
+  test_private_logs
   test_backup_list_columns
   test_delete_without_iptables_dir
   test_self_update_keeps_backup
   test_self_update_failure_paths
+  test_self_update_downgrade_undoes_setup
   test_aria2c_download
   test_published_checksum
   test_download_hardening
@@ -7016,6 +11573,7 @@ test_common_functions() {
   test_disable_root_and_nfs_subnet
   test_installer_starts_dcvm_vms_only
   test_installer_checkout_trust
+  test_installer_args
   test_uninstall_exact_matches
   test_uninstall_root_and_leftovers
   test_network_name_exact
@@ -7027,13 +11585,39 @@ test_common_functions() {
   test_backup_legacy_base_probe
   test_backup_ssh_setup_untrusted_guest
   test_backup_import_static_ip
+  test_backup_import_no_terminal
+  test_backup_restore_lock_and_iso
   test_backup_delete_one_arg_ids
+  test_backup_stable_ids_and_export_name
   test_backup_server_quota_and_ids
   test_user_remove_and_owner_hint
   test_owner_records_follow_accounts
+  test_virsh_options_before_dashes
+  test_vm_filter_definitions
+  test_nic_filter_updates
+  test_vm_isolation_ruleset
+  test_refresh_vm_filters
+  test_refresh_vm_filters_own_vm_and_merge
+  test_forward_ip_reservation
+  test_bridge_netfilter_hook
+  test_remove_bridge_hook_flag
+  test_isolation_prerequisites
+  test_pre_revert_filters
+  test_post_update_keeps_protected_vms
+  test_post_update_from_0_9_10
+  test_isolation_packages_and_refusal
+  test_isolation_waits_for_libvirt
+  test_legacy_vm_names
+  test_post_update_steps
+  test_iptables_backend_pin
+  test_doctor_legacy_names
+  test_network_ignore_clid
+  test_share_and_owner_refresh_filters
+  test_share_policy
   test_delete_names_and_leftovers
   test_delete_all_libvirt_down
   test_vnc_keeps_spice
+  test_users_status_console_vnc
   test_empty_name_and_trusted_info
   test_static_ip_reason
   test_delete_vm_exact_match
@@ -7041,6 +11625,7 @@ test_common_functions() {
   test_get_vm_ip_exact
   test_expect_fail_needs_code
   test_update_completion_and_units
+  test_uninstall_private_logs
   test_quota_reads_and_export_target
   test_fix_lock_config_and_own_lock
   test_port_mappings_save_failure
