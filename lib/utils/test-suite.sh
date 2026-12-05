@@ -8482,6 +8482,24 @@ PY
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317 # getent is called by owner_net_policy
+test_owner_net_policy_orphan() {
+  local t r
+  t=$(mktemp -d)
+  printf 'nfs=no\nuser.bob.lan=no\n=no\n' >"$t/limits.conf"
+  r=$(
+    getent() { return 2; }
+    printf '%s %s ' "$(DCVM_LIMITS_CONF="$t/none" owner_net_policy 1004)" "$(DCVM_LIMITS_CONF="$t/none" owner_net_policy x)"
+    DCVM_LIMITS_CONF="$t/limits.conf" owner_net_policy 1004
+  )
+  if [ "$r" = "1 1 1 1 1 0" ]; then
+    log_test "PASS" "A VM whose owner has no account (userdel, sssd down) follows limits.conf's global lan and nfs, so it stays open by default (#261)"
+  else
+    log_test "FAIL" "A VM whose owner has no account (userdel, sssd down) follows limits.conf's global lan and nfs, so it stays open by default (#261)" "$r"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC2016,SC1091 # stubs; globals are read by create-vm.sh
 test_nfs_userdata_policy() {
   local t r
@@ -11887,6 +11905,7 @@ test_common_functions() {
   test_share_and_owner_refresh_filters
   test_vm_isolation_ruleset_policy
   test_owner_net_policy
+  test_owner_net_policy_orphan
   test_user_limit_parity
   test_nfs_userdata_policy
   test_doctor_net_policy_drift

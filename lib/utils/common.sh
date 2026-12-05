@@ -1865,16 +1865,16 @@ user_limit() {
     echo "$def"
     return 0
   fi
-  awk -v g="$2" -v u="user.$1.$2" -v re="$re" -v def="$def" '
+  awk -v g="$2" -v u="${1:+user.$1.$2}" -v re="$re" -v def="$def" '
     { sub(/#.*/, ""); i = index($0, "="); if (!i) next
       k = substr($0, 1, i - 1); v = substr($0, i + 1)
       gsub(/^[ \t\r\f\v]+|[ \t\r\f\v]+$/, "", k); gsub(/^[ \t\r\f\v]+|[ \t\r\f\v]+$/, "", v)
       if (v !~ re) next
-      if (k == g) gv = v; else if (k == u) uv = v }
+      if (k == g) gv = v; else if (u != "" && k == u) uv = v }
     END { print (uv != "" ? uv : gv != "" ? gv : def) }' "$DCVM_LIMITS_CONF"
 }
 
-# "<lan> <nfs>", 1 open or 0 closed: root's and admins' VMs are open, a user's follow limits.conf, an owner without an account is closed.
+# "<lan> <nfs>", 1 open or 0 closed: root's and admins' VMs are open, a user's follow limits.conf; an owner getent can't name (userdel, sssd down) follows the global keys alone, as an update must not close it.
 owner_net_policy() {
   local name=""
   if [ "$1" = 0 ]; then
@@ -1882,9 +1882,7 @@ owner_net_policy() {
     return
   fi
   [[ "$1" =~ ^[0-9]+$ ]] && name=$(getent passwd "$1" 2>/dev/null | cut -d: -f1)
-  if [ -z "$name" ]; then
-    echo "0 0"
-  elif id -nG "$name" 2>/dev/null | tr ' ' '\n' | grep -qx "$DCVM_ADMIN_GROUP"; then
+  if [ -n "$name" ] && id -nG "$name" 2>/dev/null | tr ' ' '\n' | grep -qx "$DCVM_ADMIN_GROUP"; then
     echo "1 1"
   else
     echo "$([ "$(user_limit "$name" lan)" = yes ] && echo 1 || echo 0) $([ "$(user_limit "$name" nfs)" = yes ] && echo 1 || echo 0)"
