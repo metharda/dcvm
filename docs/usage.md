@@ -489,6 +489,48 @@ dcvm info web --json                   # state, IP, login user, owner
 dcvm finds the address and login user itself and keeps the VMs' host keys in
 `~/.ssh/dcvm_known_hosts`.
 
+### Through dcvm relay
+
+`dcvm relay <vm> [port]` connects its stdin and stdout to a port of your own
+VM (22 by default) through the dcvm service. It is meant as OpenSSH's
+`ProxyCommand`, so plain `ssh`, `scp`, `sftp`, `rsync` and editors that use
+ssh reach the VM without knowing its address:
+
+```bash
+ssh -o ProxyCommand='dcvm relay web %p' ubuntu@web
+scp -o ProxyCommand='dcvm relay web %p' ./app.tar.gz ubuntu@web:
+printf 'GET / HTTP/1.0\r\n\r\n' | dcvm relay web 80    # any port of your VM
+```
+
+For a fixed setup, write one block per VM in `~/.ssh/config`, with the VM's
+name written out (not `%h`, which an older OpenSSH passes to the shell
+unquoted, CVE-2023-51385):
+
+```
+Host web
+  User ubuntu
+  ProxyCommand dcvm relay web %p
+```
+
+From another machine, put the host's SSH login in front:
+`ProxyCommand ssh -T you@host dcvm relay web %p`. This needs no TCP
+forwarding on the host, so `AllowTcpForwarding no` (and `restrict` on the
+key) can stay.
+
+- The VM must be running and have an address: relay doesn't wait for a VM
+  that is still booting (`dcvm info web` shows its IP). It exits 1 when it
+  can't connect.
+- Its stdout must be a program, not a terminal (exit 2): the bytes come from
+  the guest unfiltered.
+- A user has at most 8 relays open at once (`relays` in limits.conf, see
+  [Users](users.md#quotas)). An open relay doesn't count as a running command.
+- It keeps working after the VM's TTL has ended, until the reaper deletes the
+  VM; a relay ends within 15 seconds when its VM is deleted or handed to
+  another user.
+- For root, `dcvm relay` connects directly; for everyone else it goes
+  through the dcvm service, which checks that the VM is theirs and writes
+  the relay to the audit log.
+
 ### Finding VM IP Address
 
 ```bash

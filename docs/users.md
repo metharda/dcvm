@@ -53,6 +53,7 @@ On their own VMs:
 | `list`, `status`, `info`, `whoami` | Only their VMs; `list`, `info` and `whoami` take `--json` for scripts |
 | `start`, `stop`, `restart` | One VM, or `--all` of theirs; `stop <vm> --force` powers off a guest that ignores the shutdown request |
 | `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key: they offer ssh `id_ed25519`, `id_ecdsa` and `id_rsa` from `$HOME/.ssh`, the folder `create` takes the key from |
+| `relay` | `relay <vm> [port]` connects stdin and stdout to any port of the user's own VM through the dcvm service, for ssh's `ProxyCommand` ([Usage](usage.md#through-dcvm-relay)). A VM shared with them is still not theirs: it gets the answer of a missing VM. At most `relays` open at once |
 | `delete` | Without a terminal it needs `--yes` |
 | `protect`, `unprotect` | A protected VM refuses `delete` and `restore`; its TTL still deletes it |
 | `share`, `unshare` | A shared VM accepts connections from every user's VMs; by default only the owner's VMs reach it. `create --shared` too. Known limit: `share`, `unshare` and every create work out the network filter of every VM again, so on a busy host with many VMs they can take minutes; commands that arrive meanwhile are merged into one refresh and wait up to 15 minutes for it. Batching is planned for 1.1 |
@@ -117,6 +118,9 @@ disk_gb=200
 user.alice.vms=10
 user.alice.memory_mb=32768
 
+# open dcvm relay connections per user
+relays=8
+
 # optional: every VM of a user must expire within this time
 max_ttl=7d
 user.alice.max_ttl=30d
@@ -175,7 +179,10 @@ dcvm delete vm1 --yes
 - An agent in a sandbox that blocks `sudo` (the "no new privileges" flag)
   still works: dcvm talks to a socket, not to sudo.
 - An agent on another machine can log in to the host over SSH with an
-  account in the `dcvm` group and run the same commands.
+  account in the `dcvm` group and run the same commands. For its own ssh,
+  scp or rsync into a VM it can use the relay as a ProxyCommand:
+  `ssh -o ProxyCommand='ssh -T agent@host dcvm relay vm1 %p' ubuntu@vm1`
+  ([Usage](usage.md#through-dcvm-relay)).
 
 ## How it works
 
@@ -218,7 +225,9 @@ restore or import waits for a user's command on that VM.
 Every request through the socket adds one JSON line to
 `/var/log/dcvm/audit.log` (and the journal of `dcvm@*`): time, user, role,
 whether it came from a terminal or a script, the command, allowed or denied
-and why, the exit status and how long it took. Secrets are never in it.
+and why, the exit status and how long it took. Secrets are never in it. A
+relay adds a line when it connects (the VM's address and port) and, at its
+end, the bytes sent each way and why it ended.
 
 ```bash
 sudo tail -f /var/log/dcvm/audit.log
