@@ -7355,8 +7355,6 @@ test_nic_filter_updates() {
   fi
 }
 
-# The host's nft and /etc/dcvm stay untouched: every test that reaches the isolation tables calls it in its subshell.
-# shellcheck disable=SC2034,SC2317 # globals and the stub are read by the code under test
 # shellcheck disable=SC2034,SC2317 # stubs are called by main
 test_delete_refreshes_filters() {
   local t r
@@ -7368,7 +7366,7 @@ test_delete_refreshes_filters() {
       prune_builds() { :; }
       list_datacenter_vms() { :; }
       delete_single_vm() { eval "${DEL:-:}"; }
-      delete_all_vms() { :; }
+      delete_all_vms() { eval "${ALL:-:}"; }
       refresh_vm_filters() { echo refresh >>"$t/log"; }
       main "$@"
     ) >/dev/null 2>&1
@@ -7377,15 +7375,21 @@ test_delete_refreshes_filters() {
     run_main a1 --yes && echo "single=$(grep -c . "$t/log")"
     run_main --all && echo "all=$(grep -c . "$t/log")"
     DEL='DELETED=false' run_main a1 --yes --json && echo "gone=$(grep -c . "$t/log")"
+    DEL='return 3' run_main a1 --yes
+    echo "refused=$(grep -c . "$t/log")"
+    ALL='return 1' run_main --all
+    echo "all-partial=$(grep -c . "$t/log")"
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "single=1 all=2 gone=2 " ]; then
-    log_test "PASS" "delete and delete --all update the VMs' network filters once, so the deleted MACs leave dcvm's policy sets; a retried delete of a gone VM doesn't (#261)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "single=1 all=2 gone=2 refused=2 all-partial=3 " ]; then
+    log_test "PASS" "delete and delete --all update the VMs' network filters once, so the deleted MACs leave dcvm's policy sets, also after a partly failed --all; a retried delete of a gone VM and a refused or failed delete don't wait for a refresh"
   else
-    log_test "FAIL" "delete and delete --all update the VMs' network filters once, so the deleted MACs leave dcvm's policy sets; a retried delete of a gone VM doesn't (#261)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "delete and delete --all update the VMs' network filters once, so the deleted MACs leave dcvm's policy sets, also after a partly failed --all; a retried delete of a gone VM and a refused or failed delete don't wait for a refresh" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
 
+# The host's nft and /etc/dcvm stay untouched: every test that reaches the isolation tables calls it in its subshell.
+# shellcheck disable=SC2034,SC2317 # globals and the stub are read by the code under test
 nft_stub() {
   nft() {
     echo "nft $*" >>"$t/log"
