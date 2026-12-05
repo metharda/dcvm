@@ -40,7 +40,8 @@ dcvm/
 │   │   └── uninstall-dcvm.sh   # dcvm uninstall
 │   ├── server/
 │   │   ├── dcvm-server.py      # root side of the socket: identity, policy, quotas, locks
-│   │   └── dcvm-client.py      # what dcvm runs for a user without root
+│   │   ├── dcvm-client.py      # what dcvm runs for a user without root
+│   │   └── dcvm-agent-shell.py # dcvm agent-shell, the sshd forced command for agents
 │   └── utils/
 │       ├── common.sh           # shared helpers, sourced by every script
 │       ├── mirror-manager.sh   # cloud image mirrors (dcvm template)
@@ -103,6 +104,13 @@ the version-bump check.
 - Two-space indentation, kebab-case file names.
 - Anything that runs inside the guest goes into the cloud-init `user-data`;
   passwords go in only as hashes (see [security.md](security.md)).
+- `VERBS` in `lib/server/dcvm-agent-shell.py` is the allowlist of
+  `dcvm agent-shell`, part of the 1.x contract: it only grows, and a command
+  joins it only when no form of it reads or writes a host path the caller
+  names (no ISO, export folder, archive or base image), since agent-shell
+  accounts must not reach host files. Narrow such a command's options there
+  (as `create -o` and `--base` are), and list the change in
+  [compatibility.md](compatibility.md#system).
 
 ## Shared helpers
 

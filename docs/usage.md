@@ -489,6 +489,22 @@ dcvm info web --json                   # state, IP, login user, owner
 dcvm finds the address and login user itself and keeps the VMs' host keys in
 `~/.ssh/dcvm_known_hosts`.
 
+### Remote agents with dcvm agent-shell
+
+An agent on another machine can use an account on the host that runs only
+dcvm's user commands: force `dcvm agent-shell` for it in sshd
+([Remote agents over SSH](users.md#remote-agents-over-ssh) has the setup),
+then send dcvm commands over ssh:
+
+```bash
+ssh agent1@host dcvm list --json
+ssh agent1@host "dcvm exec web -- 'cd app && make test'"
+ssh agent1@host dcvm cp web:/etc/hosts .   # refused (77): no host paths over agent-shell
+```
+
+`dcvm agent-shell [--name <label>]` is the forced command itself
+(`--name` labels the key in the journal); it refuses root and dcvm admins.
+
 ### Finding VM IP Address
 
 ```bash

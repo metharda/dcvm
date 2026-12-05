@@ -262,6 +262,21 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
   (`/var/log/dcvm/audit.log`). It and dcvm's other logs that name VMs
   (`/var/log/dcvm-backup.log`, `dcvm-reaper.log`, `datacenter-storage.log`,
   `datacenter-startup.log`) are readable by root only.
+- **Remote agents.** An account whose SSH logins are forced to
+  `dcvm agent-shell` ([Remote agents over SSH](users.md#remote-agents-over-ssh))
+  has no host shell: it runs only allowlisted dcvm user commands, none of
+  which reads or writes a host path the caller names (`cp`, ISO paths,
+  `backup export`/`import` and `--base` are refused), split without a shell
+  and run with a clean environment. Root and dcvm admins are refused. Its
+  safety rests on sshd: keys need `restrict` (or the account
+  `DisableForwarding yes`), or `ssh -N -L` forwards ports to other owners'
+  VMs without running any command; keep `AcceptEnv` to its default
+  (`LANG LC_*`), since sshd's environment reaches `dcvm` before agent-shell
+  cleans it. `dcvm ssh` and `exec` run there turn off ssh's escape
+  character and every forwarding. Passwords given with `-p`, `-r` or
+  `--tailscale-authkey` are moved into the environment before dcvm runs, so
+  they never show in `ps`; the journal line has the command's length, not
+  its text.
 - **What still connects users:** a VM its owner shares (`dcvm share`)
   accepts connections from every user's VMs, and port forwards are open to
   anyone who can reach the host (see
@@ -503,7 +518,11 @@ For a host on a shared or public network:
    `DCVM_TAILSCALE_AUTHKEY`) or at the interactive prompts, never with `-p`,
    `-r` or `--tailscale-authkey`: every host user sees a command line in `ps`.
    Don't set them inside a command string either (`bash -c '...'`,
-   `ssh host '...'`): export them from a file or a prompt.
+   `ssh host '...'`): export them from a file or a prompt
+   (`dcvm agent-shell` is the exception: it moves them out of the command line).
 5. Use short-lived Tailscale auth keys.
 6. Keep `$DATACENTER_BASE/backups` and exported packages on storage only you
    can read.
+7. Give remote agents an account forced to `dcvm agent-shell`, with
+   `restrict`, `from=` and `expiry-time=` on each key, instead of a host
+   shell ([Remote agents over SSH](users.md#remote-agents-over-ssh)).

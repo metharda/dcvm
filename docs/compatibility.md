@@ -127,12 +127,30 @@ Backup IDs are `dd.mm.yyyy[-N]`, `<vm>-dd.mm.yyyy-N`, `YYYYMMDD_HHMMSS` or
 | `version` (also `-v`, `--version`) | `--json` | everyone |
 | `help [agents]` (also `-h`, `--help`) | | everyone |
 | `whoami` | `--json` | user |
+| `agent-shell` | `--name <label>` | user (root and admins get `denied`) |
 | `doctor` | `--fix`, `-q`/`--quiet`, `--only <areas>`, `--vm <name>`, `--fast`, `--summary` | admin |
 | `self-update` (also `update`) | `--check`, `--force`, `--revert` | admin |
 | `user add <user> [--admin]`, `user remove <user>`, `user list` | | admin |
 | `owner <vm> <user>` | | admin |
 | `reap` | | admin |
 | `uninstall` | | admin |
+
+`agent-shell` is an sshd forced command ([Remote agents over SSH](users.md#remote-agents-over-ssh)).
+It reads the command from `SSH_ORIGINAL_COMMAND`, splits it like `sh` does
+without expanding anything, and runs it only when the first word is `dcvm`
+and the rest is on this allowlist, which only grows in 1.x: `help` (also `-h`,
+`--help`), `version` (also `-v`, `--version`), `whoami`, `list`, `status`,
+`info`, `ttl`, `start`, `stop`, `restart`, `delete`, `protect`, `unprotect`,
+`share`, `unshare`, `fix-lock`, `ssh`, `exec`, `create` (`-o` only with a
+number), `backup create|list|delete|restore` and `restore` (without `--base`),
+`network ports add|remove|show`, `template list|status`, `relay`,
+`known-hosts`, `wait` and `egress`. Anything else is
+`denied` (77). No command, a blank one, invalid UTF-8, over 64 KiB, an
+unbalanced quote, or a first word other than `dcvm` is `invalid-argument`
+(2). With `--json` before `--`, these refusals print the error object too.
+`-p`, `-r` and `--tailscale-authkey` of `create` reach dcvm as
+`DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD` and `DCVM_TAILSCALE_AUTHKEY`. It also
+reads `SSH_CONNECTION` and `SSH_USER_AUTH` (`ExposeAuthInfo`) for its log line.
 
 ## JSON output
 
@@ -162,6 +180,7 @@ fails with `invalid-argument` (the error object above, exit 2).
 `extensions` names optional features, so a client can check for one instead
 of comparing versions. Later 1.x releases add names; none is removed. 1.0 has:
 
+- `agent-shell`: `dcvm agent-shell`, the forced command for remote agents
 - `dry-run`: `--dry-run` on network commands
 - `ttl`: `--ttl` and `dcvm ttl`
 
