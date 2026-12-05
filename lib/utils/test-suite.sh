@@ -8395,7 +8395,7 @@ test_relay_server() {
     log_test "SKIP" "dcvm relay through the socket server (python3 not installed)"
     return
   fi
-  local t out r="" w want="echo half-close audit foreign usage pty caps slot-freed cap-75 owner-change deleted refused client-gone resolver-checks root-splice "
+  local t out r="" w want="echo half-close audit foreign usage pty caps slot-freed cap-75 owner-change deleted deleting recreated left-group refused client-gone resolver-checks root-splice "
   t=$(mktemp -d)
   mkdir -p "$t/h/vms"
   printf 'NETWORK_SUBNET="10.10.10"\n' >"$t/conf"
@@ -8604,6 +8604,27 @@ if ok and resp.get("exit") == 1 and resp.get("code") == "not-found":
 for fd in (w0, r1, r2):
     os.close(fd)
 mine("web")
+def revoked(change):
+    pid, b, w0, r1, r2, ok = held_open()
+    change()
+    resp = answer(pid, b)
+    for fd in (w0, r1, r2):
+        os.close(fd)
+    mine("web")
+    return ok and resp.get("exit") == 1 and resp.get("code") == "not-found" and audits()[-1].get("end") == "revoked"
+def deleting():
+    with open(t + "/h/vms/web", "a") as f:
+        f.write("state=deleting\n")
+def recreated():
+    with open(t + "/h/vms/web", "w") as f:
+        f.write("owner_uid=%d\nowner=u\ncreated=101\n" % me)
+# The relay runs in a forked child, so the role change has to reach it through a file.
+real_role, s.role_of = s.role_of, lambda uid: None if os.path.exists(t + "/left") else real_role(uid)
+for name, change in (("deleting", deleting), ("recreated", recreated), ("left-group", lambda: open(t + "/left", "w").close())):
+    if revoked(change):
+        print(name)
+os.unlink(t + "/left")
+s.role_of = real_role
 closed = socket.socket()
 closed.bind(("127.0.0.1", 0))
 dead = closed.getsockname()[1]
@@ -8653,9 +8674,9 @@ PY
   )
   for w in $want; do grep -qx "$w" <<<"$out" && r+="$w "; done
   if [ "$r" = "$want" ]; then
-    log_test "PASS" "dcvm relay copies bytes both ways and half-closes, audits them, answers another user's VM as a missing one, refuses bad ports, --json and a terminal, caps relays per user and host without holding a command slot, and ends when the VM is handed over or deleted (#256)"
+    log_test "PASS" "dcvm relay copies bytes both ways and half-closes, audits them, answers another user's VM as a missing one, refuses bad ports, --json and a terminal, caps relays per user and host without holding a command slot, and ends when the VM is handed over, deleted, being deleted or recreated, or the caller leaves the group (#256)"
   else
-    log_test "FAIL" "dcvm relay copies bytes both ways and half-closes, audits them, answers another user's VM as a missing one, refuses bad ports, --json and a terminal, caps relays per user and host without holding a command slot, and ends when the VM is handed over or deleted (#256)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
+    log_test "FAIL" "dcvm relay copies bytes both ways and half-closes, audits them, answers another user's VM as a missing one, refuses bad ports, --json and a terminal, caps relays per user and host without holding a command slot, and ends when the VM is handed over, deleted, being deleted or recreated, or the caller leaves the group (#256)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
   fi
   rm -rf "$t"
 }
