@@ -213,8 +213,16 @@ command as for any user.
    Check and reload: `sudo sshd -t && sudo systemctl reload ssh` (the unit
    is `sshd` on Fedora and Arch).
 
-3. Put the agent's key in `~agent1/.ssh/authorized_keys` with `restrict`, a
-   source address and an expiry:
+3. Make `~agent1/.ssh` the account's own, since dcvm keeps the account's
+   SSH key and the VMs' host keys there (with a root-owned folder, `create`
+   sends no key and `exec` and `ssh` fail with `Permission denied`):
+
+   ```bash
+   sudo install -d -m 700 -o agent1 -g agent1 ~agent1/.ssh
+   ```
+
+   Then put the agent's key in `~agent1/.ssh/authorized_keys` with
+   `restrict`, a source address and an expiry:
 
    ```
    restrict,from="203.0.113.0/24",expiry-time="202701010000" ssh-ed25519 AAAA... ci-1
