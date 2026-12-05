@@ -134,6 +134,27 @@ expires after `max_ttl`; a restore over an existing VM keeps its expiry. It does
 `max_ttl` was set keeps none until its owner or an admin sets one. Admins and
 root are not limited.
 
+`lan` and `nfs` (`yes` or `no`, both `yes` by default) decide whether a
+user's VMs may connect to the host and private networks, and use the NFS
+share:
+
+```ini
+# users' VMs: no host services, no LAN, no NFS share
+lan=no
+nfs=no
+# alice's VMs may use the share (NFSv4 to 10.10.10.1:2049 only)
+user.alice.nfs=yes
+```
+
+With `lan=no` a user's VMs still get DHCP, DNS and ping from the host and
+reach the internet; the host, port forwards and the user's other VMs still
+reach them ([Host, LAN and NFS](networking.md#host-lan-and-nfs)).
+Root's and admins' VMs are never closed. The keys apply to every VM of the
+user, running ones included, from the next refresh of the VMs' filters: after
+editing the file run `sudo dcvm doctor --fix` (until then `dcvm doctor`
+reports "VM network policy"). `create`, `restore`, `share`, `owner` and
+`user add`/`remove` refresh them too.
+
 `disk_gb` covers a user's backups too: the VMs' disk sizes plus what their
 backups take on disk (compressed, rounded up to whole GB). `dcvm backup create`
 needs room for the VM disk's allocated size until the backup is written (the
@@ -176,6 +197,9 @@ dcvm delete vm1 --yes
   still works: dcvm talks to a socket, not to sudo.
 - An agent on another machine can log in to the host over SSH with an
   account in the `dcvm` group and run the same commands.
+- On a host that runs agents, `lan=no` and `nfs=no` in
+  `/etc/dcvm/limits.conf` keep their VMs off the host's services, your LAN
+  and the NFS share ([Quotas](#quotas)).
 
 ## How it works
 
@@ -238,4 +262,6 @@ From 0.9.10-0.9.13 to 1.0, VMs of different owners stop reaching each other
 as soon as the update has run: share the ones other users' VMs need
 (`dcvm share <vm>`). Scripts should branch on the exit statuses and JSON error
 codes now fixed in [Compatibility](compatibility.md#errors); a missing VM
-exits 1 for group users, where it used to exit 77.
+exits 1 for group users, where it used to exit 77. `lan` and `nfs` default
+to `yes`, so the update closes no VM off from the host, the LAN or the NFS
+share.

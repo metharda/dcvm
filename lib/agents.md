@@ -122,8 +122,10 @@ a VM that is already gone prints `"deleted": false` and exits 0.
 
 ## Limits
 
-Each user has quotas (VMs, vCPUs, memory, disk; `/etc/dcvm/limits.conf`). You
-see and change only your own VMs and backups. `delete`, and `backup restore` over
+Each user has quotas (VMs, vCPUs, memory, disk; `/etc/dcvm/limits.conf`). An
+admin may also have closed your VMs off from the host's services and private
+networks (`lan=no`: DHCP, DNS and ping to 10.10.10.1 still work) and from the
+NFS share (`nfs=no`). You see and change only your own VMs and backups. `delete`, and `backup restore` over
 an existing VM, need `--yes` without a terminal; without it they exit 2
 (`invalid-argument`) and change nothing. Admins (`dcvm-admin`) can do
 everything.

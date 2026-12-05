@@ -302,6 +302,8 @@ gets exactly this answer too. Without `--json`, a missing VM is still a
 | `memory_mb` | 16384 | Memory over all of a user's VMs |
 | `disk_gb` | 200 | Disk over all of a user's VMs and backups |
 | `max_ttl` | unset | Longest TTL a user's VM may have (`90m`, `2h`, `3d`); set, every VM needs one |
+| `lan` | `yes` | `no`: a user's VMs can't open connections to the host (DHCP, DNS and ping to `10.10.10.1` still work) or to private, CGNAT, link-local, multicast and reserved addresses |
+| `nfs` | `yes` | `no`: a user's VMs can't reach the host's NFS ports (111, 2049), and their new VMs get no NFS mount |
 | `user.<name>.<key>` | | Any key above for one user; wins over the global line |
 
 Environment settings: `DCVM_VERBOSE=1` and `NO_COLOR` for everyone;
