@@ -8969,6 +8969,30 @@ rc=2' ] && r+="args "
   rm -rf "$t"
 }
 
+test_restore_clears_setup_marker() {
+  local t ts=20260101_120000 marker
+  t=$(mktemp -d)
+  mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1" "$t/reg/vms"
+  echo backup-disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices>\n    <disk type='file' device='disk'>\n      <source file='%s/vms/vm1/vm1-disk.qcow2'/>\n    </disk>\n  </devices>\n</domain>\n" "$t" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  echo original >"$t/vms/vm1/vm1-disk.qcow2"
+  printf ' 1    vm1    running\n' >"$t/list"
+  printf 'owner=root\nsetup_marker=1\n' >"$t/reg/vms/vm1"
+  (
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    export DCVM_STATE_DIR="$t/reg"
+    echo yes | restore_vm vm1 "$ts" >"$t/out" 2>&1
+  )
+  marker=$(DCVM_STATE_DIR="$t/reg" registry_get vm1 setup_marker)
+  if [ -f "$t/defined.xml" ] && [ -f "$t/reg/vms/vm1" ] && [ -z "$marker" ]; then
+    log_test "PASS" "backup restore over a VM drops its setup marker, so readiness doesn't wait for a banner the restored disk may never show (#259)"
+  else
+    log_test "FAIL" "backup restore over a VM drops its setup marker, so readiness doesn't wait for a banner the restored disk may never show (#259)" "marker=$marker $(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC1091 # NETWORK_SUBNET is read by validate_ip_in_subnet
 test_static_ip_reason() {
   local out
@@ -11971,6 +11995,7 @@ test_common_functions() {
   test_wait_outcomes
   test_wait_server_policy
   test_userdata_marker_last
+  test_restore_clears_setup_marker
   test_static_ip_reason
   test_delete_vm_exact_match
   test_bulk_status_reset
