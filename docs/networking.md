@@ -176,7 +176,8 @@ that every private VM uses: `virsh nwfilter-dumpxml dcvm-shared-arp`.
 Two keys in `/etc/dcvm/limits.conf`, also per user as `user.<name>.lan` and
 `user.<name>.nfs`, decide what users' VMs may reach besides the internet and
 their own owner's VMs. Both are `yes` by default; root's and admins' VMs are
-always open.
+always open, and a VM whose owner has no account any more follows the global
+keys.
 
 | Key | With `no`, a user's VMs |
 | :-- | :---------------------- |
