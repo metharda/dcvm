@@ -100,6 +100,8 @@ if [ -f /etc/dcvm-install.conf ]; then
       [ -n "$(nwfilter_nft_tables)" ] || break
       sleep 1
     done
+    # Asked before it answers, libvirt makes the nwfilter package look missing, and the VMs then keep no filter.
+    wait_for_libvirt 300
   fi
   remove_stale_nwfilter_tables
   install_nwfilter_selinux || print_warning "Could not install the SELinux module $DCVM_SELINUX_MODULE: virtnwfilterd may fail to start (sudo dcvm doctor shows it)"

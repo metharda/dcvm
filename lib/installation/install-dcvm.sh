@@ -466,6 +466,8 @@ start_libvirtd() {
       exit 1
     }
   fi
+  # After the restarts above: asked before it answers, libvirt makes VM isolation look unavailable.
+  wait_for_libvirt 300 || print_status "WARNING" "libvirt is not answering after 5 minutes: sudo dcvm doctor shows why"
 }
 
 start_datacenter_network() {

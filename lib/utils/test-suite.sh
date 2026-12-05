@@ -8063,6 +8063,60 @@ test_isolation_packages_and_refusal() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2016,SC2034,SC2317 # stubs are called by the code under test; the literal block in post-update.sh
+test_isolation_waits_for_libvirt() {
+  local t r="" out post="$SCRIPT_DIR/../installation/post-update.sh"
+  t=$(mktemp -d)
+  mkdir "$t/bin"
+  # A file, not a function: wait_for_libvirt runs virsh through timeout.
+  cat >"$t/bin/virsh" <<EOF
+#!/bin/sh
+n=\$((\$(cat "$t/n" 2>/dev/null || echo 0) + 1))
+echo "\$n" >"$t/n"
+[ "\$n" -gt "\$(cat "$t/fails")" ] || exit 1
+[ "\$1" != nwfilter-list ] || echo " 1  clean-traffic"
+EOF
+  chmod +x "$t/bin/virsh"
+  out=$(
+    exec 2>&1
+    PATH="$t/bin:$PATH"
+    eval "$(sed -n '/^install_isolation_packages()/,/^}/p' "$post")"
+    eval "restart_block() {
+$(sed -n '/^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$/,/^  fi$/p' "$post")
+}"
+    use_iptables_backend() { :; }
+    systemctl() { echo "systemctl $*" >>"$t/calls"; }
+    remove_stale_nwfilter_tables() { :; }
+    nwfilter_nft_tables() { :; }
+    sleep() { :; }
+    distro_family() { echo debian; }
+    command_exists() { :; }
+    apt-get() { echo "apt-get $*" >>"$t/calls"; }
+    bridge_filtering_on() { :; }
+    define_vm_filters() { echo define >>"$t/calls"; }
+    refresh_vm_filters() { echo refresh >>"$t/calls"; }
+    echo 3 >"$t/fails"
+    restart_block
+    install_isolation_packages
+    setup_vm_isolation && echo set-up
+    rm -f "$t/n"
+    echo 1000 >"$t/fails"
+    wait_for_libvirt 0 || echo gave-up
+    install_isolation_packages
+    setup_vm_isolation || echo not-set-up
+  )
+  [ "$(tr '\n' ' ' <"$t/calls")" = "systemctl try-restart libvirtd virtnwfilterd define refresh " ] && r+="waited "
+  grep -qx set-up <<<"$out" && grep -qx gave-up <<<"$out" && grep -qx not-set-up <<<"$out" && r+="status "
+  grep -q "libvirt is not answering, so the VMs' network filters were not set up" <<<"$out" && ! grep -q 'Installing\|needs libvirt-daemon-config-nwfilter' <<<"$out" && r+="no-package-blamed "
+  sed -n '/^start_libvirtd()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh" | tail -2 | head -1 | grep -q '^  wait_for_libvirt 300 || print_status "WARNING"' && r+="installer-waits "
+  if [ "$r" = "waited status no-package-blamed installer-waits " ]; then
+    log_test "PASS" "self-update and the installer wait for a restarted libvirt to answer before setting up VM isolation, and a libvirt that does not answer is named as such, not as a missing libvirt-daemon-config-nwfilter (#208)"
+  else
+    log_test "FAIL" "self-update and the installer wait for a restarted libvirt to answer before setting up VM isolation, and a libvirt that does not answer is named as such, not as a missing libvirt-daemon-config-nwfilter (#208)" "$r; $(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317 # stubs are called by refresh_vm_filters, remove_vm_filters and legacy_name_warnings
 test_legacy_vm_names() {
   if ! command -v python3 >/dev/null 2>&1; then
@@ -8128,7 +8182,7 @@ test_post_update_steps() {
   [ "$(grep -n '^  use_iptables_backend$' "$post" | cut -d: -f1)" -lt "$(grep -n '^  install_isolation_packages$' "$post" | cut -d: -f1)" ] 2>/dev/null && r+="network-pin-before-packages "
   # libvirt empties the tables it leaves behind only while it applies the filters again, after this script returned.
   sed -n '/^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$/,/^  fi$/p' "$post" | grep -v '^ *#' | tr -s ' \n' ' ' |
-    grep -qF 'try-restart libvirtd virtnwfilterd 2>/dev/null || true for _ in $(seq 60); do remove_stale_nwfilter_tables [ -n "$(nwfilter_nft_tables)" ] || break sleep 1 done fi' && r+="restore-after "
+    grep -qF 'try-restart libvirtd virtnwfilterd 2>/dev/null || true for _ in $(seq 60); do remove_stale_nwfilter_tables [ -n "$(nwfilter_nft_tables)" ] || break sleep 1 done wait_for_libvirt 300 fi' && r+="restore-after "
   if [ "$r" = "protected-first packages-before-filters legacy-warned pin-before-packages pin-restarts network-pin-before-packages restore-after " ]; then
     log_test "PASS" "post-update keeps protected VMs before anything else, keeps libvirt's networks and VM filters on iptables before installing nftables (restarting libvirt when it pinned the filters, then deleting the nftables tables libvirt left behind, waiting up to a minute for libvirt to empty them), installs the isolation packages before setting up the filters, and names legacy VM names (#213, #208)"
   else
@@ -11551,6 +11605,7 @@ test_common_functions() {
   test_post_update_keeps_protected_vms
   test_post_update_from_0_9_10
   test_isolation_packages_and_refusal
+  test_isolation_waits_for_libvirt
   test_legacy_vm_names
   test_post_update_steps
   test_iptables_backend_pin

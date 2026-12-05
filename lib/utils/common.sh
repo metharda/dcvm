@@ -2263,21 +2263,32 @@ refresh_vm_filters() {
 
 # Packages the filters need that are missing: a VM whose filter refers to a missing one can't start.
 isolation_missing() {
-  local m=""
-  virsh nwfilter-list 2>/dev/null | grep -qw clean-traffic || m+="$(package_for nwfilter) "
+  local m="" filters rc=0
+  # A libvirt that does not answer yet (just restarted) is no missing package: status 1 instead.
+  filters=$(virsh nwfilter-list 2>/dev/null) || rc=1
+  [ "$rc" = 1 ] || grep -qw clean-traffic <<<"$filters" || m+="$(package_for nwfilter) "
   command_exists ebtables || m+="$(package_for ebtables) "
   printf '%s' "${m% }"
+  return $rc
+}
+
+# A restarted libvirt answers only once it applied every VM's filter again: about a minute with 3 VMs on Arch.
+wait_for_libvirt() {
+  local end=$((SECONDS + $1))
+  until timeout 15 virsh list --name >/dev/null 2>&1; do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep 1
+  done
 }
 
 # A new VM starts on filter dcvm-new; without the packages it never gets its own filter, so no network.
 vm_isolation_ready() {
   local missing
   # Without libvirt the nwfilter package would look missing too.
-  if ! virsh list --name >/dev/null 2>&1; then
+  if ! virsh list --name >/dev/null 2>&1 || ! missing=$(isolation_missing); then
     print_error "libvirt is not answering; an admin can check: dcvm doctor" libvirt-unavailable
     return "$(error_status libvirt-unavailable)"
   fi
-  missing=$(isolation_missing)
   command_exists nft || missing="${missing:+$missing }$(package_for nft)"
   [ -z "$missing" ] && return 0
   print_error "New VMs need dcvm's network filter, which needs $missing: install it, then sudo dcvm doctor --fix" unsupported
@@ -2297,7 +2308,10 @@ legacy_vm_names() {
 setup_vm_isolation() {
   local missing
   use_iptables_backend "$DCVM_NWFILTER_CONF" keep
-  missing=$(isolation_missing)
+  if ! missing=$(isolation_missing); then
+    print_warning "libvirt is not answering, so the VMs' network filters were not set up: sudo dcvm doctor --fix once it answers (no VM was changed)"
+    return 1
+  fi
   if [ -n "$missing" ]; then
     print_warning "VM isolation needs $missing: install it, then sudo dcvm doctor --fix (no VM was changed)"
     return 1
