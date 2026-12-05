@@ -4811,10 +4811,11 @@ test_storage_check_units() {
   timer=$(sed -n '/datacenter-storage\.timer <</,/^EOF$/p' <<<"$units")
   service=$(sed -n '/datacenter-storage\.service <</,/^EOF$/p' <<<"$units")
   if grep -qx 'OnCalendar=hourly' <<<"$timer" && ! grep -q '^Requires=' <<<"$timer" && grep -qx 'After=libvirtd.service dcvm-boot.service' <<<"$service" &&
-    grep -qx 'TimeoutStartSec=20min' <<<"$service" && grep -qF "grep -qs '^TimeoutStartSec=' /etc/systemd/system/datacenter-storage.service" <<<"$units"; then
-    log_test "PASS" "the hourly storage check no longer starts at every boot (no Requires= on its timer), runs after dcvm-boot.service, gives up after 20 minutes, and self-update rewrites an older one"
+    grep -qx 'ExecStartPost=-/usr/bin/timeout 10min /usr/local/bin/dcvm doctor --quiet --fast' <<<"$service" && ! grep -q '^TimeoutStartSec=' <<<"$service" &&
+    grep -qF "grep -qs 'timeout 10min /usr/local/bin/dcvm doctor' /etc/systemd/system/datacenter-storage.service" <<<"$units"; then
+    log_test "PASS" "the hourly storage check no longer starts at every boot (no Requires= on its timer), runs after dcvm-boot.service, stops its doctor after 10 minutes but lets storage-cleanup finish, and self-update rewrites an older one"
   else
-    log_test "FAIL" "the hourly storage check no longer starts at every boot (no Requires= on its timer), runs after dcvm-boot.service, gives up after 20 minutes, and self-update rewrites an older one" "$(tr '\n' '|' <<<"$timer$service")"
+    log_test "FAIL" "the hourly storage check no longer starts at every boot (no Requires= on its timer), runs after dcvm-boot.service, stops its doctor after 10 minutes but lets storage-cleanup finish, and self-update rewrites an older one" "$(tr '\n' '|' <<<"$timer$service")"
   fi
 }
 
@@ -6567,6 +6568,19 @@ test_doctor_vm_filters() {
       out=$(MODULAR=1 check_network 2>&1)
       grep -q 'sudo systemctl restart virtnwfilterd;' <<<"$out" && echo hung-modular
     )
+    # An idle virtnwfilterd answers the call that starts it only once it applied every VM's filter again.
+    (
+      FIX=true DNSMASQ_DIR=/nonexistent
+      systemctl() { [ "$1 $3" = "is-enabled virtqemud.socket" ]; }
+      timeout() {
+        [ "$2 $3" != "virsh nwfilter-dumpxml" ] || [ "$1" -ge 600 ] || return 124
+        shift && "$@"
+      }
+      enable_ip_forwarding() { :; }
+      setup_vm_isolation() { echo SETUP; }
+      out=$(check_network 2>&1)
+      ! grep -q 'does not answer' <<<"$out" && grep -q SETUP <<<"$out" && echo idle-woken
+    )
     # A 0.9 table has no lan/nfs chains: its VMs reach the host and the LAN whatever limits.conf says.
     (FWD=${FWD/$'\n\t\tiifname "virbr-dc" oifname != "virbr-dc" jump from_vm'/} && vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo no-from-vm)
     (INPUT="" && vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo no-to-host)
@@ -6575,10 +6589,10 @@ test_doctor_vm_filters() {
     TABLES="" FWD=${FWD/virbr-dc\" jump/virbr-old\" jump}
     vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo other-bridge
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "no-table no-nft refused-named fix-backend-not-bare table-ok table-ok-0.9.3 no-shared no-mac hung-named hung-modular no-from-vm no-to-host nwfilter-nft other-bridge " ]; then
-    log_test "PASS" "doctor's isolation check needs each of dcvm's filters (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it) and dcvm's nftables tables for its bridge (with the lan/nfs chains), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "no-table no-nft refused-named fix-backend-not-bare table-ok table-ok-0.9.3 no-shared no-mac hung-named hung-modular idle-woken no-from-vm no-to-host nwfilter-nft other-bridge " ]; then
+    log_test "PASS" "doctor's isolation check needs each of dcvm's filters (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it, not an idle virtnwfilterd that answers slowly once woken) and dcvm's nftables tables for its bridge (with the lan/nfs chains), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)"
   else
-    log_test "FAIL" "doctor's isolation check needs each of dcvm's filters (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it) and dcvm's nftables tables for its bridge (with the lan/nfs chains), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor's isolation check needs each of dcvm's filters (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it, not an idle virtnwfilterd that answers slowly once woken) and dcvm's nftables tables for its bridge (with the lan/nfs chains), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)" "$(tr '\n' ' ' <<<"$r")"
   fi
 }
 
@@ -6646,13 +6660,13 @@ test_doctor_libvirt_rules() {
     }
     systemctl() {
       [ "$1" != show ] || { echo "${PID:-0}" && return; }
-      echo "systemctl $*" >>"$t/calls"
+      [ "$1" = is-enabled ] || echo "systemctl $*" >>"$t/calls"
       case "$1 $3" in
       "is-active libvirtd.service") [ -z "${MODULAR:-}" ] && [ -z "${NOACTIVE:-}" ] && [ ! -e "$t/down" ] ;;
       "is-active virtnetworkd.service") [ -n "${MODULAR:-}" ] ;;
       # NWF_IDLE: virtnwfilterd exited idle, only its socket is active until a restart starts it; NWF_EXIT: it exits idle 3 s after the restart.
       "is-active virtnwfilterd.service") [ -n "${MODULAR:-}" ] && { [ "${4:-}" = virtnwfilterd.socket ] || { { [ -z "${NWF_IDLE:-}" ] || [ -e "$t/restarted-virtnwfilterd" ]; } && { [ -z "${NWF_EXIT:-}" ] || [ ! -e "$t/slept" ] || [ "$(slept)" -lt 3 ]; }; }; } ;;
-      "is-active virtnwfilterd.socket") [ -n "${MODULAR:-}" ] ;;
+      "is-active virtnwfilterd.socket" | "is-enabled virtqemud.socket") [ -n "${MODULAR:-}" ] ;;
       is-active* | is-failed*) false ;;
       restart*)
         touch "$t/restarted" "$t/restarted-${2%.service}"
@@ -7868,6 +7882,14 @@ test_nwfilter_never_listed() {
     command_exists() { :; }
     distro_family() { echo debian; }
     timeout() { echo "$1 ${LC_ALL:-}" >>"$t/timeout" && shift && "$@"; }
+    systemctl() {
+      case "$1 ${3:-}" in
+      "is-enabled virtqemud.socket") [ -n "${MODULAR:-}" ] ;;
+      "is-active virtnwfilterd.service") [ -n "${SINCE:-}" ] ;;
+      "show ActiveEnterTimestampMonotonic") echo "${SINCE:-0}" ;;
+      *) false ;;
+      esac
+    }
     # libvirt's message is translated outside the C locale.
     virsh() {
       case "$1" in
@@ -7887,14 +7909,26 @@ test_nwfilter_never_listed() {
     out=$(GONE='dcvm-mac dcvm-shared-arp' nwfilters_missing dcvm-private dcvm-shared dcvm-mac dcvm-shared-arp) && [ "$(echo $out)" = "dcvm-mac dcvm-shared-arp" ] && echo -n "names-missing "
     HUNG=dcvm-shared nwfilters_missing dcvm-private dcvm-shared dcvm-mac >/dev/null || echo -n "hung-stops "
     [ "$(sort -u "$t/timeout")" = "30 C" ] && echo -n "bounded "
+    # Modular daemons: an idle virtnwfilterd, or one started less than 10 minutes ago, answers only once it applied every VM's filter again.
+    (
+      cut() {
+        [ "${*: -1}" != /proc/uptime ] || { echo 10000 && return; }
+        command cut "$@"
+      }
+      : >"$t/timeout"
+      MODULAR=1 isolation_missing >/dev/null
+      MODULAR=1 SINCE=9940000000 isolation_missing >/dev/null
+      MODULAR=1 SINCE=9300000000 isolation_missing >/dev/null
+      [ "$(cut -d' ' -f1 "$t/timeout" | tr '\n' ' ')" = "600 600 30 " ] && echo -n "idle-woken-waited "
+    )
     out=$(HUNG=clean-traffic vm_isolation_ready 2>&1)
     [ $? = 69 ] && grep -q 'libvirt is not answering' <<<"$out" && echo -n "create-unavailable "
     [ ! -e "$t/listed" ] && echo -n "not-listed "
   )
-  if [ "$r" = "never-listed present package-named hung-status names-missing hung-stops bounded create-unavailable not-listed " ]; then
-    log_test "PASS" "dcvm asks libvirt for each filter by name with a 30 s limit and never lists them (virsh nwfilter-list deadlocks libvirt 8.2+ while VMs learn their addresses); a filter driver that does not answer is no missing package, and create exits 69"
+  if [ "$r" = "never-listed present package-named hung-status names-missing hung-stops bounded idle-woken-waited create-unavailable not-listed " ]; then
+    log_test "PASS" "dcvm asks libvirt for each filter by name with a 30 s limit (10 minutes while a modular virtnwfilterd is idle or just started) and never lists them (virsh nwfilter-list deadlocks libvirt 8.2+ while VMs learn their addresses); a filter driver that does not answer is no missing package, and create exits 69"
   else
-    log_test "FAIL" "dcvm asks libvirt for each filter by name with a 30 s limit and never lists them (virsh nwfilter-list deadlocks libvirt 8.2+ while VMs learn their addresses); a filter driver that does not answer is no missing package, and create exits 69" "$r; $listed"
+    log_test "FAIL" "dcvm asks libvirt for each filter by name with a 30 s limit (10 minutes while a modular virtnwfilterd is idle or just started) and never lists them (virsh nwfilter-list deadlocks libvirt 8.2+ while VMs learn their addresses); a filter driver that does not answer is no missing package, and create exits 69" "$r; $listed"
   fi
   rm -rf "$t"
 }
@@ -8175,7 +8209,7 @@ EOF
 $(sed -n '/^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$/,/^  fi$/p' "$post")
 }"
     use_iptables_backend() { :; }
-    systemctl() { echo "systemctl $*" >>"$t/calls"; }
+    systemctl() { [ "$1" != is-enabled ] && echo "systemctl $*" >>"$t/calls"; }
     remove_stale_nwfilter_tables() { :; }
     nwfilter_nft_tables() { :; }
     sleep() { :; }

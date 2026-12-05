@@ -997,10 +997,9 @@ After=libvirtd.service dcvm-boot.service
 [Service]
 Type=oneshot
 User=root
-# A hung virsh must not keep the hourly check running, as the next hour's run then never starts.
-TimeoutStartSec=20min
 ExecStart=/usr/local/bin/dcvm storage-cleanup
-ExecStartPost=-/usr/local/bin/dcvm doctor --quiet --fast
+# A hung virsh must not keep the hourly check running; storage-cleanup bounds each guest's ssh itself, and killing it mid-archive leaves parts behind.
+ExecStartPost=-/usr/bin/timeout 10min /usr/local/bin/dcvm doctor --quiet --fast
 EOF
   # No Requires=: it started the check at every boot, while the VMs learn their addresses.
   cat >/etc/systemd/system/datacenter-storage.timer <<'EOF' || return 1
@@ -1100,7 +1099,7 @@ EOF
 dcvm_services_ok() {
   command_exists systemctl || return 0
   grep -qs 'dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
-    grep -qs '^TimeoutStartSec=' /etc/systemd/system/datacenter-storage.service &&
+    grep -qs 'timeout 10min /usr/local/bin/dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
     grep -qs 'dcvm-server.py' /etc/systemd/system/dcvm@.service &&
     grep -qs '^TriggerLimitIntervalSec=0' /etc/systemd/system/dcvm.socket &&
     grep -qs '^TimeoutStartSec=' /etc/systemd/system/dcvm-boot.service &&
@@ -2401,11 +2400,24 @@ refresh_vm_filters() {
   [ "$rc" -eq 0 ] && [[ " $failed " != *" $only "* && $'\n'"$names" == *" $only"$'\n'* ]]
 }
 
+# An idle virtnwfilterd exits after 2 minutes, and one that starts answers only once it applied every VM's filter again (about 24 s per VM on Fedora).
+nwfilter_call_limit() {
+  local since
+  systemctl is-enabled --quiet virtqemud.socket 2>/dev/null || { echo 30 && return; }
+  since=$(systemctl show -P ActiveEnterTimestampMonotonic virtnwfilterd.service 2>/dev/null)
+  if systemctl is-active --quiet virtnwfilterd.service 2>/dev/null && [ "${since:-0}" -gt 0 ] && [ $(($(cut -d. -f1 /proc/uptime) - since / 1000000)) -ge 600 ]; then
+    echo 30
+  else
+    echo 600
+  fi
+}
+
 # Listing the filters locks every one at once, in hash order: libvirt >= 8.2 then deadlocks against a filter being applied.
 nwfilters_missing() {
-  local f err
+  local f err limit
+  limit=$(nwfilter_call_limit)
   for f; do
-    err=$(LC_ALL=C timeout 30 virsh nwfilter-dumpxml -- "$f" 2>&1 >/dev/null) && continue
+    err=$(LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- "$f" 2>&1 >/dev/null) && continue
     grep -qE 'no nwfilter with matching name|Network filter not found' <<<"$err" || return 1
     echo "$f"
   done
