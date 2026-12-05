@@ -8402,6 +8402,8 @@ test_owner_net_policy() {
     registry_set c1 owner_uid=1003 owner=carol
     registry_set d1 owner_uid=1004 owner=gone
     registry_set e1 owner_uid=1001 owner=alice
+    registry_set c1 egress=1.2.3.4
+    registry_set d1 egress=junk
     nft_stub
     virsh() {
       local a=("$@")
@@ -8415,14 +8417,16 @@ test_owner_net_policy() {
       esac
     }
     refresh_vm_filters >/dev/null 2>&1
-    grep '^add element inet dcvm \(host_open\|nfs_ok\) ' "$t/nft"
+    grep -E '^add element inet dcvm (host_open|nfs_ok|egress_open) |^add rule inet dcvm from_vm ether saddr 5' "$t/nft"
   )
   if [ "$r" = "0=1/1 1001=1/1 1002=0/0 1003=1/0 1004=0/0 x=0/0 default=1/1
+add rule inet dcvm from_vm ether saddr 52:54:00:00:00:c1 ip daddr { 1.2.3.4/32 } accept
 add element inet dcvm host_open { 52:54:00:00:00:a1, 52:54:00:00:00:c1, 52:54:00:00:00:e1 }
-add element inet dcvm nfs_ok { 52:54:00:00:00:a1, 52:54:00:00:00:e1 }" ]; then
-    log_test "PASS" "lan/nfs follow each VM's owner: root's and admins' VMs open, a user's as limits.conf says (open without it), an owner with no account closed; refresh_vm_filters loads them (#261)"
+add element inet dcvm nfs_ok { 52:54:00:00:00:a1, 52:54:00:00:00:e1 }
+add element inet dcvm egress_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1, 52:54:00:00:00:e1 }" ]; then
+    log_test "PASS" "lan/nfs follow each VM's owner: root's and admins' VMs open, a user's as limits.conf says (open without it), an owner with no account closed; egress follows each VM's record (none if unreadable); refresh_vm_filters loads them (#261, #262)"
   else
-    log_test "FAIL" "lan/nfs follow each VM's owner: root's and admins' VMs open, a user's as limits.conf says (open without it), an owner with no account closed; refresh_vm_filters loads them (#261)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "lan/nfs follow each VM's owner: root's and admins' VMs open, a user's as limits.conf says (open without it), an owner with no account closed; egress follows each VM's record (none if unreadable); refresh_vm_filters loads them (#261, #262)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -8518,18 +8522,21 @@ test_doctor_net_policy_drift() {
     vm_network_macs() { echo "52:54:00:00:00:$1"; }
     registry_set a1 owner_uid=0 owner=root
     registry_set b1 owner_uid=1002 owner=bob
-    printf 'add element inet dcvm host_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\nadd element inet dcvm nfs_ok { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\n' >"$t/isolation.nft"
+    printf 'add element inet dcvm host_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\nadd element inet dcvm nfs_ok { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\nadd element inet dcvm egress_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\n' >"$t/isolation.nft"
     [ -z "$(net_policy_drift)" ] && echo applied
     echo lan=no >"$t/limits.conf"
     echo "limits=$(net_policy_drift)"
     rm -f "$t/limits.conf"
+    registry_set a1 egress=none
+    echo "egress=$(net_policy_drift)"
+    registry_set a1 egress=open
     vm_network_macs() { echo "52:54:00:00:00:${1/b1/c1}"; }
     echo "mac=$(net_policy_drift)"
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "applied limits=b1 mac=b1 " ]; then
-    log_test "PASS" "doctor names the VMs whose lan/nfs in the loaded table differ from their owner's now: limits.conf edited, or a MAC the table doesn't know (#261)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "applied limits=b1 egress=a1 mac=b1 " ]; then
+    log_test "PASS" "doctor names the VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf edited, an egress record changed, or a MAC the table doesn't know (#261, #262)"
   else
-    log_test "FAIL" "doctor names the VMs whose lan/nfs in the loaded table differ from their owner's now: limits.conf edited, or a MAC the table doesn't know (#261)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor names the VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf edited, an egress record changed, or a MAC the table doesn't know (#261, #262)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -8558,6 +8565,53 @@ test_admin_add_refreshes_filters() {
     log_test "PASS" "user add --admin re-derives the VMs' filters when that user owns VMs, which open to the host and LAN (#261)"
   else
     log_test "FAIL" "user add --admin re-derives the VMs' filters when that user owns VMs, which open to the host and LAN (#261)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_vm_isolation_ruleset_egress() {
+  local out r="" pol
+  pol=$'52:54:00:00:00:a1 1 1 open\n52:54:00:00:00:b1 1 1 none\n52:54:00:00:00:c1 0 1 1.2.3.4/32,10.0.0.0/8\n52:54:00:00:00:d1 1 1 open\n52:54:00:00:00:d1 1 1 none\n52:54:00:00:00:e1 1 1 1.2.3.4/32;flush\n52:54:00:00:00:f1 1 1 open x\n52:54:00:00:00:f2 1 1 0.0.0.0/0\n52:54:00:00:00:f3 1 1 010.0.0.0/8\n52:54:00:00:00:f4 1 1\n'
+  out=$(BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10 && vm_isolation_ruleset 52:54:00:aa:bb:cc "$pol" </dev/null)
+  [ "$(grep '^add element inet dcvm egress_open ' <<<"$out")" = "add element inet dcvm egress_open { 52:54:00:00:00:a1 }" ] && r+="open-set "
+  [ "$(sed -n 's/^add rule inet dcvm from_vm //p' <<<"$out" | tr '\n' '|')" = "ct direction reply accept|ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject with icmpx type admin-prohibited|ether saddr @egress_open accept|ether saddr 52:54:00:00:00:c1 ip daddr { 1.2.3.4/32, 10.0.0.0/8 } accept|meta l4proto tcp counter reject with tcp reset|counter reject with icmpx type admin-prohibited|" ] && r+="order "
+  ! grep -qE 'flush$|0\.0\.0\.0/0|010\.' <<<"$out" && ! grep '^add rule inet dcvm from_vm ' <<<"$out" | grep -q related && r+="junk-none "
+  grep -q '^add set inet dcvm egress_open { type ether_addr; }$' <<<"$out" && grep -q '^flush set inet dcvm egress_open$' <<<"$out" && r+="declared "
+  out=$(vm_isolation_ruleset 52:54:00:aa:bb:cc </dev/null)
+  ! grep -q '^add element' <<<"$out" && [ "$(grep -c '^add rule inet dcvm from_vm .*reject' <<<"$out")" = 3 ] && r+="unknown-closed "
+  if [ "$r" = "open-set order junk-none declared unknown-closed " ]; then
+    log_test "PASS" "egress in dcvm's nftables table: replies, then the lan rejects, then open VMs and one rule per CIDR VM, then rejects; none, junk, /0 and a MAC with two egress values get nothing (#262)"
+  else
+    log_test "FAIL" "egress in dcvm's nftables table: replies, then the lan rejects, then open VMs and one rule per CIDR VM, then rejects; none, junk, /0 and a MAC with two egress values get nothing (#262)" "$r"
+  fi
+}
+
+test_egress_normalize() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "egress values normalized (python3 not installed)"
+    return
+  fi
+  local t r="" v bad=""
+  t=$(mktemp -d)
+  [ "$(egress_normalize 10.0.0.0/8,1.2.3.4)" = 1.2.3.4/32,10.0.0.0/8 ] && [ "$(egress_normalize 10.0.0.0/25,10.0.0.128/25,10.0.1.0/24)" = 10.0.0.0/23 ] &&
+    [ "$(egress_normalize 10.1.0.0/16,10.0.0.0/8)" = 10.0.0.0/8 ] && [ "$(egress_normalize open)" = open ] && [ "$(egress_normalize none)" = none ] && r+="canonical "
+  for v in 0.0.0.0/0 10.0.0.1/8 010.0.0.0/8 1.2.3.4/08 1.2.3.256 1.2.3.4/33 ::1 fe80::/10 "" , 1.2.3.4, ,1.2.3.4 open,none " 1.2.3.4" "1.2.3.4 " OPEN \
+    "$(printf '10.0.%s.0/24,' $(seq 0 32) | sed 's/,$//')"; do
+    egress_normalize "$v" >/dev/null 2>&1 && bad+="[$v] "
+  done
+  [ -z "$bad" ] && [ "$(egress_normalize "$(printf '10.0.%s.0/24,' $(seq 0 31) | sed 's/,$//')")" = 10.0.0.0/19 ] && r+="refused "
+  r+=$(
+    DCVM_STATE_DIR="$t"
+    registry_set a1 owner_uid=0
+    registry_set b1 egress=none
+    registry_set c1 egress=1.2.3.4,10.0.0.0/8
+    registry_set d1 egress=junk
+    echo "$(vm_egress_policy a1) $(vm_egress_policy b1) $(vm_egress_policy c1) $(vm_egress_policy d1) $(vm_egress_policy x1)"
+  )
+  if [ "$r" = "canonical refused open none 1.2.3.4/32,10.0.0.0/8 none open" ]; then
+    log_test "PASS" "egress values: open, none or IPv4 CIDRs collapsed and sorted; /0, host bits, leading zeros, IPv6, 33 entries and empty items refused; a VM's record read as none when unreadable, open when absent (#262)"
+  else
+    log_test "FAIL" "egress values: open, none or IPv4 CIDRs collapsed and sorted; /0, host bits, leading zeros, IPv6, 33 entries and empty items refused; a VM's record read as none when unreadable, open when absent (#262)" "$r $bad"
   fi
   rm -rf "$t"
 }
@@ -11837,6 +11891,8 @@ test_common_functions() {
   test_nfs_userdata_policy
   test_doctor_net_policy_drift
   test_admin_add_refreshes_filters
+  test_vm_isolation_ruleset_egress
+  test_egress_normalize
   test_share_policy
   test_delete_names_and_leftovers
   test_delete_all_libvirt_down

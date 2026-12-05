@@ -358,7 +358,7 @@ check_network() {
   local drift
   # --fix has just applied it above.
   if ! $FIX && [ -z "$missing" ] && command_exists nft && vm_isolation_table_ok && drift=$(net_policy_drift) && [ -n "$drift" ]; then
-    report fail "VM network policy" "lan/nfs of $DCVM_LIMITS_CONF not applied to $drift (limits.conf, an admin or a MAC changed since): --fix applies it"
+    report fail "VM network policy" "lan/nfs of $DCVM_LIMITS_CONF or egress not applied to $drift (limits.conf, an admin or a MAC changed since): --fix applies it"
   fi
 
   local vm tap
@@ -427,13 +427,13 @@ vm_isolation_table_ok() {
     nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"$BRIDGE_NAME\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
 }
 
-# VMs whose lan/nfs in the loaded table differ from their owner's now: limits.conf, an admin's groups or a MAC changed since the last refresh.
+# VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf, an admin's groups or a MAC changed since the last refresh.
 net_policy_drift() {
   local vm mac rows="" macs=""
   while read -r vm; do
     [ -n "$vm" ] || continue
     for mac in $(vm_network_macs "$vm" "$NETWORK_NAME"); do
-      rows+="${mac,,} $(owner_net_policy "$(vm_owner_uid "$vm")")"$'\n'
+      rows+="${mac,,} $(owner_net_policy "$(vm_owner_uid "$vm")") $(vm_egress_policy "$vm")"$'\n'
       macs+="${mac,,} $vm"$'\n'
     done
   done < <(virsh list --all --name 2>/dev/null)
