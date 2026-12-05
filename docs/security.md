@@ -381,7 +381,7 @@ is still a VM's own and is rejected; only replies to the host's connections
 and port forwards pass. Users can't change it: `limits.conf` and `owner` are
 for admins. Details: [Host, LAN and NFS](networking.md#host-lan-and-nfs).
 
-**How.** dcvm defines eight filters (`virsh nwfilter-list`): `dcvm-private`
+**How.** dcvm defines eight filters (`virsh nwfilter-dumpxml <name>`): `dcvm-private`
 and `dcvm-shared` on top of libvirt's `clean-traffic`, plus `dcvm-base`,
 `dcvm-private-arp`, `dcvm-shared-arp` (the shared VMs' MACs), `dcvm-mac`
 (frames for the VM's own MAC, broadcasts and multicasts only),
