@@ -201,7 +201,7 @@ of `dcvm network ports setup` (users always get these ranges).
 | `Configuration file not found: /etc/dcvm-install.conf` | dcvm not installed, or a clone run before installing | Run the installer |
 | `Network 'datacenter-net' does not exist` | Network removed or never created | `sudo bash /usr/local/lib/dcvm/installation/install-dcvm.sh --network-only` |
 | `dcvm create` fails at the template step | No internet, every mirror failed, or downloads didn't match their published checksum | `dcvm template check <file>` to test mirrors, then `dcvm template download <file>` |
-| VM runs but `ssh` is refused | First boot still running (about a minute, longer with packages) | Wait, or watch with `dcvm console <vm>`; inside: `cloud-init status --wait` |
+| VM runs but `ssh` is refused | First boot still running (about a minute, longer with packages) | `dcvm wait <vm>`, or watch with `dcvm console <vm>`; inside: `cloud-init status --wait` |
 | `Permission denied (publickey,password)` | Wrong user name | Use the `-u` name, or the OS name (`ubuntu`, `debian`, `archlinux`, `kali`) |
 | A `-k` package is missing in the VM | That package failed to install | Read `/var/log/dcvm-packages.log` inside the VM |
 | Port forward not reachable from another machine | Rules missing after reboot, host firewall, or VM not running at setup time | `dcvm network ports test`, then `ports apply` or `ports setup`; open the ports in your firewall |

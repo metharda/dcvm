@@ -1369,6 +1369,9 @@ TAILSCALE_EOF
   - wall "VM $VM_NAME is ready! Login as $VM_USERNAME"
   # cloud-init's copies of this file hold the password hashes and keys; the VM user has sudo.
   - rm -f /var/lib/cloud/instance/user-data.txt* /var/lib/cloud/instance/cloud-config.txt /var/lib/cloud/instance/obj.pkl /var/lib/cloud/instance/scripts/runcmd
+  # Last: the SSH banner's marker tells dcvm wait that every item above has run; sshd -t keeps a refused line from costing SSH.
+  - |
+    grep -q '^VersionAddendum' /etc/ssh/sshd_config || { echo 'VersionAddendum dcvm-setup-done' >>/etc/ssh/sshd_config; sshd -t && systemctl restart $ssh_service || sed -i '/^VersionAddendum dcvm-setup-done$/d' /etc/ssh/sshd_config; }
 
 final_message: |
   VM $VM_NAME setup completed!
@@ -1853,6 +1856,7 @@ main() {
       "disk_gb=$(size_gb "$VM_DISK_SIZE")" "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" \
       "shared=$([ "$FLAG_SHARED" = true ] && echo 1 || echo 0)" "spec=${SPECS[i]:-}" \
       "spec_secret=$([ -z "${SPECS[i]:-}" ] || generate_password_hash "$(create_secrets)")"
+    registry_set "$VM_NAME" "setup_marker=1"
     refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
     CREATING=false
     if [ "${VM_AUTOSTART_OK:-true}" = true ]; then

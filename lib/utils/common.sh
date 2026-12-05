@@ -2547,6 +2547,42 @@ wait_for_vm() {
   return 1
 }
 
+# The guest sends these bytes: bounded in size and time, and stripped to printable ASCII.
+ssh_banner() {
+  LC_ALL=C timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2" || exit 1; IFS= read -r -t 2 -n 255 l <&3; printf %s "${l//[^[:print:]]/}"' _ "$1" "${2:-22}" 2>/dev/null
+}
+
+# Cumulative rungs as five words (running address ssh cloud_init ready); cloud_init is null when dcvm can't know.
+vm_readiness() {
+  local vm="$1" state="$2" ip="$3" banner="" run=false addr=false ssh=false ci=false
+  [ "$state" = running ] && run=true
+  [ "$run" = true ] && valid_vm_ip "$ip" && addr=true
+  [ "$addr" = true ] && banner=$(ssh_banner "$ip") && [[ "$banner" == SSH-2.0-* ]] && ssh=true
+  if [ "$ssh" = true ] && [[ "$banner" == *" dcvm-setup-done" ]]; then
+    ci=true
+  elif [ "$(registry_get "$vm" setup_marker)" != 1 ]; then
+    ci=null
+  fi
+  echo "$run $addr $ssh $ci $([ "$ssh" = true ] && [ "$ci" != false ] && echo true || echo false)"
+}
+
+readiness_json() {
+  local r
+  read -ra r <<<"$1"
+  printf '{"running":%s,"address":%s,"ssh":%s,"cloud_init":%s,"ready":%s}' "${r[@]:0:5}"
+}
+
+readiness_text() {
+  case "$1" in
+  "true true true true true") echo "yes: SSH answers and first-boot setup has finished" ;;
+  "true true true null true") echo "yes: SSH answers (dcvm can't tell when this VM's own setup is done)" ;;
+  "true true true false false") echo "no: SSH answers, first-boot setup still running" ;;
+  "true true false"*) echo "no: SSH doesn't answer yet" ;;
+  "true false"*) echo "no: no address yet" ;;
+  *) echo "no: not running" ;;
+  esac
+}
+
 vnc_password() { head -c 256 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-8; }
 
 # QEMU only takes a VNC password set before it starts, and other local users

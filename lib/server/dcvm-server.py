@@ -504,6 +504,29 @@ def parse_create(ctx, args, iso_mode):
     return [vm] + out
 
 
+# Like info: no ctx["vm"], so no lock and no TTL refusal; the module checks the owner again on every poll.
+def decide_wait(ctx, plain):
+    names, timeout, i = [], "600", 0
+    while i < len(plain):
+        a = plain[i]
+        opt = a.split("=", 1)[0]
+        if a == "--ready":
+            pass
+        elif opt == "--timeout":
+            timeout, i = take_value(plain, i, opt)
+            if not re.fullmatch(r"[1-9][0-9]{0,3}", timeout) or int(timeout) > 3600:
+                raise Denied("--timeout is a number of seconds from 1 to 3600", "invalid-argument")
+        elif a.startswith("-"):
+            raise Denied("usage: %s" % USAGE["wait"], "invalid-argument")
+        else:
+            names.append(a)
+        i += 1
+    if len(names) != 1:
+        raise Denied("usage: %s" % USAGE["wait"], "invalid-argument")
+    own_vm(ctx, names[0])
+    return ["wait", names[0], "--timeout", timeout]
+
+
 def fd_ref(ctx, value):
     try:
         n = int(value[3:])
@@ -536,6 +559,7 @@ def decide_user(ctx, argv):
         "create-iso",
         "list",
         "info",
+        "wait",
         "delete",
         "ttl",
         "whoami",
@@ -554,6 +578,8 @@ def decide_user(ctx, argv):
     if cmd == "info" and len(plain) == 1:
         own_vm(ctx, plain[0])
         return [cmd] + plain + json_flag
+    if cmd == "wait":
+        return decide_wait(ctx, plain) + json_flag
     if cmd in ("start", "stop", "restart"):
         force = ["--force"] if cmd == "stop" and "--force" in plain else []
         every = "--all" in plain
@@ -668,6 +694,7 @@ COMMANDS = {
     "mirror",
     "fix-lock",
     "info",
+    "wait",
     "whoami",
     "protect",
     "unprotect",
@@ -696,6 +723,7 @@ USAGE = {
     "list": "dcvm list [--json]",
     "status": "dcvm status (one VM: dcvm info <vm>)",
     "info": "dcvm info <vm> [--json]",
+    "wait": "dcvm wait <vm> [--ready] [--timeout <1-3600>] [--json]",
     "whoami": "dcvm whoami [--json]",
     "protect": "dcvm protect <vm>",
     "unprotect": "dcvm unprotect <vm>",

@@ -56,6 +56,7 @@ show_version() {
       dry-run
       relay
       ttl
+      wait
     )
     list=$(printf ',"%s"' "${extensions[@]}")
     printf '{"api":%s,"version":"%s","extensions":[%s]}\n' "$DCVM_API" "$(show_version | sed -n 's/^Version: //p')" "${list#,}"
@@ -80,7 +81,8 @@ VMs:
   start | stop | restart <vm>   One VM; --all for every dcvm VM; stop <vm> --force powers it off
   console [vm]                  Serial console of a VM; without a name, access hints
   delete <vm> | --all           Delete a VM with its disk, leases and forwards (backups stay)
-  info <vm> [--json]            State, IP, login user, owner of one VM
+  info <vm> [--json]            State, IP, login user, owner and readiness of one VM
+  wait <vm> [--json]            Wait until SSH answers and first-boot setup has finished
   ssh | exec | cp               Use a VM over SSH with your key (dcvm ssh --help)
   relay <vm> [port]             A port of your VM on stdin/stdout, for ssh's ProxyCommand
   protect | unprotect <vm>      Refuse delete and restore until unprotected
@@ -178,7 +180,7 @@ route_command() {
   fix-lock)
     exec "$LIB_DIR/utils/fix-lock.sh" "$@"
     ;;
-  info | whoami | protect | unprotect | share | unshare | ttl | reap | user | owner)
+  info | wait | whoami | protect | unprotect | share | unshare | ttl | reap | user | owner)
     exec "$LIB_DIR/core/access.sh" "$command" "$@"
     ;;
   ssh | exec | cp | relay)
@@ -232,6 +234,7 @@ main() {
     create-iso) ;&
     delete) ;&
     info) ;&
+    wait) ;&
     list) ;&
     ttl) ;&
     whoami) ;&

@@ -52,6 +52,7 @@ On their own VMs:
 | :------ | :---- |
 | `create`, `create-iso` | Options are checked against an allowlist (`--graphics` only `none`, `vnc` or `spice`; `--boot` only `cdrom,hd` or `hd,cdrom`). An ISO must be a file the user can read: `-o ./debian.iso`. `-u` follows the same rule as for root: lowercase only, and system accounts such as `daemon` or `www-data` are refused ([Usage](usage.md#custom-configuration)). One VM per command |
 | `list`, `status`, `info`, `whoami` | Only their VMs; `list`, `info` and `whoami` take `--json` for scripts |
+| `wait` | Waits until their VM answers on SSH and has finished its first-boot setup (`--timeout`, `--json`); it takes no lock and changes nothing, and another user's VM is `not-found` |
 | `start`, `stop`, `restart` | One VM, or `--all` of theirs; `stop <vm> --force` powers off a guest that ignores the shutdown request |
 | `console`, `ssh`, `exec`, `cp` | `ssh`, `exec` and `cp` use the user's own SSH key: they offer ssh `id_ed25519`, `id_ecdsa` and `id_rsa` from `$HOME/.ssh`, the folder `create` takes the key from |
 | `relay` | `relay <vm> [port]` connects stdin and stdout to any port of the user's own VM through the dcvm service, for ssh's `ProxyCommand` ([Usage](usage.md#through-dcvm-relay)). A VM shared with them is still not theirs: it gets the answer of a missing VM. At most `relays` open at once |
@@ -174,9 +175,13 @@ dcvm delete vm1 --yes
   `dcvm version --json` lists the optional features (`extensions`).
   With `--json` stdout has only the JSON; without it, progress text goes to
   stdout too. `backup list` has no `--json` yet (1.1).
-- To wait for `-k` packages after `--wait`, accept exit 0 and 2 of
-  `cloud-init status --wait` (2 means it finished with warnings, as on
-  Debian 13): `dcvm exec vm1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'`.
+- `dcvm wait vm1` waits for the `-k` packages too: it exits 0 once SSH
+  answers and dcvm's first-boot setup has finished, and 1 on timeout
+  (`--timeout`, default 600 seconds) or when the VM is shut off. It also works
+  after `start` or `backup restore`, which return before SSH answers. After
+  `restart` the VM stays running through the reboot, so `wait` can still
+  answer from the boot before it: use `stop`, then `start`, then `wait`. `dcvm info vm1 --json` shows the same steps in `readiness`. VMs
+  made before 1.0 and ISO VMs count as ready once SSH answers.
 - An agent in a sandbox that blocks `sudo` (the "no new privileges" flag)
   still works: dcvm talks to a socket, not to sudo.
 - An agent on another machine can log in to the host over SSH with an

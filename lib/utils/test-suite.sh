@@ -9202,6 +9202,377 @@ test_empty_name_and_trusted_info() {
   fi
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs; BANNER is read by the ssh_banner stub
+test_readiness_ladder() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "info --json readiness ladder (python3 not installed)"
+    return
+  fi
+  local t r="" out line
+  t=$(mktemp -d)
+  out=$(
+    NETWORK_SUBNET=10.10.10
+    registry_get() { [ "$1" = marked ] && [ "$2" = setup_marker ] && echo 1; }
+    ssh_banner() {
+      echo "$1" >>"$t/probed"
+      printf %s "$BANNER"
+    }
+    while IFS='|' read -r vm state ip BANNER; do
+      vm_readiness "$vm" "$state" "$ip"
+    done <<'EOF'
+marked|shut off||
+marked|running||
+marked|running|10.10.10.1|SSH-2.0-OpenSSH_9.2p1 dcvm-setup-done
+marked|running|10.10.10.5|
+marked|running|10.10.10.5|HTTP/1.1 400 Bad Request
+marked|running|10.10.10.5|SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3
+marked|running|10.10.10.5|SSH-2.0-OpenSSH_9.2p1 dcvm-setup-done x
+marked|running|10.10.10.5|SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3 dcvm-setup-done
+old|running|10.10.10.5|SSH-2.0-OpenSSH_8.9p1
+old|running|10.10.10.5|SSH-2.0-OpenSSH_8.9p1 dcvm-setup-done
+old|shut off||
+old|running|10.10.10.5|
+EOF
+  )
+  [ "$out" = "false false false false false
+true false false false false
+true false false false false
+true true false false false
+true true false false false
+true true true false false
+true true true false false
+true true true true true
+true true true null true
+true true true true true
+false false false null false
+true true false null false" ] && r+="ladder "
+  [ "$(wc -l <"$t/probed")" = 8 ] && ! grep -q '10.10.10.1$' "$t/probed" && r+="probe-only-an-address "
+  while read -r line; do readiness_json "$line" && echo; done <<<"$out" >"$t/json"
+  (
+    eval "$(sed -n '/^json_str()/p; /^show_info()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    check_vm_exists() { :; }
+    is_vm_in_network() { :; }
+    get_vm_state() { echo running; }
+    get_vm_ip() { echo 10.10.10.5; }
+    virsh() { :; }
+    registry_get() { [ "$2" = setup_marker ] && echo 1; }
+    vm_login() { echo u; }
+    ssh_banner() { echo "SSH-2.0-OpenSSH_9.6 dcvm-setup-done"; }
+    show_info web --json >>"$t/json"
+    show_info web >"$t/human"
+  )
+  python3 -I -S - "$t/json" <<'PY' 2>"$t/err" && r+="json "
+import json, sys
+lines = open(sys.argv[1]).read().splitlines()
+assert len(lines) == 13, lines
+for l in lines[:-1]:
+    d = json.loads(l)
+    assert list(d) == ["running", "address", "ssh", "cloud_init", "ready"], d
+    assert all(isinstance(d[k], bool) for k in ("running", "address", "ssh", "ready")) and d["cloud_init"] in (True, False, None), d
+    assert d["ready"] == (d["running"] and d["address"] and d["ssh"] and d["cloud_init"] is not False), d
+info = json.loads(lines[-1])
+assert info["api"] == 1 and info["ip"] == "10.10.10.5", info
+assert info["readiness"] == {"running": True, "address": True, "ssh": True, "cloud_init": True, "ready": True}, info
+PY
+  grep -q 'Ready.*yes: SSH answers and first-boot setup has finished' "$t/human" && r+="human "
+  if [ "$r" = "ladder probe-only-an-address json human " ]; then
+    log_test "PASS" "info reports readiness: running, address, SSH banner and dcvm's setup marker, cumulative, null where dcvm can't know (#259)"
+  else
+    log_test "FAIL" "info reports readiness: running, address, SSH banner and dcvm's setup marker, cumulative, null where dcvm can't know (#259)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-200) $(head -c 300 "$t/err")"
+  fi
+  rm -rf "$t"
+}
+
+test_ssh_banner_bounds() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "the SSH banner probe is bounded (python3 not installed)"
+    return
+  fi
+  local t r="" out pid flood stall start ms
+  t=$(mktemp -d)
+  python3 -I -S - >"$t/ports" 2>/dev/null <<'PY' &
+import socket, threading, time
+def serve(sock, fn):
+    while True:
+        c, _ = sock.accept()
+        threading.Thread(target=fn, args=(c,), daemon=True).start()
+def flood(c):
+    try:
+        c.sendall(b"\x00\x1b[2J\x1b]0;x\x07A" * 100000)
+    except OSError:
+        pass
+    c.close()
+def stall(c):
+    c.sendall(b"SSH-2.0-slow")
+    time.sleep(20)
+socks = []
+for fn in (flood, stall):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(8)
+    socks.append(s)
+    threading.Thread(target=serve, args=(s, fn), daemon=True).start()
+print(" ".join(str(s.getsockname()[1]) for s in socks), flush=True)
+time.sleep(30)
+PY
+  pid=$!
+  for _ in $(seq 50); do
+    [ -s "$t/ports" ] && break
+    sleep 0.1
+  done
+  read -r flood stall <"$t/ports"
+  start=$(date +%s%N)
+  out=$(ssh_banner 127.0.0.1 "$flood")
+  ms=$((($(date +%s%N) - start) / 1000000))
+  [ -n "$out" ] && [ "$(printf %s "$out" | wc -c)" -le 255 ] && ! printf %s "$out" | LC_ALL=C grep -q '[^[:print:]]' && [ "$ms" -lt 4000 ] && r+="flood "
+  start=$(date +%s%N)
+  out=$(ssh_banner 127.0.0.1 "$stall")
+  ms=$((($(date +%s%N) - start) / 1000000))
+  [ "$out" = SSH-2.0-slow ] && [ "$ms" -lt 4000 ] && r+="stall "
+  out=$(ssh_banner 127.0.0.1 1) || :
+  [ -z "$out" ] && r+="closed "
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  if [ "$r" = "flood stall closed " ]; then
+    log_test "PASS" "the SSH banner probe reads at most 255 printable bytes within 3 seconds, whatever port 22 sends (#259)"
+  else
+    log_test "FAIL" "the SSH banner probe reads at most 255 printable bytes within 3 seconds, whatever port 22 sends (#259)" "$r | ${ms}ms $(printf %s "$out" | od -c | head -2 | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs run in subshells; SECONDS is bash's clock
+test_wait_outcomes() {
+  local t r="" out rc
+  t=$(mktemp -d)
+  wt_inf() { printf '{"api":1,"name":"web","state":"%s","ip":"10.10.10.5","readiness":{"running":%s,"address":true,"ssh":%s,"cloud_init":%s,"ready":%s}}\n' "$@"; }
+  wt() {
+    rm -f "$t/polls" "$t/cancel" "$t/foreign" "$t/blip" "$t/deleting"
+    echo u1 >"$t/uuid"
+    (
+      eval "$(sed -n '/^no_such_vm()/,/^}/p; /^wait_ready()/,/^}/p; /^readiness_words()/p' "$SCRIPT_DIR/../core/access.sh")"
+      DCVM_CANCEL_FILE="$t/cancel"
+      check_vm_exists() { :; }
+      is_vm_in_network() { :; }
+      vm_visible() { [ ! -e "$t/foreign" ]; }
+      registry_get() { [ "$2" = state ] && [ -e "$t/deleting" ] && echo deleting; }
+      sleep() { SECONDS=$((SECONDS + 3)); }
+      virsh() {
+        case "$1" in
+        domuuid) [ ! -e "$t/blip" ] && cat "$t/uuid" ;;
+        list) [ ! -e "$t/blip" ] || { rm -f "$t/blip" && return 1; } ;;
+        esac
+      }
+      show_info() {
+        local n
+        n=$(($(cat "$t/polls" 2>/dev/null || echo 0) + 1))
+        echo "$n" >"$t/polls"
+        wt_poll "$n"
+      }
+      json_run wait_ready web "$@"
+    )
+  }
+  wt_poll() { wt_inf running true true false false; }
+  out=$(wt 9 --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 1 ] && [ "$out" = "$(wt_inf running true true false false)" ] && [ "$(cat "$t/polls")" -ge 3 ] && r+="timeout "
+  wt 9 "" >/dev/null 2>"$t/err"
+  grep -q 'not ready after 9s: no: SSH answers, first-boot setup still running' "$t/err" && r+="timeout-names-rung "
+  wt_poll() { if [ "$1" -ge 2 ]; then wt_inf running true true true true; else wt_inf running true false false false; fi; }
+  out=$(wt 600 --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 0 ] && [ "$out" = "$(wt_inf running true true true true)" ] && [ "$(cat "$t/polls")" = 2 ] && r+="ready "
+  wt_poll() { wt_inf "shut off" false false false false; }
+  out=$(wt 600 --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 1 ] && [ "$out" = "$(wt_inf "shut off" false false false false)" ] && [ "$(cat "$t/polls")" = 1 ] && r+="shut-off "
+  wt_poll() {
+    echo u2 >"$t/uuid"
+    wt_inf running true false false false
+  }
+  out=$(wt 600 --json 2>/dev/null)
+  rc=$?
+  [ "$rc" = 1 ] && [ "$out" = '{"api":1,"error":{"code":"not-found","message":"No VM named web"}}' ] && r+="uuid-changed "
+  wt_poll() {
+    : >"$t/foreign"
+    wt_inf running true false false false
+  }
+  out=$(wt 600 --json 2>/dev/null)
+  [ "$?" = 1 ] && grep -q '"code":"not-found"' <<<"$out" && r+="owner-changed "
+  wt_poll() {
+    : >"$t/deleting"
+    wt_inf running true false false false
+  }
+  out=$(wt 600 --json 2>/dev/null)
+  [ "$?" = 1 ] && grep -q '"code":"not-found"' <<<"$out" && r+="deleting "
+  wt_poll() {
+    : >"$t/cancel"
+    wt_inf running true false false false
+  }
+  out=$(wt 600 --json 2>/dev/null)
+  [ "$?" = 130 ] && grep -q '"code":"interrupted"' <<<"$out" && r+="cancel "
+  wt_poll() {
+    [ "$1" = 1 ] && : >"$t/blip"
+    if [ "$1" -ge 2 ]; then wt_inf running true true true true; else wt_inf running true false false false; fi
+  }
+  out=$(wt 600 --json 2>/dev/null)
+  [ "$?" = 0 ] && grep -q '"ready":true' <<<"$out" && r+="libvirt-blip "
+  if [ "$r" = "timeout timeout-names-rung ready shut-off uuid-changed owner-changed deleting cancel libvirt-blip " ]; then
+    log_test "PASS" "dcvm wait: 0 when ready, 1 on timeout or a stopped VM, not-found when the VM changes hands or is recreated, 130 when cancelled (#259)"
+  else
+    log_test "FAIL" "dcvm wait: 0 when ready, 1 on timeout or a stopped VM, not-found when the VM changes hands or is recreated, 130 when cancelled (#259)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-200)"
+  fi
+  rm -rf "$t"
+}
+
+test_wait_server_policy() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "server: wait on your own VM only (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" "$t" 2>&1 <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("srv", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.LIMITS = t + "/h", t + "/h/run", t + "/limits"
+s.vm_exists = lambda vm: True
+s.registry_write("web", {"owner_uid": 4242, "owner": "u"})
+s.registry_write("theirs", {"owner_uid": 999, "owner": "o"})
+def run(*argv):
+    ctx = {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+    try:
+        return s.decide_user(ctx, list(argv)), ctx
+    except s.Denied as e:
+        return e.code, ctx
+ok = []
+argv, ctx = run("wait", "web")
+if argv == ["wait", "web", "--timeout", "600"] and not ctx.get("vm") and not ctx.get("mutating") and not ctx.get("lock"):
+    ok.append("own")
+if run("wait", "web", "--ready", "--timeout", "30", "--json")[0] == ["wait", "web", "--timeout", "30", "--json"] and \
+        run("wait", "--timeout=3600", "web")[0] == ["wait", "web", "--timeout", "3600"]:
+    ok.append("flags")
+if run("wait", "theirs")[0] == "not-found" and run("wait", "ghost", "--json")[0] == "not-found":
+    ok.append("foreign")
+bad = [["wait", "web", "--timeout", v] for v in ("0", "3601", "08", "1e3", "", "-5", " 5", "5\n")] + \
+    [["wait", "web", "--timeout"], ["wait", "web", "--bogus"], ["wait"], ["wait", "web", "theirs"], ["wait", "a;id"]]
+if all(run(*a)[0] == "invalid-argument" for a in bad):
+    ok.append("bad-args")
+if s.admin_vms(["wait", "web", "--timeout", "5"]) == [] and "wait" in s.COMMANDS and "wait" in s.USAGE:
+    ok.append("no-admin-lock")
+print(" ".join(ok))
+PY
+  )
+  if [ "$out" = "own flags foreign bad-args no-admin-lock" ]; then
+    log_test "PASS" "server: a user waits only on their own VM (another's is not-found), with a checked --timeout, no lock and nothing changed (#259)"
+  else
+    log_test "FAIL" "server: a user waits only on their own VM (another's is not-found), with a checked --timeout, no lock and nothing changed (#259)" "$(tr '\n' '|' <<<"$out" | cut -c1-300)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2016 # stubs; literal $ in patterns
+test_userdata_marker_last() {
+  if ! has_pyyaml; then
+    log_test "SKIP" "user-data ends with the setup marker (python3 yaml not available)"
+    return
+  fi
+  local t r="" out os f item svc ok=true
+  t=$(mktemp -d)
+  mkdir -p "$t/bin"
+  printf '#!/bin/sh\nexit "${SSHD_RC:-0}"\n' >"$t/bin/sshd"
+  printf '#!/bin/sh\necho "$*" >>"%s/systemctl"\n' "$t" >"$t/bin/systemctl"
+  chmod +x "$t/bin/sshd" "$t/bin/systemctl"
+  for os in debian12 archlinux; do
+    svc=ssh
+    [ "$os" = archlinux ] && svc=sshd
+    f="$t/$os.yaml"
+    generate_test_userdata tester n "" "$f" "nginx" pw1234 "$os"
+    [[ "$(ud_py "$f" 'd["runcmd"][-2]' 2>/dev/null)" == "rm -f /var/lib/cloud/instance/user-data.txt"* ]] || ok=false
+    item=$(ud_py "$f" 'd["runcmd"][-1]' 2>/dev/null | sed "s|/etc/ssh/sshd_config|$t/sshd_config|g")
+    grep -q 'VersionAddendum dcvm-setup-done' <<<"$item" || ok=false
+    printf 'Port 22\n' >"$t/sshd_config"
+    rm -f "$t/systemctl"
+    PATH="$t/bin:$PATH" sh -c "$item" && PATH="$t/bin:$PATH" sh -c "$item"
+    [ "$(cat "$t/sshd_config")" = $'Port 22\nVersionAddendum dcvm-setup-done' ] && [ "$(cat "$t/systemctl")" = "restart $svc" ] || ok=false
+    printf 'Port 22\n' >"$t/sshd_config"
+    rm -f "$t/systemctl"
+    SSHD_RC=1 PATH="$t/bin:$PATH" sh -c "$item"
+    [ "$(cat "$t/sshd_config")" = 'Port 22' ] && [ ! -e "$t/systemctl" ] || ok=false
+  done
+  [ "$ok" = true ] && r+="marker-last "
+  awk '/register_vm "\$VM_NAME"/ { reg = NR } /registry_set "\$VM_NAME" "setup_marker=1"/ && reg && NR > reg { found = 1 } END { exit !found }' \
+    "$SCRIPT_DIR/../core/create-vm.sh" && ! grep -q setup_marker "$SCRIPT_DIR/../core/custom-iso.sh" && r+="recorded "
+  out=$(
+    eval "$(sed -n '/^usage()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    load_dcvm_config() { :; }
+    wait_ready() { echo "w:$1 $2 ${3:-human}"; }
+    main wait web --ready --timeout=30 --json
+    main wait web
+    main wait --help | head -c 40
+    echo
+    json_run main wait web --timeout 0 --json 2>/dev/null
+    echo "rc=$?"
+    json_run main wait web other --json 2>/dev/null
+    echo "rc=$?"
+  )
+  [ "$out" = 'w:web 30 --json
+w:web 600 human
+Usage: dcvm wait <vm> [--ready] [--timeo
+{"api":1,"error":{"code":"invalid-argument","message":"--timeout is a number of seconds from 1 to 3600"}}
+rc=2
+{"api":1,"error":{"code":"invalid-argument","message":"Usage: dcvm wait <vm> [--ready] [--timeout <1-3600>] [--json]"}}
+rc=2' ] && r+="args "
+  out=$( (eval "$(sed -n '/^command_name()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && route_command() { echo "ran $*"; } && main wait web --json) 2>/dev/null)
+  [ "$out" = "ran wait web --json" ] && "$SCRIPT_DIR/../../dcvm" version --json 2>/dev/null | grep -q '"extensions":\[.*"wait"' && r+="json-and-extension "
+  out=$(
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    _dcvm_vm_list() { echo web; }
+    COMP_WORDS=(dcvm wait we) COMP_CWORD=2
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+    COMP_WORDS=(dcvm wait web --t) COMP_CWORD=3
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+    _dcvm_commands
+  )
+  [ "$(sed -n 1,2p <<<"$out" | tr '\n' ' ')" = "web --timeout " ] && tail -1 <<<"$out" | tr ' ' '\n' | grep -qx wait && r+="completion "
+  if [ "$r" = "marker-last recorded args json-and-extension completion " ]; then
+    log_test "PASS" "user-data ends with the guarded setup marker, recorded for the VM; dcvm wait checks its arguments, has --json, the wait extension and completion (#259)"
+  else
+    log_test "FAIL" "user-data ends with the guarded setup marker, recorded for the VM; dcvm wait checks its arguments, has --json, the wait extension and completion (#259)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-300)"
+  fi
+  rm -rf "$t"
+}
+
+test_restore_clears_setup_marker() {
+  local t ts=20260101_120000 marker
+  t=$(mktemp -d)
+  mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1" "$t/reg/vms"
+  echo backup-disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices>\n    <disk type='file' device='disk'>\n      <source file='%s/vms/vm1/vm1-disk.qcow2'/>\n    </disk>\n  </devices>\n</domain>\n" "$t" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  echo original >"$t/vms/vm1/vm1-disk.qcow2"
+  printf ' 1    vm1    running\n' >"$t/list"
+  printf 'owner=root\nsetup_marker=1\n' >"$t/reg/vms/vm1"
+  (
+    load_backup_sh_for_test "$t"
+    stub_backup_tools "$t"
+    export DCVM_STATE_DIR="$t/reg"
+    echo yes | restore_vm vm1 "$ts" >"$t/out" 2>&1
+  )
+  marker=$(DCVM_STATE_DIR="$t/reg" registry_get vm1 setup_marker)
+  if [ -f "$t/defined.xml" ] && [ -f "$t/reg/vms/vm1" ] && [ -z "$marker" ]; then
+    log_test "PASS" "backup restore over a VM drops its setup marker, so readiness doesn't wait for a banner the restored disk may never show (#259)"
+  else
+    log_test "FAIL" "backup restore over a VM drops its setup marker, so readiness doesn't wait for a banner the restored disk may never show (#259)" "marker=$marker $(tail -2 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC1091 # NETWORK_SUBNET is read by validate_ip_in_subnet
 test_static_ip_reason() {
   local out
@@ -12205,6 +12576,12 @@ test_common_functions() {
   test_agent_shell_secrets_env
   test_agent_shell_ssh_opts
   test_empty_name_and_trusted_info
+  test_readiness_ladder
+  test_ssh_banner_bounds
+  test_wait_outcomes
+  test_wait_server_policy
+  test_userdata_marker_last
+  test_restore_clears_setup_marker
   test_static_ip_reason
   test_delete_vm_exact_match
   test_bulk_status_reset

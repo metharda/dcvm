@@ -1538,6 +1538,8 @@ restore_vm() {
         login=$(vm_login "$vm_name")
       fi
       registry_set "$vm_name" "cpus=${cpus:-1}" "memory_mb=$mem_mb" "disk_gb=$disk_gb" "user=$login"
+      # The restored disk may predate the marker or have passed its first boot already; null beats a wait that never ends.
+      registry_set "$vm_name" "setup_marker="
       [ -n "$static_ip_new" ] && save_static_ip "$vm_name" "$static_ip_new" && ui_step ok "Static IP" "$static_ip_new recorded and reserved"
       if [ "$reseeded" = true ]; then
         virsh attach-disk "$vm_name" "$DATACENTER_BASE/vms/$vm_name/cloud-init.iso" sdc --type cdrom --mode readonly --targetbus sata --config >/dev/null 2>&1 &&
