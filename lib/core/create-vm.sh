@@ -1097,6 +1097,12 @@ generate_cloud_init_userdata() {
     nginx_root=/usr/share/nginx/html web_owner=apache:apache apache_service=httpd vim_package=vim-enhanced
   fi
   base_packages="$base_packages htop curl wget net-tools rsync nano $vim_package tree unzip"
+  local nfs_runcmd=""
+  # A mount the host rejects would hold runcmd for minutes (nfs retry=): only VMs whose owner may use the share get it.
+  if [ "$(caller_role)" != user ] || [ "$(user_limit "$(caller_user)" nfs)" = yes ]; then
+    nfs_runcmd="  - echo \"${NETWORK_SUBNET:-10.10.10}.1:${DATACENTER_BASE}/nfs-share /mnt/shared nfs defaults,nofail,_netdev 0 0\" >> /etc/fstab
+  - mount -a || true"
+  fi
   case "$VM_OS" in debian*) base_packages="$base_packages unattended-upgrades" ;; esac
 
   # -k packages are installed one by one in runcmd, so one unavailable
@@ -1293,8 +1299,7 @@ runcmd:
   - systemctl status $ssh_service --no-pager
   - mkdir -p /mnt/shared
   - chown $VM_USERNAME:$VM_USERNAME /mnt/shared
-  - echo "${NETWORK_SUBNET:-10.10.10}.1:${DATACENTER_BASE}/nfs-share /mnt/shared nfs defaults,nofail,_netdev 0 0" >> /etc/fstab
-  - mount -a || true
+$nfs_runcmd
   - mkdir -p $vm_home/Documents $vm_home/Downloads $vm_home/Scripts
   - chown -R $VM_USERNAME:$VM_USERNAME $vm_home
 $(if [ -n "$EXTRA_PACKAGES_RUNCMD" ]; then echo "$EXTRA_PACKAGES_RUNCMD"; fi)

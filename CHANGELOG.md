@@ -36,6 +36,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - `dcvm reap -n` (`--dry-run`) shows what the reaper would delete, finish or release, and changes nothing (#260)
 - The audit log gets one `vm-end` line for each VM that ends, with its owner and the reason: `deleted`, `ttl-expired`, `create-failed` or `orphan-swept` (#260)
 - `dcvm doctor` reports interrupted deletes and creates, VMs on the dcvm network without a record, and DHCP reservations for a MAC no VM has, which `--fix` removes once no port forward or static IP record names their address (#260)
+- limits.conf `lan=no` and `nfs=no` keep users' VMs off the host's services, private networks and the NFS share (#261)
 
 ### Changed
 

@@ -371,7 +371,10 @@ VMs of different owners can't reach each other on the dcvm network; a
 user's own VMs, and root's, can. A shared VM accepts connections from every
 VM, but it still can't open connections to other users' VMs. Users can
 share their own VMs; `dcvm info` shows whether a VM is shared. Details:
-[Isolation between owners](networking.md#isolation-between-owners).
+[Isolation between owners](networking.md#isolation-between-owners). An
+admin can also keep users' VMs off the host's services, private networks
+and the NFS share with `lan=no` and `nfs=no` in `/etc/dcvm/limits.conf`
+([Host, LAN and NFS](networking.md#host-lan-and-nfs)).
 
 ## Network Management
 

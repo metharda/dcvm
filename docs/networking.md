@@ -18,6 +18,8 @@ This guide explains DCVM networking and how to operate it.
   can reach a VM until you [forward a port](#port-forwarding).
 - VMs of different owners can't reach each other; a user's own VMs can
   ([Isolation between owners](#isolation-between-owners)).
+- An admin can keep users' VMs off the host's services, private networks and
+  the NFS share ([Host, LAN and NFS](#host-lan-and-nfs)).
 
 See also: [Architecture](architecture.md#networking) ·
 [Security](security.md#network-exposure)
@@ -66,7 +68,7 @@ nwfilter-list` shows dcvm's eight, all named `dcvm-*`). With it:
 
 | From \ to | the host | own VMs | other owners' VMs | a shared VM |
 | :--- | :--- | :--- | :--- | :--- |
-| a VM | yes (host firewall decides) | yes | no (not even ARP) | yes |
+| a VM | yes (host firewall decides); DHCP, DNS and ping only for a user's VM with `lan=no` | yes | no (not even ARP) | yes |
 | a shared VM | yes | yes (its owner's) | only replies to their connections | yes |
 | the host, port forwards | | yes | yes | yes |
 
@@ -168,6 +170,62 @@ failed (dcvm says so), `sudo dcvm doctor --fix` repairs it.
 parameters: `DCVM_PEERS` (its owner's VMs' MACs, private VMs only), and
 `IP` or `CTRL_IP_LEARNING=dhcp`. The shared VMs' MACs are kept in one filter
 that every private VM uses: `virsh nwfilter-dumpxml dcvm-shared-arp`.
+
+## Host, LAN and NFS
+
+Two keys in `/etc/dcvm/limits.conf`, also per user as `user.<name>.lan` and
+`user.<name>.nfs`, decide what users' VMs may reach besides the internet and
+their own owner's VMs. Both are `yes` by default; root's and admins' VMs are
+always open, and a VM whose owner has no account any more follows the global
+keys.
+
+| Key | With `no`, a user's VMs |
+| :-- | :---------------------- |
+| `lan` | Can't open connections to the host (any of its addresses: `10.10.10.1`, its LAN, public or Tailscale address) except DHCP, DNS to `10.10.10.1` and ping to `10.10.10.1`, nor to private (`10/8`, `172.16/12`, `192.168/16`), CGNAT (`100.64/10`, Tailscale), link-local (`169.254/16`, cloud metadata), `0/8`, `127/8`, `192.0.0/24`, `198.18/15`, multicast and `240/4` addresses |
+| `nfs` | Can't reach the host's ports 111 and 2049 (TCP and UDP, in any state), and new VMs get no NFS mount in their user-data, which would otherwise hold up first boot for minutes. With `nfs=yes` and `lan=no`, NFSv4 to `10.10.10.1:2049` works |
+
+```ini
+lan=no
+nfs=no
+user.alice.lan=yes
+```
+
+A closed VM gets an ICMP "administratively prohibited" at once, so tools
+fail fast instead of timing out. What keeps working: the internet, replies
+to connections the host opened (`dcvm ssh`, `exec`, `cp`, backups' SSH, the
+storage check), port forwards from outside, and the user's VMs among
+themselves (VM-to-VM traffic follows [Isolation between
+owners](#isolation-between-owners)). DNS still resolves LAN names; the VM
+just can't connect to them.
+
+The policy follows the VM's owner at each refresh of the filters (`create`,
+`restore`, `share`, `owner`, `user add`/`remove`, `sudo dcvm doctor
+--fix`). After editing `limits.conf`, run `sudo dcvm doctor --fix`; until
+then `dcvm doctor` names the VMs as "VM network policy". A change takes
+effect on the VM's next packet, also on connections it already has open.
+Closing `nfs` for a user whose running VMs have the share mounted leaves
+those mounts hanging (an NFS mount retries until the server answers): unmount
+it first (`dcvm exec <vm> -- sudo umount -l /mnt/shared`) and remove its
+line from the guest's `/etc/fstab`. `dcvm owner` doesn't change a guest's
+`/etc/fstab` either.
+
+A VM whose MAC dcvm's table doesn't know (changed outside dcvm, or made
+while nft refused the table) gets only DHCP, DNS and ping to the host, and
+no internet, whoever owns it, until `sudo dcvm doctor --fix`; doctor names
+it.
+
+**Limits.** Neighbours on a LAN with public addresses aren't covered: the
+host firewall decides. An admin can still give closed VMs a path to a LAN
+service through a shared VM of root's.
+
+**How.** dcvm's `inet dcvm` table has two more chains: `from_vm` (forward
+hook, traffic from the bridge to other interfaces) and `to_host` (input
+hook, traffic from the bridge to the host), keyed by the VMs' MACs in the
+sets `host_open` and `nfs_ok`, which hold only VMs that may. `from_vm` also
+holds each VM's egress: the set `egress_open` for VMs open to the internet
+(every VM without an egress setting), one rule for each VM limited to some
+addresses, then a reject for everything else. `sudo nft list chain inet dcvm
+to_host` and `from_vm` show the counters of the rejects.
 
 ## VNC Management
 

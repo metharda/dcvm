@@ -6503,6 +6503,8 @@ test_doctor_vm_filters() {
       "list chain inet dcvm forward") printf '%s\n' "${FWD:-}" ;;
       "list chain inet dcvm vm_to_vm") printf '%s\n' "${V2V:-}" ;;
       "list chain bridge dcvm forward") printf '%s\n' "${BR:-}" ;;
+      "list chain inet dcvm input") printf '%s\n' "${INPUT:-}" ;;
+      "list chain inet dcvm to_host") printf '%s\n' "${TOHOST:-}" ;;
       "list tables") printf '%s\n' "${TABLES:-}" ;;
       esac
     }
@@ -6531,21 +6533,26 @@ test_doctor_vm_filters() {
       vm_isolation | grep -q 'nwfilter.conf' && echo fix-backend-not-bare
     )
     # nft 1.1 lists named priorities and counters; 0.9.3 numbers.
-    FWD=$'table inet dcvm {\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t\tiifname "virbr-dc" oifname "virbr-dc" jump vm_to_vm\n\t}\n}'
+    FWD=$'table inet dcvm {\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t\tiifname "virbr-dc" oifname "virbr-dc" jump vm_to_vm\n\t\tiifname "virbr-dc" oifname != "virbr-dc" jump from_vm\n\t}\n}'
+    INPUT=$'table inet dcvm {\n\tchain input {\n\t\ttype filter hook input priority filter; policy accept;\n\t\tiifname "virbr-dc" jump to_host\n\t}\n}'
+    TOHOST=$'table inet dcvm {\n\tchain to_host {\n\t\tct direction reply accept\n\t\tcounter packets 0 bytes 0 reject with icmpx admin-prohibited\n\t}\n}'
     V2V=$'table inet dcvm {\n\tchain vm_to_vm {\n\t\tip saddr 10.10.10.1 drop\n\t\tcounter packets 3 bytes 180 drop\n\t}\n}'
     BR=$'table bridge dcvm {\n\tchain forward {\n\t\ttype filter hook forward priority -200; policy accept;\n\t\tmeta ibrname "virbr-dc" meta obrname "virbr-dc" ether type != { ip, arp } counter packets 0 bytes 0 drop\n\t}\n}'
     vm_isolation | grep -q "VMs of different owners kept apart" && ! vm_isolation | grep -q fail && echo table-ok
     FWD=${FWD/priority filter/priority 0} BR=${BR/ counter packets 0 bytes 0 drop/ counter drop}
     vm_isolation | grep -q "VMs of different owners kept apart" && echo table-ok-0.9.3
+    # A 0.9 table has no lan/nfs chains: its VMs reach the host and the LAN whatever limits.conf says.
+    (FWD=${FWD/$'\n\t\tiifname "virbr-dc" oifname != "virbr-dc" jump from_vm'/} && vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo no-from-vm)
+    (INPUT="" && vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo no-to-host)
     TABLES=$'table inet dcvm\ntable bridge dcvm\ntable bridge libvirt_nwfilter_ethernet'
     vm_isolation | grep -q 'firewall_backend = "iptables" in /nonexistent/libvirt/nwfilter.conf' && echo nwfilter-nft
     TABLES="" FWD=${FWD/virbr-dc\" jump/virbr-old\" jump}
     vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo other-bridge
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "all no-shared no-mac no-table no-nft refused-named fix-backend-not-bare table-ok table-ok-0.9.3 nwfilter-nft other-bridge " ]; then
-    log_test "PASS" "doctor's isolation check needs each of dcvm's filters by its whole name and dcvm's nftables tables for its bridge, names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "all no-shared no-mac no-table no-nft refused-named fix-backend-not-bare table-ok table-ok-0.9.3 no-from-vm no-to-host nwfilter-nft other-bridge " ]; then
+    log_test "PASS" "doctor's isolation check needs each of dcvm's filters by its whole name and dcvm's nftables tables for its bridge (with the lan/nfs chains), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)"
   else
-    log_test "FAIL" "doctor's isolation check needs each of dcvm's filters by its whole name and dcvm's nftables tables for its bridge, names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor's isolation check needs each of dcvm's filters by its whole name and dcvm's nftables tables for its bridge (with the lan/nfs chains), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)" "$(tr '\n' ' ' <<<"$r")"
   fi
 }
 
@@ -7352,7 +7359,7 @@ test_vm_isolation_ruleset() {
     ruleset_has 'iifname "virbr-dc" oifname "virbr-dc" jump vm_to_vm' && ruleset_has 'hook forward priority 0;' && ruleset_has 'hook forward priority -200;' &&
     ruleset_has 'meta obrname "virbr-dc" ether type != { ip, arp } counter drop' && ruleset_has 'meta obrname "virbr-dc" ether saddr 52:54:00:aa:bb:cc drop' &&
     [ "$(grep '^add rule inet dcvm vm_to_vm' <<<"$out" | tail -1)" = "add rule inet dcvm vm_to_vm counter drop" ] && r+="rules "
-  ! grep -qiE 'related|delete table' <<<"$out" && r+="no-related-no-delete "
+  ! grep -v '^add rule inet dcvm to_host ' <<<"$out" | grep -qiE 'related|delete table' && r+="no-related-no-delete "
   awk '/vm_to_vm udp sport 67 drop$/ { d = NR } /^add rule inet dcvm vm_to_vm .*accept$/ && !a { a = NR } END { exit !(d && d < a) }' <<<"$out" && r+="no-dhcp-offers "
   ruleset_has 'add set bridge dcvm cut { type ifname; }' && ruleset_has 'add chain bridge dcvm input { type filter hook input priority -200; policy accept; }' &&
     ruleset_has 'add rule bridge dcvm forward iifname @cut drop' && ruleset_has 'add rule bridge dcvm forward oifname @cut drop' &&
@@ -8342,6 +8349,289 @@ test_share_and_owner_refresh_filters() {
     log_test "PASS" "share and unshare record the choice and re-derive the NIC filters of their VM, failing (the choice kept for the next refresh) if libvirt can't; owner and user remove re-derive them after the hand-over (#208, #238)"
   else
     log_test "FAIL" "share and unshare record the choice and re-derive the NIC filters of their VM, failing (the choice kept for the next refresh) if libvirt can't; owner and user remove re-derive them after the hand-over (#208, #238)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_vm_isolation_ruleset_policy() {
+  local out r="" pol
+  pol=$'52:54:00:00:00:a1 1 1\n52:54:00:00:00:b1 0 0\n52:54:00:00:00:c1 0 1\n52:54:00:00:00:d1 1 1\n52:54:00:00:00:d1 0 1\n52:54:00:00:00:e1 1 1 ; flush ruleset\n52:54:00:00:00:E2 1 1\nzz 1 1\n52:54:00:00:00:e3 2 1\n'
+  out=$(BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10 && vm_isolation_ruleset 52:54:00:aa:bb:cc "$pol" </dev/null)
+  ruleset_has() { grep -qxF -- "$1" <<<"$out"; }
+  ruleset_has "add element inet dcvm host_open { 52:54:00:00:00:a1 }" &&
+    ruleset_has "add element inet dcvm nfs_ok { 52:54:00:00:00:a1, 52:54:00:00:00:c1, 52:54:00:00:00:d1 }" && r+="positive-sets "
+  ! grep -qE '00:e[1-3]|00:E2|zz|flush ruleset' <<<"$out" && r+="junk-closed "
+  [ "$(grep '^add rule inet dcvm forward ' <<<"$out" | tr '\n' '|')" = 'add rule inet dcvm forward iifname "virbr-dc" oifname "virbr-dc" jump vm_to_vm|add rule inet dcvm forward iifname "virbr-dc" oifname != "virbr-dc" jump from_vm|' ] &&
+    ruleset_has 'add chain inet dcvm input { type filter hook input priority 0; policy accept; }' &&
+    [ "$(grep '^add rule inet dcvm input ' <<<"$out")" = 'add rule inet dcvm input iifname "virbr-dc" jump to_host' ] && r+="hooks "
+  [ "$(sed -n 's/^add rule inet dcvm from_vm //p' <<<"$out" | head -2 | tr '\n' '|')" = "ct direction reply accept|ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject with icmpx type admin-prohibited|" ] && r+="from-vm "
+  [ "$(sed -n 's/^add rule inet dcvm to_host //p' <<<"$out" | tr '\n' '|')" = "ether saddr != @nfs_ok tcp dport { 111, 2049 } counter reject with icmpx type admin-prohibited|ether saddr != @nfs_ok udp dport { 111, 2049 } counter reject with icmpx type admin-prohibited|ct direction reply accept|ct state related accept|udp dport 67 accept|ip daddr 10.10.10.1 udp dport 53 accept|ip daddr 10.10.10.1 tcp dport 53 accept|ip daddr 10.10.10.1 icmp type echo-request accept|ether saddr @nfs_ok ip daddr 10.10.10.1 tcp dport 2049 accept|ether saddr @host_open accept|counter reject with icmpx type admin-prohibited|" ] && r+="to-host "
+  awk '/^add set inet dcvm host_open / { s = NR } /^add chain inet dcvm to_host$/ { c = NR } /@host_open/ && !u { u = NR } /jump to_host$/ { j = NR }
+    /^flush set inet dcvm host_open$/ { f = NR } /^add element inet dcvm host_open / { e = NR } END { exit !(s && c && s < u && c < j && f < e) }' <<<"$out" && r+="declared-first "
+  out=$(vm_isolation_ruleset 52:54:00:aa:bb:cc </dev/null)
+  ! grep -q '^add element' <<<"$out" && grep -q '^flush set inet dcvm host_open$' <<<"$out" && grep -q '^flush set inet dcvm nfs_ok$' <<<"$out" && r+="empty-closed "
+  if [ "$r" = "positive-sets junk-closed hooks from-vm to-host declared-first empty-closed " ]; then
+    log_test "PASS" "lan/nfs in dcvm's nftables table: positive sets (a MAC any closed VM carries, an unknown or a junk row gets only DHCP, DNS and ping to the host), private ranges rejected after replies, NFS rejected first in any state (#261)"
+  else
+    log_test "FAIL" "lan/nfs in dcvm's nftables table: positive sets (a MAC any closed VM carries, an unknown or a junk row gets only DHCP, DNS and ping to the host), private ranges rejected after replies, NFS rejected first in any state (#261)" "$r"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by owner_net_policy and refresh_vm_filters
+test_owner_net_policy() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "lan/nfs follow each VM's owner (python3 not installed)"
+    return
+  fi
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t/state" DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net NETWORK_SUBNET=10.10.10 DCVM_LIMITS_CONF="$t/limits.conf"
+    getent() {
+      case "$2" in
+      1001) echo "alice:x:1001:1001::/home/alice:/bin/bash" ;;
+      1002) echo "bob:x:1002:1002::/home/bob:/bin/bash" ;;
+      1003) echo "carol:x:1003:1003::/home/carol:/bin/bash" ;;
+      *) return 2 ;;
+      esac
+    }
+    id() { [ "$2" = alice ] && echo "alice dcvm dcvm-admin" || echo "$2 dcvm"; }
+    printf 'lan=no\nnfs=no\nuser.carol.lan=yes\n' >"$t/limits.conf"
+    for u in 0 1001 1002 1003 1004 x; do printf '%s=%s ' "$u" "$(owner_net_policy "$u" | tr ' ' /)"; done
+    echo "default=$(DCVM_LIMITS_CONF="$t/none" owner_net_policy 1002 | tr ' ' /)"
+    registry_set a1 owner_uid=0 owner=root
+    registry_set b1 owner_uid=1002 owner=bob
+    registry_set c1 owner_uid=1003 owner=carol
+    registry_set d1 owner_uid=1004 owner=gone
+    registry_set e1 owner_uid=1001 owner=alice
+    registry_set c1 egress=1.2.3.4
+    registry_set d1 egress=junk
+    nft_stub
+    virsh() {
+      local a=("$@")
+      case "$1" in
+      net-dumpxml) echo "<network><mac address='52:54:00:AA:BB:CC'/></network>" ;;
+      list) printf 'a1\nb1\nc1\nd1\ne1\n' ;;
+      domname) echo "$3" ;;
+      domiflist) printf ' Interface  Type  Source  Model  MAC\n----\n vnet0  network  datacenter-net  virtio  52:54:00:00:00:%s\n' "$3" ;;
+      domstate) echo "shut off" ;;
+      dumpxml) echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:${a[-1]}'/><source network='datacenter-net'/></interface></devices></domain>" ;;
+      esac
+    }
+    refresh_vm_filters >/dev/null 2>&1
+    grep -E '^add element inet dcvm (host_open|nfs_ok|egress_open) |^add rule inet dcvm from_vm ether saddr 5' "$t/nft"
+  )
+  if [ "$r" = "0=1/1 1001=1/1 1002=0/0 1003=1/0 1004=0/0 x=0/0 default=1/1
+add rule inet dcvm from_vm ether saddr 52:54:00:00:00:c1 ip daddr { 1.2.3.4/32 } accept
+add element inet dcvm host_open { 52:54:00:00:00:a1, 52:54:00:00:00:c1, 52:54:00:00:00:e1 }
+add element inet dcvm nfs_ok { 52:54:00:00:00:a1, 52:54:00:00:00:e1 }
+add element inet dcvm egress_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1, 52:54:00:00:00:e1 }" ]; then
+    log_test "PASS" "lan/nfs follow each VM's owner: root's and admins' VMs open, a user's as limits.conf says (open without it), an owner with no account closed; egress follows each VM's record (none if unreadable); refresh_vm_filters loads them (#261, #262)"
+  else
+    log_test "FAIL" "lan/nfs follow each VM's owner: root's and admins' VMs open, a user's as limits.conf says (open without it), an owner with no account closed; egress follows each VM's record (none if unreadable); refresh_vm_filters loads them (#261, #262)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_user_limit_parity() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "user_limit reads limits.conf as the server does (python3 not installed)"
+    return
+  fi
+  local t py sh users="alice bob carol dave x.y eve frank"
+  t=$(mktemp -d)
+  cat >"$t/limits.conf" <<'EOF'
+# lan=no
+user.alice.lan = no # alice only
+lan=no
+lan=maybe
+ nfs = no
+user.bob.nfs=yes
+user.bob.nfs=junk
+user.carol.lan=yes
+lan = yes
+user.carol.lan=no
+user.dave.lan
+=no
+user.x.y.nfs=no
+user.eve.lan=NO
+vms=7
+EOF
+  py=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" "$users" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+for f in ("limits.conf", "none"):
+    s.LIMITS = os.path.join(sys.argv[2], f)
+    for u in sys.argv[3].split():
+        print(u, s.limits_for(u)["lan"], s.limits_for(u)["nfs"])
+PY
+  )
+  sh=$(
+    for f in limits.conf none; do
+      DCVM_LIMITS_CONF="$t/$f"
+      for u in $users; do echo "$u $(user_limit "$u" lan) $(user_limit "$u" nfs)"; done
+    done
+  )
+  if [ "$py" = "$sh" ] && [ "$(head -7 <<<"$sh" | tr '\n' '|')" = "alice no no|bob yes yes|carol no no|dave yes no|x.y yes no|eve yes no|frank yes no|" ] &&
+    [ "$(tail -7 <<<"$sh" | sort -u | awk '{ print $2, $3 }' | sort -u)" = "yes yes" ]; then
+    log_test "PASS" "user_limit reads lan and nfs from limits.conf as the server's limits_for does: a user's valid line wins anywhere, junk ignored, open without the file (#261)"
+  else
+    log_test "FAIL" "user_limit reads lan and nfs from limits.conf as the server's limits_for does: a user's valid line wins anywhere, junk ignored, open without the file (#261)" "py: $(tr '\n' '|' <<<"$py") sh: $(tr '\n' '|' <<<"$sh")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # getent is called by owner_net_policy
+test_owner_net_policy_orphan() {
+  local t r
+  t=$(mktemp -d)
+  printf 'nfs=no\nuser.bob.lan=no\n=no\n' >"$t/limits.conf"
+  r=$(
+    getent() { return 2; }
+    printf '%s %s ' "$(DCVM_LIMITS_CONF="$t/none" owner_net_policy 1004)" "$(DCVM_LIMITS_CONF="$t/none" owner_net_policy x)"
+    DCVM_LIMITS_CONF="$t/limits.conf" owner_net_policy 1004
+  )
+  if [ "$r" = "1 1 1 1 1 0" ]; then
+    log_test "PASS" "A VM whose owner has no account (userdel, sssd down) follows limits.conf's global lan and nfs, so it stays open by default (#261)"
+  else
+    log_test "FAIL" "A VM whose owner has no account (userdel, sssd down) follows limits.conf's global lan and nfs, so it stays open by default (#261)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC2016,SC1091 # stubs; globals are read by create-vm.sh
+test_nfs_userdata_policy() {
+  local t r
+  t=$(mktemp -d)
+  printf 'nfs=no\nuser.carol.nfs=yes\n' >"$t/limits.conf"
+  nfs_lines() {
+    (
+      source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+      generate_password_hash() { test_hash "$1"; }
+      DCVM_LIMITS_CONF="$t/limits.conf" DCVM_CALLER_ROLE="$1" DCVM_CALLER_USER="$2"
+      FORCE_MODE=true VM_NAME=nfstest VM_USERNAME=tester VM_PASSWORD=testpass123
+      VM_MEMORY=2048 VM_CPUS=2 VM_DISK_SIZE=30G ENABLE_ROOT=n ROOT_PASSWORD="" SSH_KEY=""
+      DATACENTER_BASE="$t" ADDITIONAL_PACKAGES="" VM_OS=debian12 TAILSCALE_AUTHKEY=""
+      mkdir -p "$t/vms/nfstest/cloud-init"
+      generate_cloud_init_userdata >/dev/null 2>&1
+      grep -c -e '/nfs-share /mnt/shared nfs defaults' -e '^  - mount -a || true$' "$t/vms/nfstest/cloud-init/user-data"
+    )
+  }
+  r="$(nfs_lines user bob) $(nfs_lines user carol) $(nfs_lines admin dave) $(nfs_lines root root)"
+  if [ "$r" = "0 2 2 2" ]; then
+    log_test "PASS" "a user's VM gets the NFS mount in its user-data only when limits.conf lets them use the share; admins and root always (#261)"
+  else
+    log_test "FAIL" "a user's VM gets the NFS mount in its user-data only when limits.conf lets them use the share; admins and root always (#261)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by net_policy_drift
+test_doctor_net_policy_drift() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    DCVM_STATE_DIR="$t/state" NETWORK_NAME=datacenter-net DCVM_LIMITS_CONF="$t/limits.conf" DCVM_ISOLATION_NFT="$t/isolation.nft"
+    getent() { [ "$2" = 1002 ] && echo "bob:x:1002:1002::/home/bob:/bin/bash"; }
+    id() { echo "bob dcvm"; }
+    virsh() { [ "$1 $2 $3" = "list --all --name" ] && printf 'a1\nb1\n'; }
+    vm_network_macs() { echo "52:54:00:00:00:$1"; }
+    registry_set a1 owner_uid=0 owner=root
+    registry_set b1 owner_uid=1002 owner=bob
+    printf 'add element inet dcvm host_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\nadd element inet dcvm nfs_ok { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\nadd element inet dcvm egress_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\n' >"$t/isolation.nft"
+    [ -z "$(net_policy_drift)" ] && echo applied
+    echo lan=no >"$t/limits.conf"
+    echo "limits=$(net_policy_drift)"
+    rm -f "$t/limits.conf"
+    registry_set a1 egress=none
+    echo "egress=$(net_policy_drift)"
+    registry_set a1 egress=open
+    vm_network_macs() { echo "52:54:00:00:00:${1/b1/c1}"; }
+    echo "mac=$(net_policy_drift)"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "applied limits=b1 egress=a1 mac=b1 " ]; then
+    log_test "PASS" "doctor names the VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf edited, an egress record changed, or a MAC the table doesn't know (#261, #262)"
+  else
+    log_test "FAIL" "doctor names the VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf edited, an egress record changed, or a MAC the table doesn't know (#261, #262)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by manage_users
+test_admin_add_refreshes_filters() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    DCVM_STATE_DIR="$t/state" DCVM_USER_GROUP=dcvm DCVM_ADMIN_GROUP=dcvm-admin
+    eval "$(sed -n '/^hand_vms_to_root()/,/^}/p; /^manage_users()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    require_admin() { :; }
+    ensure_dcvm_groups() { :; }
+    usermod() { :; }
+    id() { echo 1001; }
+    refresh_vm_filters() { echo refresh >>"$t/log"; }
+    manage_users add alice --admin >/dev/null 2>&1
+    echo "no-vms=$(cat "$t/log" 2>/dev/null)"
+    registry_set web owner_uid=1001 owner=alice
+    manage_users add alice >/dev/null 2>&1
+    echo "user=$(cat "$t/log" 2>/dev/null)"
+    manage_users add alice --admin >/dev/null 2>&1
+    echo "admin=$(cat "$t/log" 2>/dev/null)"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "no-vms= user= admin=refresh " ]; then
+    log_test "PASS" "user add --admin re-derives the VMs' filters when that user owns VMs, which open to the host and LAN (#261)"
+  else
+    log_test "FAIL" "user add --admin re-derives the VMs' filters when that user owns VMs, which open to the host and LAN (#261)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+test_vm_isolation_ruleset_egress() {
+  local out r="" pol
+  pol=$'52:54:00:00:00:a1 1 1 open\n52:54:00:00:00:b1 1 1 none\n52:54:00:00:00:c1 0 1 1.2.3.4/32,10.0.0.0/8\n52:54:00:00:00:d1 1 1 open\n52:54:00:00:00:d1 1 1 none\n52:54:00:00:00:e1 1 1 1.2.3.4/32;flush\n52:54:00:00:00:f1 1 1 open x\n52:54:00:00:00:f2 1 1 0.0.0.0/0\n52:54:00:00:00:f3 1 1 010.0.0.0/8\n52:54:00:00:00:f4 1 1\n'
+  out=$(BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10 && vm_isolation_ruleset 52:54:00:aa:bb:cc "$pol" </dev/null)
+  [ "$(grep '^add element inet dcvm egress_open ' <<<"$out")" = "add element inet dcvm egress_open { 52:54:00:00:00:a1 }" ] && r+="open-set "
+  [ "$(sed -n 's/^add rule inet dcvm from_vm //p' <<<"$out" | tr '\n' '|')" = "ct direction reply accept|ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject with icmpx type admin-prohibited|ether saddr @egress_open accept|ether saddr 52:54:00:00:00:c1 ip daddr { 1.2.3.4/32, 10.0.0.0/8 } accept|meta l4proto tcp counter reject with tcp reset|counter reject with icmpx type admin-prohibited|" ] && r+="order "
+  ! grep -qE 'flush$|0\.0\.0\.0/0|010\.' <<<"$out" && ! grep '^add rule inet dcvm from_vm ' <<<"$out" | grep -q related && r+="junk-none "
+  grep -q '^add set inet dcvm egress_open { type ether_addr; }$' <<<"$out" && grep -q '^flush set inet dcvm egress_open$' <<<"$out" && r+="declared "
+  out=$(vm_isolation_ruleset 52:54:00:aa:bb:cc </dev/null)
+  ! grep -q '^add element' <<<"$out" && [ "$(grep -c '^add rule inet dcvm from_vm .*reject' <<<"$out")" = 3 ] && r+="unknown-closed "
+  if [ "$r" = "open-set order junk-none declared unknown-closed " ]; then
+    log_test "PASS" "egress in dcvm's nftables table: replies, then the lan rejects, then open VMs and one rule per CIDR VM, then rejects; none, junk, /0 and a MAC with two egress values get nothing (#262)"
+  else
+    log_test "FAIL" "egress in dcvm's nftables table: replies, then the lan rejects, then open VMs and one rule per CIDR VM, then rejects; none, junk, /0 and a MAC with two egress values get nothing (#262)" "$r"
+  fi
+}
+
+test_egress_normalize() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "egress values normalized (python3 not installed)"
+    return
+  fi
+  local t r="" v bad=""
+  t=$(mktemp -d)
+  [ "$(egress_normalize 10.0.0.0/8,1.2.3.4)" = 1.2.3.4/32,10.0.0.0/8 ] && [ "$(egress_normalize 10.0.0.0/25,10.0.0.128/25,10.0.1.0/24)" = 10.0.0.0/23 ] &&
+    [ "$(egress_normalize 10.1.0.0/16,10.0.0.0/8)" = 10.0.0.0/8 ] && [ "$(egress_normalize open)" = open ] && [ "$(egress_normalize none)" = none ] && r+="canonical "
+  for v in 0.0.0.0/0 10.0.0.1/8 010.0.0.0/8 1.2.3.4/08 1.2.3.256 1.2.3.4/33 ::1 fe80::/10 "" , 1.2.3.4, ,1.2.3.4 open,none " 1.2.3.4" "1.2.3.4 " OPEN \
+    "$(printf '10.0.%s.0/24,' $(seq 0 32) | sed 's/,$//')"; do
+    egress_normalize "$v" >/dev/null 2>&1 && bad+="[$v] "
+  done
+  [ -z "$bad" ] && [ "$(egress_normalize "$(printf '10.0.%s.0/24,' $(seq 0 31) | sed 's/,$//')")" = 10.0.0.0/19 ] && r+="refused "
+  r+=$(
+    DCVM_STATE_DIR="$t"
+    registry_set a1 owner_uid=0
+    registry_set b1 egress=none
+    registry_set c1 egress=1.2.3.4,10.0.0.0/8
+    registry_set d1 egress=junk
+    echo "$(vm_egress_policy a1) $(vm_egress_policy b1) $(vm_egress_policy c1) $(vm_egress_policy d1) $(vm_egress_policy x1)"
+  )
+  if [ "$r" = "canonical refused open none 1.2.3.4/32,10.0.0.0/8 none open" ]; then
+    log_test "PASS" "egress values: open, none or IPv4 CIDRs collapsed and sorted; /0, host bits, leading zeros, IPv6, 33 entries and empty items refused; a VM's record read as none when unreadable, open when absent (#262)"
+  else
+    log_test "FAIL" "egress values: open, none or IPv4 CIDRs collapsed and sorted; /0, host bits, leading zeros, IPv6, 33 entries and empty items refused; a VM's record read as none when unreadable, open when absent (#262)" "$r $bad"
   fi
   rm -rf "$t"
 }
@@ -12951,6 +13241,15 @@ test_common_functions() {
   test_doctor_legacy_names
   test_network_ignore_clid
   test_share_and_owner_refresh_filters
+  test_vm_isolation_ruleset_policy
+  test_owner_net_policy
+  test_owner_net_policy_orphan
+  test_user_limit_parity
+  test_nfs_userdata_policy
+  test_doctor_net_policy_drift
+  test_admin_add_refreshes_filters
+  test_vm_isolation_ruleset_egress
+  test_egress_normalize
   test_share_policy
   test_relay_server
   test_relay_resolver

@@ -52,6 +52,8 @@ DEFAULT_LIMITS = {
     "disk_gb": 200,
     "relays": 8,
     "max_ttl": None,
+    "lan": "yes",
+    "nfs": "yes",
 }
 
 # virsh reads a domain argument as an ID, then a UUID (32 hex digits, dashes anywhere), before a name, even after --.
@@ -250,6 +252,11 @@ def limits_for(user):
                 k, _, v = line.partition("=")
                 k, v = k.strip(), v.strip()
                 prefix, _, name = k.rpartition(".")
+                # refresh_vm_filters reads these through user_limit in common.sh, which must give the same answer.
+                if name in ("lan", "nfs"):
+                    if v in ("yes", "no") and (k == name or prefix == "user." + user):
+                        (limits if k == name else mine)[name] = v
+                    continue
                 if name != "max_ttl" and re.fullmatch(r"[0-9]+", v):
                     v = int(v)
                 elif name != "max_ttl" or not ttl_seconds(v):

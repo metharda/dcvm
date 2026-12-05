@@ -23,7 +23,7 @@ See also: [Architecture](architecture.md) · [Operations](operations.md)
 | Keeping VM passwords out of plain-text files, logs and the terminal | Local root on the host: root (and `dcvm-admin`) can read every VM disk |
 | Keeping VMs off the LAN unless you forward a port | Isolating a user's own VMs from each other: they share a network on purpose |
 | Not leaking SSH access when a backup is exported to another host | Attacks from inside a guest against QEMU/KVM (libvirt's own sandboxing applies) |
-| Making the installer reviewable before it runs | Guests reaching services on the host itself or the host's LAN (only the host firewall limits that) |
+| Making the installer reviewable before it runs | Guests reaching services on the host itself or the host's LAN (only the host firewall limits that), unless `limits.conf` sets `lan=no` for users' VMs (since 1.0) |
 | Keeping VMs of different owners apart on the shared bridge, and every VM to its own addresses (since 1.0) | Limiting what VMs reach on the internet: outgoing traffic is open |
 | Members of the `dcvm` group: no path to root, to other users' VMs, backups or secrets, or to host files they can't read (since 0.9.10) | Denial of service by a user within their quota |
 
@@ -139,6 +139,8 @@ shows it.
   node, on the host. The folder is mode `700` and owned by `dcvm-nfs`, so
   local users on the host can't open it (root can). Every VM can read, change
   and delete every file in it, so don't put anything private there.
+  `nfs=no` in `/etc/dcvm/limits.conf` keeps users' VMs off it (since 1.0;
+  [Host, LAN and NFS](networking.md#host-lan-and-nfs)).
   The export uses `subtree_check`: without it, root in a VM that forges an NFS
   file handle could reach any file on the same host file system as
   `dcvm-nfs`. Before 1.0 it used `no_subtree_check`; `dcvm doctor` reports
@@ -363,7 +365,21 @@ which carry their hostname (the VM name), MAC and the address they ask for.
 **What keeps working.** NAT to the internet, port forwards, DHCP and DNS
 from the host, the NFS share, `dcvm ssh`, `exec` and `cp`, backups' SSH and
 the storage check all run between the host and a VM, which the filters
-don't restrict. VMs reach the host as before (the host firewall decides).
+don't restrict. VMs reach the host as before (the host firewall decides),
+unless `limits.conf` closes a user's VMs with `lan=no` or `nfs=no`.
+
+**Host, LAN and NFS (since 1.0).** With `lan=no`, users' VMs can't open
+connections to the host's services (DHCP, DNS and ping to `10.10.10.1`
+excepted) or to private, CGNAT, link-local, multicast and reserved
+addresses; with `nfs=no`, not to the NFS ports. dcvm's `inet dcvm` table
+enforces it by the VM's MAC, which nwfilter already holds every VM to, so a
+guest can't take another VM's policy. The sets list only VMs that may
+connect: a VM dcvm doesn't know gets nothing, not even the internet, and a
+MAC that a closed owner's VM also carries is closed. The rules check the connection's direction, not its
+state, so a forged packet the kernel picks up as an established connection
+is still a VM's own and is rejected; only replies to the host's connections
+and port forwards pass. Users can't change it: `limits.conf` and `owner` are
+for admins. Details: [Host, LAN and NFS](networking.md#host-lan-and-nfs).
 
 **How.** dcvm defines eight filters (`virsh nwfilter-list`): `dcvm-private`
 and `dcvm-shared` on top of libvirt's `clean-traffic`, plus `dcvm-base`,
@@ -468,7 +484,8 @@ affected.
   host, dcvm user or not, can connect to any VM's ports, other users' VMs
   included. Give host shells only to people the VMs needn't be protected
   from, or protect the services inside the VMs (passwords, keys).
-- The NFS share, when enabled, is one folder for every VM.
+- The NFS share, when enabled, is one folder for every VM that may use it
+  (`nfs` in `limits.conf`).
 - The host's dnsmasq answers every VM's DNS queries, so any guest can look up
   the names and addresses of all VMs on the network, other users' private
   VMs included.
@@ -548,6 +565,8 @@ For a host on a shared or public network:
    them, or skip `dcvm network ports setup`.
 2. Leave the NFS share off unless you need it; it is exported to the VM
    subnet only and squashed, but every VM can change every file in it.
+   With users or agents you don't fully trust, set `lan=no` and `nfs=no` in
+   `/etc/dcvm/limits.conf`, then `sudo dcvm doctor --fix`.
 3. Create VMs with `--disable-root` and SSH keys, and turn password logins
    off inside the guest (`PasswordAuthentication no`).
 4. Pass passwords in `DCVM_PASSWORD` (and `DCVM_ROOT_PASSWORD`,

@@ -1852,27 +1852,139 @@ shared_arp_filter() {
   echo "</filter>"
 }
 
-# The owner policy for VM-to-VM traffic, in tables libvirt never rewrites; nwfilter keeps the address and ARP checks.
+DCVM_LIMITS_CONF=/etc/dcvm/limits.conf
+
+# The server's limits_for for one key: a user's own valid line wins over the global one wherever either stands.
+user_limit() {
+  local re def
+  case "$2" in
+  lan | nfs) re='^(yes|no)$' def=yes ;;
+  *) return 1 ;;
+  esac
+  if [ ! -r "$DCVM_LIMITS_CONF" ]; then
+    echo "$def"
+    return 0
+  fi
+  awk -v g="$2" -v u="${1:+user.$1.$2}" -v re="$re" -v def="$def" '
+    { sub(/#.*/, ""); i = index($0, "="); if (!i) next
+      k = substr($0, 1, i - 1); v = substr($0, i + 1)
+      gsub(/^[ \t\r\f\v]+|[ \t\r\f\v]+$/, "", k); gsub(/^[ \t\r\f\v]+|[ \t\r\f\v]+$/, "", v)
+      if (v !~ re) next
+      if (k == g) gv = v; else if (u != "" && k == u) uv = v }
+    END { print (uv != "" ? uv : gv != "" ? gv : def) }' "$DCVM_LIMITS_CONF"
+}
+
+# "<lan> <nfs>", 1 open or 0 closed: root's and admins' VMs are open, a user's follow limits.conf; an owner getent can't name (userdel, sssd down) follows the global keys alone, as an update must not close it.
+owner_net_policy() {
+  local name=""
+  if [ "$1" = 0 ]; then
+    echo "1 1"
+    return
+  fi
+  [[ "$1" =~ ^[0-9]+$ ]] && name=$(getent passwd "$1" 2>/dev/null | cut -d: -f1)
+  if [ -n "$name" ] && id -nG "$name" 2>/dev/null | tr ' ' '\n' | grep -qx "$DCVM_ADMIN_GROUP"; then
+    echo "1 1"
+  else
+    echo "$([ "$(user_limit "$name" lan)" = yes ] && echo 1 || echo 0) $([ "$(user_limit "$name" nfs)" = yes ] && echo 1 || echo 0)"
+  fi
+}
+
+# IPv4 only, as the server checks --egress: at most 32 entries, no leading zeros (Python 3.8's ipaddress takes 010.), no host bits, no /0; collapsed and sorted.
+egress_normalize() {
+  case "$1" in
+  open | none)
+    echo "$1"
+    return 0
+    ;;
+  esac
+  python3 -I -S -c '
+import ipaddress, re, sys
+items = sys.argv[1].split(",")
+o = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+if not 1 <= len(items) <= 32 or not all(re.fullmatch(o + r"(\." + o + "){3}(/(3[0-2]|[12]?[0-9]))?", i) for i in items):
+    sys.exit(1)
+try:
+    nets = [ipaddress.IPv4Network(i) for i in items]
+except ValueError:
+    sys.exit(1)
+if any(n.prefixlen == 0 for n in nets):
+    sys.exit(1)
+print(",".join(str(n) for n in ipaddress.collapse_addresses(nets)))
+' "$1"
+}
+
+# No record is open; a record egress_normalize refuses is none.
+vm_egress_policy() {
+  local e
+  e=$(registry_get "$1" egress)
+  egress_normalize "${e:-open}" 2>/dev/null || echo none
+}
+
+# "<set or rule> <mac>" for each MAC in the lan/nfs/egress sets and CIDR rules of the ruleset on stdin, for doctor to compare.
+nft_policy_pairs() {
+  awk '/^add element inet dcvm (host_open|nfs_ok|egress_open) \{/ { s = $5; sub(/^[^{]*\{ */, ""); sub(/ *\}$/, ""); n = split($0, m, / *, */); for (i = 1; i <= n; i++) print s, m[i] }
+    /^add rule inet dcvm from_vm ether saddr [0-9a-f:]+ ip daddr / { r = $0; sub(/.* ip daddr /, "", r); gsub(/ /, "", r); print r, $8 }' | sort -u
+}
+
+# The owner policy for VM-to-VM traffic, for users' VMs to the host, private networks and NFS (lan, nfs), and each VM's egress, in tables libvirt never rewrites; nwfilter keeps the address and ARP checks.
 vm_isolation_ruleset() {
-  local b="${BRIDGE_NAME:-virbr-dc}" s="${NETWORK_SUBNET:-10.10.10}" table shared peers
+  local b="${BRIDGE_NAME:-virbr-dc}" s="${NETWORK_SUBNET:-10.10.10}" table shared peers mac lan nfs eg rest open="" nfsok="" eopen="" cidrs=""
+  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' c
+  local -A closed=() nonfs=() known=() egress=()
+  c="$o(\.$o){3}/([1-9]|[12][0-9]|3[0-2])"
   # grep, not awk: mawk 1.3.3 (Ubuntu 20.04) has no {n}; a row that is not a MAC must never reach nft.
   table=$(grep -xE '[^ ]+ [^ ]+ [01] ([0-9a-f]{2}:){5}[0-9a-f]{2}')
   shared=$(shared_macs <<<"$table" | paste -sd, -)
+  # Positive sets: a MAC the batch doesn't know, or one any closed VM carries, gets only DHCP, DNS and ping to the host.
+  while read -r mac lan nfs eg rest; do
+    [[ "$mac" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] || continue
+    [[ "$lan$nfs" =~ ^[01][01]$ && -z "$rest" ]] || lan=0 nfs=0 eg=none
+    [[ "$eg" =~ ^(open|none|$c(,$c){0,31})$ ]] || eg=none
+    known[$mac]=1
+    [ "$lan" = 1 ] || closed[$mac]=1
+    [ "$nfs" = 1 ] || nonfs[$mac]=1
+    # A MAC that VMs with different egress carry gets none.
+    [ "${egress[$mac]:-$eg}" = "$eg" ] && egress[$mac]=$eg || egress[$mac]=none
+  done <<<"${2:-}"
+  for mac in $(printf '%s\n' "${!known[@]}" | sort); do
+    [ -n "${closed[$mac]:-}" ] || open+="${open:+, }$mac"
+    [ -n "${nonfs[$mac]:-}" ] || nfsok+="${nfsok:+, }$mac"
+    case "${egress[$mac]}" in
+    open) eopen+="${eopen:+, }$mac" ;;
+    none) ;;
+    *) cidrs+="${cidrs:+$'\n'}add rule inet dcvm from_vm ether saddr $mac ip daddr { ${egress[$mac]//,/, } } accept" ;;
+    esac
+  done
   # ponytail: pairs grow n² per owner; a MAC→owner map if hosts carry hundreds of VMs
   peers=$(awk '!seen[$4, $2]++ { n[$4]++; o[$4] = $2 } END { for (a in o) for (c in o) if (a != c && n[a] == 1 && n[c] == 1 && o[a] == o[c]) print a " . " c }' <<<"$table" | sort | paste -sd, -)
   # dnsmasq's DHCP replies are the host's own output; a VM's offer, even to its peer or a shared VM, could hand that VM another gateway.
   # refresh_vm_filters puts a port in cut while libvirt swaps its filter, so a reload must not empty it.
+  # ct direction, not ct state: a flow the VM opened stays original, so a policy just closed stops its next packet; conntrack's loose pickup can't make a forged one a reply.
   cat <<EOF
 add table inet dcvm
 add chain inet dcvm forward { type filter hook forward priority 0; policy accept; }
+add chain inet dcvm input { type filter hook input priority 0; policy accept; }
 add chain inet dcvm vm_to_vm
+add chain inet dcvm from_vm
+add chain inet dcvm to_host
 add set inet dcvm shared { type ether_addr; }
 add set inet dcvm peers { type ether_addr . ether_addr; }
+add set inet dcvm host_open { type ether_addr; }
+add set inet dcvm nfs_ok { type ether_addr; }
+add set inet dcvm egress_open { type ether_addr; }
 flush chain inet dcvm forward
+flush chain inet dcvm input
 flush chain inet dcvm vm_to_vm
+flush chain inet dcvm from_vm
+flush chain inet dcvm to_host
 flush set inet dcvm shared
 flush set inet dcvm peers
+flush set inet dcvm host_open
+flush set inet dcvm nfs_ok
+flush set inet dcvm egress_open
 add rule inet dcvm forward iifname "$b" oifname "$b" jump vm_to_vm
+add rule inet dcvm forward iifname "$b" oifname != "$b" jump from_vm
+add rule inet dcvm input iifname "$b" jump to_host
 add rule inet dcvm vm_to_vm ip saddr $s.1 drop
 add rule inet dcvm vm_to_vm udp sport 67 drop
 add rule inet dcvm vm_to_vm ct state established ct direction reply ether saddr @shared accept
@@ -1880,6 +1992,23 @@ add rule inet dcvm vm_to_vm ether daddr @shared accept
 add rule inet dcvm vm_to_vm ether saddr . ether daddr @peers accept
 add rule inet dcvm vm_to_vm ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 ip daddr { 224.0.0.0/4, 255.255.255.255, $s.255 } accept
 add rule inet dcvm vm_to_vm counter drop
+add rule inet dcvm from_vm ct direction reply accept
+add rule inet dcvm from_vm ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject with icmpx type admin-prohibited
+add rule inet dcvm from_vm ether saddr @egress_open accept
+$cidrs
+add rule inet dcvm from_vm meta l4proto tcp counter reject with tcp reset
+add rule inet dcvm from_vm counter reject with icmpx type admin-prohibited
+add rule inet dcvm to_host ether saddr != @nfs_ok tcp dport { 111, 2049 } counter reject with icmpx type admin-prohibited
+add rule inet dcvm to_host ether saddr != @nfs_ok udp dport { 111, 2049 } counter reject with icmpx type admin-prohibited
+add rule inet dcvm to_host ct direction reply accept
+add rule inet dcvm to_host ct state related accept
+add rule inet dcvm to_host udp dport 67 accept
+add rule inet dcvm to_host ip daddr $s.1 udp dport 53 accept
+add rule inet dcvm to_host ip daddr $s.1 tcp dport 53 accept
+add rule inet dcvm to_host ip daddr $s.1 icmp type echo-request accept
+add rule inet dcvm to_host ether saddr @nfs_ok ip daddr $s.1 tcp dport 2049 accept
+add rule inet dcvm to_host ether saddr @host_open accept
+add rule inet dcvm to_host counter reject with icmpx type admin-prohibited
 add table bridge dcvm
 add set bridge dcvm cut { type ifname; }
 add chain bridge dcvm forward { type filter hook forward priority -200; policy accept; }
@@ -1894,6 +2023,9 @@ add rule bridge dcvm forward meta ibrname "$b" meta obrname "$b" ether type != {
 EOF
   [ -z "$shared" ] || echo "add element inet dcvm shared { $shared }"
   [ -z "$peers" ] || echo "add element inet dcvm peers { $peers }"
+  [ -z "$open" ] || echo "add element inet dcvm host_open { $open }"
+  [ -z "$nfsok" ] || echo "add element inet dcvm nfs_ok { $nfsok }"
+  [ -z "$eopen" ] || echo "add element inet dcvm egress_open { $eopen }"
 }
 
 # The file always holds what is loaded: boot and nftables.service load it again. nft's errors would show users other users' MACs, so a refused batch stays root-only for doctor.
@@ -2142,7 +2274,8 @@ nic_links_up_on() {
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
   local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}" want cur nftfail=""
-  local downs="" cut held upd traps leases tapre='<target[^>]* dev="([A-Za-z0-9_-]{1,15})"'
+  local downs="" cut held upd traps leases tapre='<target[^>]* dev="([A-Za-z0-9_-]{1,15})"' policy="" uid egress
+  local -A net_policy=()
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
@@ -2180,15 +2313,19 @@ refresh_vm_filters() {
       continue
     fi
     names+="$vm $name"$'\n'
+    uid=$(vm_owner_uid "$name")
+    [ -n "${net_policy[$uid]:-}" ] || net_policy[$uid]=$(owner_net_policy "$uid")
+    egress=$(vm_egress_policy "$name")
     for mac in $(vm_network_macs "$vm" "$net"); do
-      table+="$vm $(vm_owner_uid "$name") $([ "$(registry_get "$name" shared)" = 1 ] && echo 1 || echo 0) ${mac,,}"$'\n'
+      table+="$vm $uid $([ "$(registry_get "$name" shared)" = 1 ] && echo 1 || echo 0) ${mac,,}"$'\n'
+      policy+="${mac,,} ${net_policy[$uid]} $egress"$'\n'
     done
   done <<<"$vms"
   tmp=$(mktemp) || rc=1
   want=$(shared_macs <<<"$table")
   # Before nwfilter changes anything: an unshare or owner change closes here first, and libvirt's rebuilds leave gaps.
   # A VM missing from the table could make another owner's copy of its MAC look unique.
-  [ "$rc" -ne 0 ] || { [ -z "$failed" ] && vm_isolation_ruleset "${gwmac,,}" <<<"$table" | load_vm_isolation_table; } || nftfail=1
+  [ "$rc" -ne 0 ] || { [ -z "$failed" ] && vm_isolation_ruleset "${gwmac,,}" "$policy" <<<"$table" | load_vm_isolation_table; } || nftfail=1
   # Only refresh, under this lock, cuts ports off: one a killed run left cut has no network until here.
   nft flush set bridge dcvm cut 2>/dev/null
   leases=$(virsh net-dhcp-leases "$net" 2>/dev/null) && leases=$(awk 'NR > 2 && $4 == "ipv4" { sub(/\/.*/, "", $5); print tolower($3), $5 }' <<<"$leases") || leases="?"
@@ -2252,7 +2389,7 @@ refresh_vm_filters() {
   eval "$traps"
   [ "$rc" -ne 0 ] || [ -n "$nftfail" ] || { echo "$run $failed" >"$locks/nic-filters.done.new" && mv -f "$locks/nic-filters.done.new" "$locks/nic-filters.done"; }
   exec {lockfd}>&-
-  [ -z "$nftfail" ] || print_warning "Could not load dcvm's nftables table: new and changed VMs can't reach other VMs yet, and an unshare holds only in libvirt's filters; an admin can run: dcvm doctor --fix"
+  [ -z "$nftfail" ] || print_warning "Could not load dcvm's nftables table: new and changed VMs can't reach other VMs, the host, private networks or the internet yet, a limits.conf or egress change isn't applied, and an unshare holds only in libvirt's filters; an admin can run: dcvm doctor --fix"
   if [ -z "$only" ]; then
     [ -z "$failed" ] && [ -z "$nftfail" ] || rc=1
     return $rc

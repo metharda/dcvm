@@ -355,6 +355,11 @@ check_network() {
   else
     report fail "VM isolation" "iptables off on $BRIDGE_NAME (nf_call_iptables), its udev rule, $DCVM_BRIDGE_SCRIPT or the nftables.service drop-in missing or changed, that script, $DCVM_ISOLATION_NFT or their folder writable by others than root, or dcvm's filters missing: --fix sets it up"
   fi
+  local drift
+  # --fix has just applied it above.
+  if ! $FIX && [ -z "$missing" ] && command_exists nft && vm_isolation_table_ok && drift=$(net_policy_drift) && [ -n "$drift" ]; then
+    report fail "VM network policy" "lan/nfs of $DCVM_LIMITS_CONF or egress not applied to $drift (limits.conf, an admin or a MAC changed since): --fix applies it"
+  fi
 
   local vm tap
   # No --fix: the port lost its filter, and putting it back on the bridge would let the VM send unchecked.
@@ -415,8 +420,25 @@ detached_taps() {
 
 # libvirt's filter rebuilds leave gaps that only dcvm's own tables close.
 vm_isolation_table_ok() {
-  nft list chain inet dcvm forward 2>/dev/null | grep -qF "oifname \"$BRIDGE_NAME\" jump vm_to_vm" &&
-    nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && nft list chain bridge dcvm forward 2>/dev/null | grep -qw drop
+  local fwd
+  fwd=$(nft list chain inet dcvm forward 2>/dev/null)
+  grep -qF "oifname \"$BRIDGE_NAME\" jump vm_to_vm" <<<"$fwd" && grep -qF "oifname != \"$BRIDGE_NAME\" jump from_vm" <<<"$fwd" &&
+    nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && nft list chain bridge dcvm forward 2>/dev/null | grep -qw drop &&
+    nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"$BRIDGE_NAME\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
+}
+
+# VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf, an admin's groups or a MAC changed since the last refresh.
+net_policy_drift() {
+  local vm mac rows="" macs=""
+  while read -r vm; do
+    [ -n "$vm" ] || continue
+    for mac in $(vm_network_macs "$vm" "$NETWORK_NAME"); do
+      rows+="${mac,,} $(owner_net_policy "$(vm_owner_uid "$vm")") $(vm_egress_policy "$vm")"$'\n'
+      macs+="${mac,,} $vm"$'\n'
+    done
+  done < <(virsh list --all --name 2>/dev/null)
+  comm -3 <(vm_isolation_ruleset - "$rows" </dev/null | nft_policy_pairs) <(nft_policy_pairs 2>/dev/null <"$DCVM_ISOLATION_NFT") |
+    awk 'NR == FNR { bad[$2]; next } $1 in bad { print $2 }' - <(printf '%s' "$macs") | sort -u | paste -sd, - | sed 's/,/, /g'
 }
 
 # Only refresh_vm_filters, under this lock, cuts ports off: one killed midway leaves its VM without network.

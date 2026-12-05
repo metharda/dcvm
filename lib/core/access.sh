@@ -339,6 +339,9 @@ manage_users() {
     fi
     if [ "${3:-}" = --admin ]; then
       usermod -aG "$DCVM_ADMIN_GROUP" "$name" || return 1
+      # Admins' VMs are open to the host and the LAN whatever limits.conf says.
+      [ "$uid" = 0 ] || ! grep -qsx "owner_uid=$uid" "${DCVM_STATE_DIR:-/var/lib/dcvm}"/vms/* || refresh_vm_filters ||
+        print_warning "Could not update the VMs' network filters: dcvm doctor --fix"
       ui_done ok "$name is a dcvm admin" "admins can do everything root can; it takes effect at their next login"
     else
       ui_done ok "$name can use dcvm" "their own VMs only; it takes effect at their next login"
