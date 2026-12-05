@@ -190,8 +190,9 @@ nfs=no
 user.alice.lan=yes
 ```
 
-A closed VM gets an ICMP "administratively prohibited" at once, so tools
-fail fast instead of timing out. What keeps working: the internet, replies
+A closed VM's TCP connection is reset (connection refused) and other traffic
+gets an ICMP "administratively prohibited", at once, so tools fail fast
+instead of timing out. What keeps working: the internet, replies
 to connections the host opened (`dcvm ssh`, `exec`, `cp`, backups' SSH, the
 storage check), port forwards from outside, and the user's VMs among
 themselves (VM-to-VM traffic follows [Isolation between
@@ -199,9 +200,11 @@ owners](#isolation-between-owners)). DNS still resolves LAN names; the VM
 just can't connect to them.
 
 The policy follows the VM's owner at each refresh of the filters (`create`,
-`restore`, `share`, `owner`, `user add`/`remove`, `sudo dcvm doctor
---fix`). After editing `limits.conf`, run `sudo dcvm doctor --fix`; until
-then `dcvm doctor` names the VMs as "VM network policy". A change takes
+`restore`, `delete`, `share`, `owner`, `user add`/`remove`, `sudo dcvm
+doctor --fix`). After editing `limits.conf`, run `sudo dcvm doctor --fix`;
+until then `dcvm doctor` names the VMs as "VM network policy". Doctor reads
+the sets loaded in the kernel, so it also names a VM whose MAC was added to
+or removed from them by hand. A change takes
 effect on the VM's next packet, also on connections it already has open.
 Closing `nfs` for a user whose running VMs have the share mounted leaves
 those mounts hanging (an NFS mount retries until the server answers): unmount
