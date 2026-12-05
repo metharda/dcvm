@@ -160,8 +160,10 @@ Every other command has no JSON output: given `--json`, it runs nothing and
 fails with `invalid-argument` (the error object above, exit 2).
 
 `extensions` names optional features, so a client can check for one instead
-of comparing versions. 1.0 has `dry-run` (`--dry-run` on network commands) and
-`ttl` (`--ttl` and `dcvm ttl`). Later 1.x releases add names; none is removed.
+of comparing versions. Later 1.x releases add names; none is removed. 1.0 has:
+
+- `dry-run`: `--dry-run` on network commands
+- `ttl`: `--ttl` and `dcvm ttl`
 
 ### Failures
 
