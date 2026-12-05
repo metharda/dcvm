@@ -323,8 +323,8 @@ excepted) or to private, CGNAT, link-local, multicast and reserved
 addresses; with `nfs=no`, not to the NFS ports. dcvm's `inet dcvm` table
 enforces it by the VM's MAC, which nwfilter already holds every VM to, so a
 guest can't take another VM's policy. The sets list only VMs that may
-connect: a VM dcvm doesn't know, or a MAC that VMs of a closed owner also
-carry, gets nothing. The rules check the connection's direction, not its
+connect: a VM dcvm doesn't know gets nothing, not even the internet, and a
+MAC that a closed owner's VM also carries is closed. The rules check the connection's direction, not its
 state, so a forged packet the kernel picks up as an established connection
 is still a VM's own and is rejected; only replies to the host's connections
 and port forwards pass. Users can't change it: `limits.conf` and `owner` are

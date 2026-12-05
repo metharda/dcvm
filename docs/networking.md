@@ -209,8 +209,9 @@ line from the guest's `/etc/fstab`. `dcvm owner` doesn't change a guest's
 `/etc/fstab` either.
 
 A VM whose MAC dcvm's table doesn't know (changed outside dcvm, or made
-while nft refused the table) gets only DHCP, DNS and ping to the host,
-whoever owns it, until `sudo dcvm doctor --fix`; doctor names it.
+while nft refused the table) gets only DHCP, DNS and ping to the host, and
+no internet, whoever owns it, until `sudo dcvm doctor --fix`; doctor names
+it.
 
 **Limits.** Neighbours on a LAN with public addresses aren't covered: the
 host firewall decides. An admin can still give closed VMs a path to a LAN
@@ -219,8 +220,11 @@ service through a shared VM of root's.
 **How.** dcvm's `inet dcvm` table has two more chains: `from_vm` (forward
 hook, traffic from the bridge to other interfaces) and `to_host` (input
 hook, traffic from the bridge to the host), keyed by the VMs' MACs in the
-sets `host_open` and `nfs_ok`, which hold only VMs that may. `sudo nft list
-chain inet dcvm to_host` shows the counters of the rejects.
+sets `host_open` and `nfs_ok`, which hold only VMs that may. `from_vm` also
+holds each VM's egress: the set `egress_open` for VMs open to the internet
+(every VM without an egress setting), one rule for each VM limited to some
+addresses, then a reject for everything else. `sudo nft list chain inet dcvm
+to_host` and `from_vm` show the counters of the rejects.
 
 ## VNC Management
 
