@@ -358,7 +358,7 @@ check_network() {
   local drift
   # --fix has just applied it above.
   if ! $FIX && [ -z "$missing" ] && command_exists nft && vm_isolation_table_ok && drift=$(net_policy_drift) && [ -n "$drift" ]; then
-    report fail "VM network policy" "lan/nfs of $DCVM_LIMITS_CONF or egress not applied to $drift (limits.conf, an admin or a MAC changed since): --fix applies it"
+    report fail "VM network policy" "lan/nfs of $DCVM_LIMITS_CONF or egress not applied to $drift (limits.conf, an admin or a MAC changed since, or the loaded sets were changed by hand): --fix applies it"
   fi
 
   local vm tap
@@ -427,6 +427,15 @@ vm_isolation_table_ok() {
     nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"$BRIDGE_NAME\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
 }
 
+# The sets as the kernel holds them, as one changed by hand differs from the saved file; nft prints /32 CIDRs without the suffix, so those rules come from the file.
+nft_live_policy_pairs() {
+  local s
+  for s in host_open nfs_ok egress_open; do
+    nft list set inet dcvm "$s" 2>/dev/null | grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | sed "s/^/$s /"
+  done
+  nft_policy_pairs 2>/dev/null <"$DCVM_ISOLATION_NFT" | grep -vE '^(host_open|nfs_ok|egress_open) '
+}
+
 # VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf, an admin's groups or a MAC changed since the last refresh.
 net_policy_drift() {
   local vm mac rows="" macs=""
@@ -437,7 +446,7 @@ net_policy_drift() {
       macs+="${mac,,} $vm"$'\n'
     done
   done < <(virsh list --all --name 2>/dev/null)
-  comm -3 <(vm_isolation_ruleset - "$rows" </dev/null | nft_policy_pairs) <(nft_policy_pairs 2>/dev/null <"$DCVM_ISOLATION_NFT") |
+  comm -3 <(vm_isolation_ruleset - "$rows" </dev/null | nft_policy_pairs) <(nft_live_policy_pairs | sort -u) |
     awk 'NR == FNR { bad[$2]; next } $1 in bad { print $2 }' - <(printf '%s' "$macs") | sort -u | paste -sd, - | sed 's/,/, /g'
 }
 

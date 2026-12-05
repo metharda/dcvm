@@ -173,6 +173,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - Deleting a VM that is already gone from libvirt also frees its static IP's DHCP reservation, so `--ip` can take that address again (#260)
 - `dcvm doctor` counts ISO uploads and record writes left by an interrupted command as leftovers, which `--fix` removes (#260)
 - `uninstall` also stops a reaper run in progress (#260)
+- `self-update --revert` on SELinux hosts (Fedora) left dcvm's files labelled `var_lib_t`, so datacenter-storage.service failed with 203/EXEC; `self-update` and `--revert` now restore the files' SELinux labels
 
 ### Security
 
