@@ -207,7 +207,9 @@ dcvm delete vm1 --yes
   (`--timeout`, default 600 seconds) or when the VM is shut off. It also works
   after `start` or `backup restore`, which return before SSH answers. After
   `restart` the VM stays running through the reboot, so `wait` can still
-  answer from the boot before it: use `stop`, then `start`, then `wait`. `dcvm info vm1 --json` shows the same steps in `readiness`. VMs
+  answer from the boot before it: use `stop`, then `start`, then `wait`.
+  `stop` returns once the VM is off; exit 1 after 120 seconds means the guest
+  ignored the request: `stop --force` powers it off. `dcvm info vm1 --json` shows the same steps in `readiness`. VMs
   made before 1.0 and ISO VMs count as ready once SSH answers.
 - An agent in a sandbox that blocks `sudo` (the "no new privileges" flag)
   still works: dcvm talks to a socket, not to sudo.

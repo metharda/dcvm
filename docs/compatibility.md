@@ -178,7 +178,9 @@ to stderr. Times are Unix seconds; a value dcvm doesn't know is `null`.
 `shut off`, `paused`, ...). `list --json` prints `[]` when there are no VMs.
 
 `readiness` is what dcvm sees at that moment, as
-`{"running","address","ssh","cloud_init","ready"}`:
+`{"running","address","ssh","cloud_init","ready"}`; `ssh` and `cloud_init`
+come from the VM's SSH banner, which dcvm reads at most once every 5 seconds
+per VM, so they are at most 5 seconds old:
 
 | Field | Type | True when |
 | :---- | :--- | :-------- |
@@ -232,7 +234,7 @@ for people and may change; branch on the code.
 | Status | Meaning |
 | :----- | :------ |
 | 0 | Success |
-| 1 | Failed (`not-found`, `exists`, `exists-different`, `unsupported`, `failed`), and `--wait` or `dcvm wait` timing out (or `dcvm wait` finding the VM shut off or crashed); `doctor --quiet` with problems left |
+| 1 | Failed (`not-found`, `exists`, `exists-different`, `unsupported`, `failed`), and `--wait` or `dcvm wait` timing out (or `dcvm wait` finding the VM shut off or crashed); `stop` finding the VM still running after 120 seconds; `doctor --quiet` with problems left |
 | 2 | Invalid argument or usage (`invalid-argument`) |
 | 69 | libvirt is not answering (`libvirt-unavailable`); `reap` then removes nothing |
 | 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
