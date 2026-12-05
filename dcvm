@@ -20,7 +20,7 @@ source "$LIB_DIR/utils/common.sh"
 # A help flag anywhere shows only help: other arguments must never run an action.
 DCVM_HELP=false
 case "${1:-}" in
-"" | help | -h | --help | version | -v | --version | ssh | exec | cp) ;;
+"" | help | -h | --help | version | -v | --version | ssh | exec | cp | agent-shell) ;;
 *)
   # A bare group, or help as its subcommand, shows the group's help for every role, as dcvm template does.
   case "$*" in
@@ -39,7 +39,7 @@ esac
 
 if [ "$(id -u)" -ne 0 ] && [ "$DCVM_HELP" = false ]; then
   case "${1:-}" in
-  "" | help | -h | --help | version | -v | --version | ssh | exec | cp) ;;
+  "" | help | -h | --help | version | -v | --version | ssh | exec | cp | agent-shell) ;;
   *) exec python3 -I -S "$LIB_DIR/server/dcvm-client.py" "$@" ;;
   esac
 fi
@@ -52,6 +52,7 @@ show_version() {
   [ $# -le 1 ] && [ "${1:---json}" = --json ] || die invalid-argument "Usage: dcvm version [--json]"
   if [ "${1:-}" = --json ]; then
     local list extensions=(
+      agent-shell
       dry-run
       ttl
     )
@@ -102,6 +103,7 @@ System:
   user add|remove|list          Who may use dcvm without root (admins)
   owner <vm> <user>             Hand a VM to another user (admins)
   whoami                        Your dcvm user and role
+  agent-shell [--name <label>]  SSH forced command: an agent's key runs only user commands
   uninstall                     Remove dcvm, its VMs and data
   version [--json]              Show the version (--json: version, API level, extensions)
   help agents                   A short guide for AI agents using dcvm
@@ -179,6 +181,9 @@ route_command() {
     ;;
   ssh | exec | cp)
     exec "$LIB_DIR/core/connect.sh" "$command" "$@"
+    ;;
+  agent-shell)
+    exec python3 -I -S "$LIB_DIR/server/dcvm-agent-shell.py" "$@"
     ;;
   doctor)
     exec "$LIB_DIR/utils/doctor.sh" "$@"

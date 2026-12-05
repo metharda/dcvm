@@ -30,6 +30,7 @@ _dcvm_commands() {
     user
     owner
     whoami
+    agent-shell
     reap
     self-update
     update
@@ -177,6 +178,10 @@ _dcvm_completion() {
 
   list | whoami | version)
     [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "--json" -- "$cur"))
+    ;;
+
+  agent-shell)
+    [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "--name --help" -- "$cur"))
     ;;
 
   backup)
