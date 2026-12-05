@@ -228,6 +228,14 @@ dcvm stop myvm
 dcvm stop myvm --force    # power it off when the guest ignores the shutdown request
 ```
 
+`dcvm stop` asks the guest to shut down and returns once the VM is off, so a
+`dcvm start` right after it starts the VM again. When the guest is still
+running after 120 seconds (it ignored the request), `stop` exits 1 and names
+`dcvm stop myvm --force`, which powers the VM off like pulling the plug.
+`stop --all` waits for all of them within the same 120 seconds and names each
+VM still running. Ctrl-C stops the wait (exit 130); the guest goes on shutting
+down.
+
 `start`, `stop` and `restart` need a VM name, or `--all` for every dcvm VM
 (for a user, every VM of theirs), without asking. `all` without the dashes is
 not a VM name: `dcvm stop all` fails instead of stopping every VM. With
@@ -256,7 +264,9 @@ and 1 when the timeout (1 to 3600 seconds, default 600) runs out or the VM is
 shut off or crashed; then it names what is missing, and `--json` prints the
 VM's `info --json` object with `"ready": false`. After `dcvm restart` the VM
 stays running through the reboot, so `wait` can still see the boot before
-it; use `dcvm stop` and `dcvm start` before `wait` instead. It never starts, stops or
+it; use `dcvm stop` and `dcvm start` before `wait` instead (`stop` returns
+once the VM is off; exit 1 after 120 seconds means the guest ignored it:
+`stop --force`). It never starts, stops or
 locks the VM, so other commands and the TTL reaper go on meanwhile; a VM
 deleted or replaced while you wait ends the wait with `not-found`. Ctrl-C
 stops it (exit 130).
@@ -267,8 +277,10 @@ or false. `cloud_init` is `null` where dcvm can't tell: ISO VMs, VMs made
 before dcvm 1.0, and a VM restored from a backup until its setup marker
 shows. Such a VM counts as ready once SSH answers. The marker is the text
 `dcvm-setup-done` at the end of the VM's SSH banner, which the last step of
-the first-boot setup adds; anyone who can reach port 22 sees it. See
-[Compatibility](compatibility.md#json-output) for the fields.
+the first-boot setup adds; anyone who can reach port 22 sees it. dcvm reads
+the banner at most once every 5 seconds per VM, so `ssh` and `cloud_init` can
+be up to 5 seconds old. See [Compatibility](compatibility.md#json-output) for
+the fields.
 
 ### Connecting to VM Console
 

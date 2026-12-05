@@ -9959,6 +9959,54 @@ PY
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs; DOMID and BANNER are read by the virsh and ssh_banner stubs
+test_readiness_probe_cache() {
+  local t r="" out f
+  t=$(mktemp -d)
+  f="$t/run/probe/web"
+  out=$(
+    NETWORK_SUBNET=10.10.10 DCVM_STATE_DIR="$t" DOMID=7 BANNER="SSH-2.0-OpenSSH_10.0p2 Debian-7 dcvm-setup-done"
+    virsh() { [ "$1" = domid ] && echo "$DOMID"; }
+    registry_get() { [ "$2" = setup_marker ] && echo 1; }
+    ssh_banner() {
+      echo "$1" >>"$t/probed"
+      printf %s "$BANNER"
+    }
+    for i in 1 2 3; do vm_readiness web running 10.10.10.5; done
+    echo "cached=$(wc -l <"$t/probed")"
+    read -r a b c rest <"$f" && echo "$a $b $((c - 6)) $rest" >"$f"
+    vm_readiness web running 10.10.10.5 >/dev/null
+    echo "aged=$(wc -l <"$t/probed")"
+    vm_readiness web running 10.10.10.6 >/dev/null
+    echo "new-ip=$(wc -l <"$t/probed")"
+    DOMID=8
+    vm_readiness web running 10.10.10.6 >/dev/null
+    vm_readiness web running 10.10.10.6 >/dev/null
+    echo "restarted=$(wc -l <"$t/probed")"
+    cp "$f" "$t/kept"
+    DOMID=9 BANNER=""
+    vm_readiness web running 10.10.10.6
+    vm_readiness web running 10.10.10.6
+    echo "refused=$(wc -l <"$t/probed")"
+    DOMID="" BANNER="SSH-2.0-OpenSSH_10.0p2"
+    vm_readiness web running 10.10.10.6 >/dev/null
+    vm_readiness web running 10.10.10.6 >/dev/null
+    echo "no-domid=$(wc -l <"$t/probed")"
+  )
+  [ "$(head -3 <<<"$out" | uniq -c | awk '{ $1 = $1 } 1')" = "3 true true true true true" ] && grep -qx cached=1 <<<"$out" && r+="cached "
+  grep -qx aged=2 <<<"$out" && r+="expires "
+  grep -qx new-ip=3 <<<"$out" && grep -qx restarted=4 <<<"$out" && r+="keyed "
+  [ "$(grep -c '^true true false false false$' <<<"$out")" = 2 ] && grep -qx refused=6 <<<"$out" && cmp -s "$f" "$t/kept" && r+="failed-not-cached "
+  grep -qx no-domid=8 <<<"$out" && r+="no-domid "
+  grep -qE '^8 10\.10\.10\.6 [0-9]+ true true$' "$f" && ! grep -rq OpenSSH "$t/run/probe" && [ "$(stat -c %a "$t/run/probe")" = 700 ] && r+="no-guest-bytes "
+  if [ "$r" = "cached expires keyed failed-not-cached no-domid no-guest-bytes " ]; then
+    log_test "PASS" "readiness reads a VM's SSH banner at most once per 5 s per boot and address (OpenSSH 9.8+ penalizes unauthenticated connections), caching only booleans"
+  else
+    log_test "FAIL" "readiness reads a VM's SSH banner at most once per 5 s per boot and address (OpenSSH 9.8+ penalizes unauthenticated connections), caching only booleans" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-300)"
+  fi
+  rm -rf "$t"
+}
+
 test_ssh_banner_bounds() {
   if ! command -v python3 >/dev/null 2>&1; then
     log_test "SKIP" "the SSH banner probe is bounded (python3 not installed)"
@@ -12232,6 +12280,7 @@ test_bulk_start_stop_locks() {
     virsh() { echo "virsh $*" >>"$t/calls"; }
     prepare_vm_disk() { :; }
     restart_vm() { echo "restart $1" >>"$t/calls"; }
+    get_vm_state() { echo "shut off"; }
     vms_in_state() { printf 'web\n%s\n' "$([ "$1" = running ] && echo db || echo off1)"; }
     exec {held}>>"$t/run/locks/vm-web"
     command flock -n "$held"
@@ -12255,6 +12304,55 @@ test_bulk_start_stop_locks() {
     log_test "PASS" "start/stop/restart --all skip (and report) a VM another command holds and fail; one VM waits for its lock unless the server holds it (#225)"
   else
     log_test "FAIL" "start/stop/restart --all skip (and report) a VM another command holds and fail; one VM waits for its lock unless the server holds it (#225)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400) | $(tr '\n' ' ' <"$t/calls")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs are called by vm-manager.sh
+test_stop_waits_for_shut_off() {
+  local t r="" out all
+  t=$(mktemp -d)
+  out=$(
+    source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null 2>&1
+    unset DCVM_CANCEL_FILE
+    check_vm_exists() { :; }
+    lock_or_skip() { :; }
+    vms_in_state() { printf 'web\ndb\n'; }
+    virsh() {
+      echo "virsh $*" >>"$t/calls"
+      case "$1" in
+      list) printf ' 1    web    running\n' ;;
+      shutdown) [ "$2" != "${REFUSE:-}" ] ;;
+      esac
+    }
+    get_vm_state() {
+      echo "$1" >>"$t/polls"
+      if [ "$1" = "${STUCK:-}" ] || [ "$(grep -c . "$t/polls")" -le 3 ]; then echo running; else echo "shut off"; fi
+    }
+    sleep() { :; }
+    (stop_vms web 2>&1)
+    echo "clean-rc=$? polls=$(grep -c . "$t/polls") shutdowns=$(grep -c '^virsh shutdown web$' "$t/calls")"
+    (STUCK=web && STOP_TIMEOUT=2 && stop_vms web 2>&1)
+    echo "stuck-rc=$?"
+    (REFUSE=web && stop_vms web 2>&1)
+    echo "refused-rc=$?"
+    (: >"$t/cancel" && DCVM_CANCEL_FILE="$t/cancel" && STUCK=web && stop_vms web 2>&1)
+    echo "cancel-rc=$?"
+    echo ALL
+    (STUCK=db && STOP_TIMEOUT=2 && stop_vms --all 2>&1)
+    echo "all-rc=$?"
+  )
+  grep -qx 'clean-rc=0 polls=4 shutdowns=1' <<<"$out" && grep -q 'web is off' <<<"$out" && r+="waits "
+  grep -qx stuck-rc=1 <<<"$out" && grep -q 'web is still running after 2s; power it off: dcvm stop web --force' <<<"$out" && r+="timeout "
+  grep -qx refused-rc=1 <<<"$out" && grep -q "Failed to stop VM 'web'" <<<"$out" && r+="refused "
+  grep -qx cancel-rc=130 <<<"$out" && grep -q 'Stopped waiting; web is still shutting down' <<<"$out" && r+="cancel "
+  all=$(sed -n '/^ALL$/,$p' <<<"$out")
+  grep -qx all-rc=1 <<<"$all" && grep -q 'db .*still running after 2s' <<<"$all" && ! grep -q 'web .*still running' <<<"$all" &&
+    [ "$(grep -cx 'virsh shutdown db' "$t/calls")" = 1 ] && r+="all "
+  if [ "$r" = "waits timeout refused cancel all " ]; then
+    log_test "PASS" "stop waits until the VM is shut off, fails pointing to --force when it is still running after the timeout, and 130 when cancelled"
+  else
+    log_test "FAIL" "stop waits until the VM is shut off, fails pointing to --force when it is still running after the timeout, and 130 when cancelled" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-500)"
   fi
   rm -rf "$t"
 }
@@ -13150,6 +13248,7 @@ test_common_functions() {
   test_idempotent_create_delete
   test_vm_name_not_virsh_id
   test_bulk_start_stop_locks
+  test_stop_waits_for_shut_off
   test_libvirt_down_is_not_missing
   test_spec_secret_long_keys
   test_create_root_env_secrets
@@ -13272,6 +13371,7 @@ test_common_functions() {
   test_agent_shell_ssh_opts
   test_empty_name_and_trusted_info
   test_readiness_ladder
+  test_readiness_probe_cache
   test_ssh_banner_bounds
   test_wait_outcomes
   test_wait_server_policy
