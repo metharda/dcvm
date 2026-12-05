@@ -9,6 +9,8 @@ source "$SCRIPT_DIR/common.sh" 2>/dev/null || {
 }
 
 TEST_VM_NAME="dcvm-test-vm-$$"
+# Stubbed deletes and creates must not add vm-end lines to a real host's audit log.
+export DCVM_AUDIT_LOG=/dev/null
 TEST_RESULTS=()
 PASSED=0
 FAILED=0
@@ -8811,6 +8813,390 @@ test_delete_names_and_leftovers() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs and globals are read by the evaluated access.sh functions
+reaper_run() {
+  local t="$1" access="$SCRIPT_DIR/../core/access.sh"
+  shift
+  (
+    eval "$(sed -n '/^orphan_record()/,/^}/p; /^sweepable_folder()/,/^}/p; /^sweep_orphans()/,/^}/p; /^reap_expired()/,/^}/p; /^require_admin()/,/^}/p; /^main()/,/^}/p' "$access")"
+    DCVM_STATE_DIR="$t" SCRIPT_DIR="$t" DATACENTER_BASE="$t/base"
+    load_dcvm_config() { :; }
+    log_to_file() { :; }
+    cleanup_port_forwarding_for_vm() { echo "cleanup $*" >>"$t/calls"; }
+    main reap "$@"
+  )
+}
+
+reaper_fixture() {
+  mkdir -p "$1/base/vms" "$1/vms"
+  printf '#!/bin/bash\necho "$1 $DCVM_END_REASON $DCVM_VM_LOCKS $DCVM_ORIGIN" >>"%s/deleted"\n' "$1" >"$1/delete-vm.sh"
+  chmod +x "$1/delete-vm.sh"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_reaper_sweeps_tombstones() {
+  local t
+  t=$(mktemp -d)
+  reaper_fixture "$t"
+  (
+    DCVM_STATE_DIR="$t"
+    registry_set old "owner_uid=7" "state=deleting" "end_reason=deleted"
+    registry_set held "owner_uid=7" "state=deleting" "end_reason=deleted"
+    registry_set young "owner_uid=7" "state=deleting" "end_reason=deleted"
+    registry_set kept "owner_uid=7" "state=ready"
+  )
+  touch -d '10 minutes ago' "$t/vms/old" "$t/vms/held"
+  (
+    virsh() { [ "$1" != list ] || echo other; }
+    # A delete still running holds the VM's lock.
+    mkdir -p "$t/run/locks"
+    exec 8>>"$t/run/locks/vm-held"
+    flock 8
+    reaper_run "$t"
+  ) >"$t/out" 2>&1
+  if [ "$(cat "$t/deleted" 2>/dev/null)" = "old orphan-swept old reaper" ] && [ -f "$t/vms/kept" ] && [ -f "$t/vms/held" ] && [ -f "$t/vms/young" ]; then
+    log_test "PASS" "the reaper finishes a delete that left a tombstone over 5 minutes ago (orphan-swept), not one whose lock is held, and keeps records that are no tombstone (#260)"
+  else
+    log_test "FAIL" "the reaper finishes a delete that left a tombstone over 5 minutes ago (orphan-swept), not one whose lock is held, and keeps records that are no tombstone (#260)" "$(cat "$t/deleted" 2>/dev/null) | $(tr '\n' ' ' <"$t/out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_reaper_dead_reservations() {
+  local t now vm r=""
+  t=$(mktemp -d)
+  reaper_fixture "$t"
+  now=$(date +%s)
+  mkdir -p "$t/base/vms/dead/sub" "$t/base/vms/fresh" "$t/base/vms/defined" "$t/base/vms/used" "$t/elsewhere"
+  : >"$t/elsewhere/keep"
+  ln -s "$t/elsewhere" "$t/base/vms/link"
+  (
+    DCVM_STATE_DIR="$t"
+    for vm in dead defined used link; do registry_set "$vm" "owner_uid=7" "state=creating" "created=$((now - 7200))"; done
+    registry_set fresh "owner_uid=7" "state=creating" "created=$((now - 600))"
+  )
+  (
+    virsh() {
+      case "$1 ${3:-}" in
+      "list --name") echo defined ;;
+      "list --uuid") echo 0b5c ;;
+      "dumpxml --") echo "    <source file='$t/base/vms/used/used-disk.qcow2' index='1'/>" ;;
+      esac
+    }
+    reaper_run "$t"
+  ) >"$t/out" 2>&1
+  [ ! -e "$t/vms/dead" ] && [ ! -e "$t/base/vms/dead" ] && r+="released "
+  for vm in fresh defined used link; do
+    [ -f "$t/vms/$vm" ] || r+="lost-$vm "
+  done
+  [ -d "$t/base/vms/fresh" ] && [ -d "$t/base/vms/defined" ] && [ -d "$t/base/vms/used" ] && [ -L "$t/base/vms/link" ] && [ -f "$t/elsewhere/keep" ] && r+="kept "
+  if [ "$r" = "released kept " ]; then
+    log_test "PASS" "the reaper releases a create reservation over an hour old without a domain, folder included, and keeps a young one, one with a domain, a folder a domain's disk is in, and a symlinked folder (#260)"
+  else
+    log_test "FAIL" "the reaper releases a create reservation over an hour old without a domain, folder included, and keeps a young one, one with a domain, a folder a domain's disk is in, and a symlinked folder (#260)" "$r | $(tr '\n' ' ' <"$t/out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_reap_libvirt_down_and_dry_run() {
+  local t r="" rc before
+  t=$(mktemp -d)
+  reaper_fixture "$t"
+  mkdir -p "$t/base/vms/dead"
+  printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\ngone 10.10.10.7 2230 8090\n' >"$t/base/port-mappings.txt"
+  (
+    DCVM_STATE_DIR="$t"
+    registry_set old "owner_uid=7" "state=deleting" "end_reason=deleted"
+    registry_set dead "owner_uid=7" "state=creating" "created=1"
+    registry_set exp "owner_uid=7" "state=ready" "expires=1"
+  )
+  touch -d '10 minutes ago' "$t/vms/old"
+  before=$(cd "$t" && find vms base -printf '%p %T@\n' | sort && cat base/port-mappings.txt)
+  rc=0
+  (
+    virsh() { return 1; }
+    reaper_run "$t"
+  ) >"$t/out" 2>&1 || rc=$?
+  [ "$rc" = 69 ] && [ ! -e "$t/deleted" ] && [ ! -e "$t/calls" ] && [ "$(cd "$t" && find vms base -printf '%p %T@\n' | sort && cat base/port-mappings.txt)" = "$before" ] && r+="libvirt-down "
+  rc=0
+  (
+    virsh() { [ "$1" != list ] || echo other; }
+    reaper_run "$t" -n
+  ) >"$t/out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] && [ ! -e "$t/deleted" ] && [ ! -e "$t/calls" ] && [ ! -e "$t/run/orphans" ] &&
+    [ "$(cd "$t" && find vms base -printf '%p %T@\n' | sort && cat base/port-mappings.txt)" = "$before" ] &&
+    grep -q 'delete exp' "$t/out" && grep -q 'interrupted delete of old' "$t/out" && grep -q "release dead's reservation" "$t/out" &&
+    grep -q 'port forwards of gone' "$t/out" && r+="dry-run "
+  rc=0
+  (reaper_run "$t" --json) >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && r+="json "
+  if [ "$r" = "libvirt-down dry-run json " ]; then
+    log_test "PASS" "dcvm reap exits 69 with nothing removed while libvirt is down, reap -n shows the expired VMs, tombstones, dead creates and stale forwards and changes nothing, reap --json is bad usage (#260)"
+  else
+    log_test "FAIL" "dcvm reap exits 69 with nothing removed while libvirt is down, reap -n shows the expired VMs, tombstones, dead creates and stale forwards and changes nothing, reap --json is bad usage (#260)" "$r rc=$rc | $(tr '\n' ' ' <"$t/out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_reaper_stale_mappings() {
+  local t r=""
+  t=$(mktemp -d)
+  reaper_fixture "$t"
+  printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\ngone 10.10.10.7 2230 8090\nweb 10.10.10.8 2231 8091\nmaking 10.10.10.9 2232 8092\n' >"$t/base/port-mappings.txt"
+  (DCVM_STATE_DIR="$t" registry_set making "owner_uid=7" "state=creating" "created=$(date +%s)")
+  sweep() {
+    (
+      virsh() { [ "$1" != list ] || echo web; }
+      reaper_run "$t"
+    ) >>"$t/out" 2>&1
+  }
+  sweep
+  sweep
+  [ -e "$t/run/orphans/map-gone" ] && [ ! -e "$t/run/orphans/map-web" ] && [ ! -e "$t/run/orphans/map-making" ] && [ ! -e "$t/calls" ] &&
+    grep -q '^gone ' "$t/base/port-mappings.txt" && r+="first "
+  touch -d '40 minutes ago' "$t/run/orphans/map-gone"
+  sweep
+  [ "$(cat "$t/calls" 2>/dev/null)" = "cleanup 10.10.10.7 2230 8090" ] && ! grep -q '^gone ' "$t/base/port-mappings.txt" &&
+    grep -q '^web ' "$t/base/port-mappings.txt" && grep -q '^making ' "$t/base/port-mappings.txt" && [ ! -e "$t/run/orphans/map-gone" ] && r+="second "
+  if [ "$r" = "first second " ]; then
+    log_test "PASS" "the reaper removes the port forwards of a gone VM once two runs 30 minutes apart saw them, only that row's rules, and never a VM still being created (#260)"
+  else
+    log_test "FAIL" "the reaper removes the port forwards of a gone VM once two runs 30 minutes apart saw them, only that row's rules, and never a VM still being created (#260)" "$r | $(tr '\n' ' ' <"$t/out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC1090,SC1091,SC2034 # stubs; globals are read by delete_single_vm
+test_delete_tombstone() {
+  local t r=""
+  t=$(mktemp -d)
+  mkdir -p "$t/base/vms" "$t/base/config/network" "$t/state"
+  run_del() {
+    (
+      source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+      DATACENTER_BASE="$t/base" DCVM_STATE_DIR="$t/state" NETWORK_NAME=net HOME="$t" DCVM_AUDIT_LOG="$t/audit"
+      virsh() {
+        echo "virsh $*" >>"$t/calls"
+        case "$1" in
+        undefine)
+          echo "$2 $(registry_get "$2" state) $(registry_get "$2" end_reason)" >>"$t/at-undefine"
+          [ ! -e "$t/fail" ] && : >"$t/gone-$2"
+          return
+          ;;
+        net-dumpxml) printf "    <host mac='52:54:00:aa:bb:cc' name='st' ip='10.10.10.40'/>\n    <host mac='52:54:00:00:00:01' ip='10.10.10.41'/>\n" ;;
+        list) [ "${2:-}" != --all ] || echo other ;;
+        esac
+        return 0
+      }
+      check_vm_exists() { [ "$1" != st ] && [ ! -e "$t/gone-$1" ]; }
+      is_vm_in_network() { :; }
+      get_vm_mac() { :; }
+      get_vm_disk_path() { :; }
+      get_vm_ip_trusted() { return 1; }
+      cleanup_dhcp_lease() { return 1; }
+      stop_vm_gracefully() { :; }
+      sleep() { :; }
+      delete_single_vm "$1"
+    ) >/dev/null 2>&1
+  }
+  (
+    DCVM_STATE_DIR="$t/state"
+    registry_set fails "owner_uid=7" "state=ready"
+    registry_set pro "owner_uid=7" "owner=alice" "protected=1" "state=deleting" "end_reason=ttl-expired"
+    registry_set pro2 "owner_uid=7" "protected=1" "state=ready"
+    registry_set st "owner_uid=7" "owner=alice" "state=deleting" "end_reason=ttl-expired"
+  )
+  printf 'IP="10.10.10.40"\n' >"$t/base/config/network/st.conf"
+  : >"$t/fail"
+  ! run_del fails && [ "$(head -1 "$t/at-undefine")" = "fails deleting deleted" ] && [ "$(DCVM_STATE_DIR="$t/state" registry_get fails state)" = ready ] && r+="restored "
+  ! run_del bare && [ ! -e "$t/state/vms/bare" ] && r+="no-record "
+  rm -f "$t/fail"
+  run_del pro && grep -qx 'pro deleting ttl-expired' "$t/at-undefine" && [ ! -e "$t/state/vms/pro" ] && r+="tombstone-passes-protect "
+  ! run_del pro2 && ! grep -q '^pro2 ' "$t/at-undefine" && r+="protected "
+  DCVM_END_REASON=orphan-swept run_del st && [ ! -e "$t/state/vms/st" ] && [ ! -e "$t/base/config/network/st.conf" ] &&
+    [ "$(grep -c 'net-update' "$t/calls")" = 2 ] &&
+    grep -qxF "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:aa:bb:cc' name='st' ip='10.10.10.40'/> --config" "$t/calls" &&
+    grep -qxF "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:aa:bb:cc' name='st' ip='10.10.10.40'/> --live" "$t/calls" && r+="static "
+  [ "$(grep -c . "$t/audit" 2>/dev/null)" = 2 ] && grep -q '"vm":"pro".*"reason":"deleted"' "$t/audit" &&
+    grep -q '"vm":"st","owner_uid":7,"owner":"alice","reason":"orphan-swept","was":"ttl-expired"' "$t/audit" && r+="audit "
+  if [ "$r" = "restored no-record tombstone-passes-protect protected static audit " ]; then
+    log_test "PASS" "delete marks the record deleting before undefine and restores it when undefine fails; a tombstone skips protect; a gone VM's static IP reservation goes; each finished delete writes a vm-end line (#260)"
+  else
+    log_test "FAIL" "delete marks the record deleting before undefine and restores it when undefine fails; a tombstone skips protect; a gone VM's static IP reservation goes; each finished delete writes a vm-end line (#260)" "$r | $(tr '\n' ' ' <"$t/at-undefine" 2>/dev/null)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs; globals are read by the undo traps
+test_audit_vm_end() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "vm-end audit lines (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  (
+    DCVM_STATE_DIR="$t" DCVM_AUDIT_LOG="$t/log/audit.log" DCVM_CALLER_UID=0 DCVM_CALLER_USER=root DCVM_CALLER_ROLE=root
+    registry_set web "owner_uid=1001" "owner=alice" "expires=1700000000"
+    DCVM_ORIGIN=reaper audit_vm_end web ttl-expired
+    registry_set web2 "owner_uid=1001" "owner=al\"ice" "expires=1700000000"
+    audit_vm_end web2 orphan-swept deleted
+  )
+  undo() {
+    (
+      eval "$(sed -n "/^$1()/,/^}/p" "$SCRIPT_DIR/../core/$2")"
+      DCVM_STATE_DIR="$t" DCVM_AUDIT_LOG="$t/log/audit.log" DCVM_CALLER_UID=4242 DCVM_CALLER_USER=bob DCVM_CALLER_ROLE=user DCVM_ORIGIN=agent
+      DATACENTER_BASE="$t/base" CREATING=true STARTED=true DEFINED=false VM_NAME=$3 VM_UUID=$4
+      virsh() { [ "$1" != undefine ] || [ "$2" = ok-uuid ]; }
+      check_vm_exists() { :; }
+      false
+      "$1"
+    ) >/dev/null 2>&1
+  }
+  undo undo_create create-vm.sh made ok-uuid
+  undo undo_create create-vm.sh never ""
+  undo undo_create create-vm.sh refused bad-uuid
+  undo undo_on_failure custom-iso.sh iso ok-uuid
+  undo undo_on_failure custom-iso.sh iso-never ""
+  out=$(
+    python3 -I -S - "$t/log/audit.log" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+print(" ".join("%s:%s:%s:%s:%s:%s:%s" % (r["vm"], r["reason"], r["owner_uid"], r["owner"], r["origin"], r.get("was", "-"), r.get("expires", "-")) for r in rows),
+      all(r["event"] == "vm-end" and isinstance(r["pid"], int) and isinstance(r["uid"], int) for r in rows))
+PY
+  )
+  out+=" $(stat -c %a "$t/log" "$t/log/audit.log" | tr '\n' ' ')"
+  if [ "$out" = 'web:ttl-expired:1001:alice:reaper:-:1700000000 web2:orphan-swept:1001:al"ice:terminal:deleted:- made:create-failed:4242:bob:agent:-:- iso:create-failed:4242:bob:agent:-:- True 750 640 ' ]; then
+    log_test "PASS" "a VM that ends leaves one vm-end JSON line in the audit log with its owner and reason; a failed create only when its own domain was undefined (#260)"
+  else
+    log_test "FAIL" "a VM that ends leaves one vm-end JSON line in the audit log with its owner and reason; a failed create only when its own domain was undefined (#260)" "$out"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # Python, not shell
+test_server_refuses_deleting() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "server: a VM being deleted (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  out=$(
+    wave4_server "$t" <<'PY'
+ran = []
+s.run_module = lambda ctx, conn, argv, *_a: ran.append(argv[0]) or 0
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+s.registry_write("tomb", {"owner_uid": 4242, "owner": "u", "state": "deleting", "end_reason": "deleted", "cpus": 2, "memory_mb": 2048, "disk_gb": 30})
+def run(argv, ctx=None):
+    ctx = ctx or user()
+    final = s.admin_argv(ctx, argv) if ctx["role"] == "admin" else s.decide_user(ctx, argv)
+    return code(s.execute, ctx, None, final, {"argv": argv}, {})
+admin = dict(user(), role="admin")
+print(run(["start", "tomb"]), run(["network", "vnc", "enable", "tomb"]), run(["start", "tomb"], admin),
+      run(["delete", "tomb", "--yes", "--json"]), run(["info", "tomb"]), run(["ttl", "tomb"]), ran)
+PY
+  )
+  if [ "$out" = "denied denied denied allowed allowed allowed ['delete', 'info', 'ttl']" ]; then
+    log_test "PASS" "the server refuses users' and admins' commands on a VM whose delete was interrupted, except delete, info and ttl (#260)"
+  else
+    log_test "FAIL" "the server refuses users' and admins' commands on a VM whose delete was interrupted, except delete, info and ttl (#260)" "$(tr '\n' '|' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2030,SC2031,SC2034 # stubs; globals read by doctor.sh
+test_doctor_reaper_lines() {
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/base/vms/gone1" "$t/base/vms/gone2" "$t/state" "$t/core" "$t/utils"
+  : >"$t/base/vms/gone2/gone2-disk.qcow2"
+  printf '#!/bin/bash\necho "$1" >>"%s/deleted"\n' "$t" >"$t/core/delete-vm.sh"
+  chmod +x "$t/core/delete-vm.sh"
+  (
+    DCVM_STATE_DIR="$t/state"
+    registry_set gone1 "owner_uid=7" "state=ready"
+    registry_set gone2 "owner_uid=7" "state=ready"
+    registry_set web "owner_uid=7" "state=ready"
+    registry_set tomb "owner_uid=7" "state=deleting" "end_reason=deleted"
+    registry_set half "owner_uid=7" "state=creating" "created=1"
+    registry_set dead "owner_uid=7" "state=creating" "created=1"
+  )
+  touch -d '2 hours ago' "$t/state/vms/tomb" "$t/state/vms/half" "$t/state/vms/dead"
+  out=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
+    TERM=dumb FIX=true FAST=true DATACENTER_BASE="$t/base" DCVM_STATE_DIR="$t/state" NETWORK_NAME=datacenter-net SCRIPT_DIR="$t/utils"
+    vm_disks() { :; }
+    is_vm_in_network() { :; }
+    virsh() {
+      echo "virsh $*" >>"$t/calls"
+      case "$1 ${3:-}" in
+      "list --uuid") printf '1b4e\n' ;;
+      list*) printf 'half\nplain\nweb\n' ;;
+      net-dumpxml*) printf "    <host mac='52:54:00:00:00:01' ip='10.10.10.5'/>\n    <host mac='52:54:00:00:00:99' name='old' ip='10.10.10.6'/>\n" ;;
+      domiflist*) printf ' Interface   Type      Source           Model    MAC\n-----\n vnet0   network   datacenter-net   virtio   52:54:00:00:00:01\n' ;;
+      esac
+      return 0
+    }
+    check_vms
+  ) 2>&1
+  grep -q 'tomb.*a delete was interrupted' <<<"$out" && grep -q 'half.*half-made by an interrupted create' <<<"$out" &&
+    grep -q 'dead.*reservation of an interrupted create' <<<"$out" && r+="interrupted "
+  [ "$(cat "$t/deleted" 2>/dev/null)" = gone1 ] && grep -q 'Owners.*removed the records.*gone1' <<<"$out" && grep -q 'disk still in their folder: gone2' <<<"$out" && r+="owners "
+  [ "$(grep -c 'net-update' "$t/calls")" = 2 ] &&
+    grep -qxF "virsh net-update datacenter-net delete ip-dhcp-host <host mac='52:54:00:00:00:99' name='old' ip='10.10.10.6'/> --config" "$t/calls" &&
+    grep -qxF "virsh net-update datacenter-net delete ip-dhcp-host <host mac='52:54:00:00:00:99' name='old' ip='10.10.10.6'/> --live" "$t/calls" &&
+    grep -q 'DHCP reservations.*removed 1 reservation' <<<"$out" && r+="dhcp "
+  grep -q 'No record.*plain: on datacenter-net' <<<"$out" && ! grep -q 'No record.*web' <<<"$out" && r+="unrecorded "
+  if [ "$r" = "interrupted owners dhcp unrecorded " ]; then
+    log_test "PASS" "doctor names interrupted deletes and creates, --fix deletes a gone VM's record only without a disk and drops DHCP reservations of MACs no VM has, and lists VMs without a record (#260)"
+  else
+    log_test "FAIL" "doctor names interrupted deletes and creates, --fix deletes a gone VM's record only without a disk and drops DHCP reservations of MACs no VM has, and lists VMs without a record (#260)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-600)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs; globals are read by doctor.sh
+test_doctor_keeps_forwarded_reservations() {
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/base/config/network"
+  printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\ngone 10.10.10.7 2230 8090\n' >"$t/base/port-mappings.txt"
+  printf 'VM_NAME="old"\nIP="10.10.10.8"\n' >"$t/base/config/network/old.conf"
+  run_doctor() {
+    (
+      source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+      TERM=dumb FIX=$1 QUIET=false DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net
+      virsh() {
+        echo "virsh $*" >>"$t/calls"
+        case "$1" in
+        list) printf '1b4e\n' ;;
+        net-dumpxml) printf "<host mac='52:54:00:00:00:07' ip='10.10.10.7'/>\n<host mac='52:54:00:00:00:08' ip='10.10.10.8'/>\n<host mac='52:54:00:00:00:09' ip='10.10.10.9'/>\n" ;;
+        domiflist) printf ' vnet0   network   datacenter-net   virtio   52:54:00:00:00:01\n' ;;
+        esac
+        return 0
+      }
+      orphan_dhcp_hosts
+    ) 2>&1
+  }
+  out=$(run_doctor false)
+  grep -q 'kept 2 reservations.*port forward or static IP' <<<"$out" && grep -q '1 reservation on datacenter-net' <<<"$out" && r+="report "
+  out=$(run_doctor true)
+  [ "$(grep -c 'net-update' "$t/calls")" = 2 ] && [ "$(grep -c "net-update.*mac='52:54:00:00:00:09'" "$t/calls")" = 2 ] &&
+    grep -q 'removed 1 reservation' <<<"$out" && r+="fix "
+  if [ "$r" = "report fix " ]; then
+    log_test "PASS" "doctor --fix keeps a gone VM's DHCP reservation while a port forward or static IP record names its address (#260)"
+  else
+    log_test "FAIL" "doctor --fix keeps a gone VM's DHCP reservation while a port forward or static IP record names its address (#260)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-400) | $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317,SC1090,SC1091,SC2016 # stubs are called by delete_all_vms
 test_delete_all_libvirt_down() {
   local t r=""
@@ -10444,6 +10830,7 @@ test_admin_usage_statuses() {
       load_dcvm_config() { :; }
       require_admin() { :; }
       reap_expired() { echo reaped; }
+      sweep_orphans() { :; }
       ui_table() { cat >/dev/null; }
       main "$@"
     )
@@ -12568,6 +12955,15 @@ test_common_functions() {
   test_relay_server
   test_relay_resolver
   test_delete_names_and_leftovers
+  test_reaper_sweeps_tombstones
+  test_reaper_dead_reservations
+  test_reap_libvirt_down_and_dry_run
+  test_reaper_stale_mappings
+  test_delete_tombstone
+  test_audit_vm_end
+  test_server_refuses_deleting
+  test_doctor_reaper_lines
+  test_doctor_keeps_forwarded_reservations
   test_delete_all_libvirt_down
   test_vnc_keeps_spice
   test_users_status_console_vnc

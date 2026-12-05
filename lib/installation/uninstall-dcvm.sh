@@ -87,7 +87,8 @@ main() {
   require_confirmation "Deletes every dcvm VM with its disk, all backups in $DATACENTER_BASE, the network and dcvm itself."
   echo ""
 
-  systemctl disable --now datacenter-storage.timer dcvm-boot.service dcvm.socket dcvm-reaper.timer 2>/dev/null || true
+  # The reaper's service too: stopping its timer leaves a sweep already running.
+  systemctl disable --now datacenter-storage.timer dcvm-boot.service dcvm.socket dcvm-reaper.timer dcvm-reaper.service 2>/dev/null || true
   rm -f $DCVM_UNITS /etc/sysctl.d/90-dcvm.conf /etc/sysctl.d/91-dcvm-bridge.conf /etc/modules-load.d/dcvm.conf
   systemctl daemon-reload 2>/dev/null || true
   groupdel "$DCVM_ADMIN_GROUP" 2>/dev/null

@@ -1563,7 +1563,9 @@ undo_create() {
   [ $? -ne 0 ] && [ "${CREATING:-false}" = true ] || return
   if [ -n "${VM_UUID:-}" ]; then
     virsh destroy "$VM_UUID" >/dev/null 2>&1
-    virsh undefine "$VM_UUID" --nvram >/dev/null 2>&1 || virsh undefine "$VM_UUID" >/dev/null 2>&1
+    if virsh undefine "$VM_UUID" --nvram >/dev/null 2>&1 || virsh undefine "$VM_UUID" >/dev/null 2>&1; then
+      audit_vm_end "$VM_NAME" create-failed
+    fi
   fi
   # A domain of that name now is not ours: its files stay.
   check_vm_exists "$VM_NAME" && return

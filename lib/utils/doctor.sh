@@ -649,6 +649,64 @@ base_status() {
   esac
 }
 
+# A disk in the folder may be all that is left of a VM: only a record without one is removed.
+stale_records() {
+  local vm fixed=() left=() kept=()
+  for vm in "$@"; do
+    if compgen -G "$DATACENTER_BASE/vms/$vm/*.qcow2" >/dev/null; then
+      kept+=("$vm")
+    elif $FIX && "$SCRIPT_DIR/../core/delete-vm.sh" "$vm" >/dev/null 2>&1; then
+      fixed+=("$vm")
+    else
+      left+=("$vm")
+    fi
+  done
+  [ ${#fixed[@]} -eq 0 ] || report fixed "Owners" "removed the records, folders, static IPs and port forwards of deleted VMs: ${fixed[*]}"
+  [ ${#left[@]} -eq 0 ] || report warn "Owners" "records of VMs that no longer exist: ${left[*]}: $($FIX && echo "dcvm delete <vm> says why --fix could not remove them" || echo "--fix removes them with their folders, static IPs and port forwards")"
+  [ ${#kept[@]} -eq 0 ] || report warn "Owners" "records of VMs that no longer exist, with a disk still in their folder: ${kept[*]}: dcvm delete <vm> removes them, disk included"
+}
+
+# Reservations are read first: one added meanwhile belongs to a domain already defined, which the listing then has.
+orphan_dhcp_hosts() {
+  local hosts uuids uuid out macs="" h mac ip held n=0 kept=0 orphans=()
+  hosts=$(virsh net-dumpxml --inactive -- "$NETWORK_NAME" 2>/dev/null | grep -oE "<host [^>]*mac=['\"][^'\"]+['\"][^>]*/>") || return 0
+  held=$(
+    read_port_mappings 2>/dev/null | awk '{ print $2 }'
+    sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "$DATACENTER_BASE"/config/network/*.conf 2>/dev/null
+  )
+  uuids=$(virsh list --all --uuid 2>/dev/null) || return 0
+  for uuid in $uuids; do
+    out=$(virsh domiflist -- "$uuid" 2>/dev/null) || return 0
+    macs+=$(awk '$5 ~ /:/ { print tolower($5) }' <<<"$out")$'\n'
+  done
+  while IFS= read -r h; do
+    mac=$(sed -nE "s/.*mac=['\"]([^'\"]+)['\"].*/\1/p" <<<"$h")
+    grep -qxF -- "${mac,,}" <<<"$macs" && continue
+    ip=$(sed -nE "s/.* ip=['\"]([^'\"]+)['\"].*/\1/p" <<<"$h")
+    # Unreserved, the address a gone VM's forward still leads to goes to the next guest dnsmasq leases.
+    if [ -n "$ip" ] && grep -qxF -- "$ip" <<<"$held"; then
+      kept=$((kept + 1))
+    else
+      orphans+=("$h")
+    fi
+  done <<<"$hosts"
+  [ "$kept" -eq 0 ] || report skip "DHCP reservations" "kept $(plural "$kept" reservation) for a MAC no VM has: a port forward or static IP record still names the address (the reaper removes a gone VM's forwards)"
+  [ ${#orphans[@]} -gt 0 ] || return 0
+  if ! $FIX; then
+    report warn "DHCP reservations" "$(plural ${#orphans[@]} reservation) on $NETWORK_NAME for a MAC no VM has: --fix removes them"
+    return 0
+  fi
+  for h in "${orphans[@]}"; do
+    virsh net-update "$NETWORK_NAME" delete ip-dhcp-host "$h" --config >/dev/null 2>&1 && n=$((n + 1))
+    virsh net-update "$NETWORK_NAME" delete ip-dhcp-host "$h" --live >/dev/null 2>&1
+  done
+  if [ "$n" -eq ${#orphans[@]} ]; then
+    report fixed "DHCP reservations" "removed $(plural "$n" reservation) for a MAC no VM has"
+  else
+    report warn "DHCP reservations" "could not remove $((${#orphans[@]} - n)) of $(plural ${#orphans[@]} reservation) for a MAC no VM has (virsh net-update)"
+  fi
+}
+
 check_vms() {
   section "VMs"
   local vm disk base state ip st kind sym rows="" age pid cpu0 cpu1 err noip=()
@@ -659,16 +717,32 @@ check_vms() {
     for entry in "${DCVM_STATE_DIR:-/var/lib/dcvm}"/vms/*; do
       [ -f "$entry" ] || continue
       vm=${entry##*/}
-      [ "$(registry_get "$vm" state)" = creating ] && [ -n "$(find "$entry" -mmin -60)" ] && continue
+      safe_vm_name "$vm" || continue
+      case "$(registry_get "$vm" state)" in
+      deleting)
+        [ -n "$(find "$entry" -mmin +5)" ] && report warn "$vm" "a delete was interrupted: the reaper finishes it (sudo dcvm reap)"
+        continue
+        ;;
+      creating)
+        [ -n "$(find "$entry" -mmin -60)" ] && continue
+        if grep -qxF -- "$vm" <<<"$defined"; then
+          report warn "$vm" "half-made by an interrupted create or restore: dcvm delete $vm"
+        else
+          report warn "$vm" "reservation of an interrupted create: the reaper releases it (sudo dcvm reap)"
+        fi
+        continue
+        ;;
+      esac
       grep -qxF -- "$vm" <<<"$defined" || stale+=("$vm")
     done
   fi
-  if [ ${#stale[@]} -gt 0 ] && $FIX; then
-    for vm in "${stale[@]}"; do registry_remove "$vm"; done
-    report fixed "Owners" "removed owner records of deleted VMs: ${stale[*]}"
-  elif [ ${#stale[@]} -gt 0 ]; then
-    report warn "Owners" "owner records of VMs that no longer exist: ${stale[*]}: --fix removes them"
-  fi
+  stale_records "${stale[@]}"
+  orphan_dhcp_hosts
+  local unrecorded=""
+  while read -r vm; do
+    [ -n "$vm" ] && ! id_like_name "$vm" && [ ! -f "$(registry_file "$vm")" ] && is_vm_in_network "$vm" && unrecorded+="${unrecorded:+, }$vm"
+  done <<<"${defined:-}"
+  [ -z "$unrecorded" ] || report skip "No record" "$unrecorded: on $NETWORK_NAME without a dcvm record (made by an older dcvm or by hand), so treated as root's"
   while read -r vm; do
     report warn "Legacy names" "$vm: all-digit or UUID-shaped name from 0.9: no owner until renamed (shut it off, virsh domrename, then move its folder, ${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/$vm and $DATACENTER_BASE/config/network/$vm.conf; docs/installation.md)"
   done < <(legacy_vm_names <<<"${defined:-}")
@@ -796,8 +870,8 @@ check_storage() {
   open=$(find /proc/[0-9]*/fd -type l -printf '%l\n' 2>/dev/null)
   while IFS= read -r -d '' f; do
     grep -qxF -- "$f" <<<"$open" || files+=("$f")
-  done < <(find "$DATACENTER_BASE/vms" "$DATACENTER_BASE/backups" "$(templates_dir)" -maxdepth 2 -type f \
-    \( -name '*.rebase' -o -name '.restore-*.qcow2' -o -name '*.tmp.*' -o -name '.fetch.*' -o -name '.rescue.tmp' \) -cmin +60 -print0 2>/dev/null)
+  done < <(find "$DATACENTER_BASE/vms" "$DATACENTER_BASE/backups" "$(templates_dir)" "${DCVM_STATE_DIR:-/var/lib/dcvm}/vms" -maxdepth 2 -type f \
+    \( -name '*.rebase' -o -name '.restore-*.qcow2' -o -name '*.tmp.*' -o -name '.fetch.*' -o -name '.rescue.tmp' -o -name installer.iso.part -o -path "${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/*.tmp*" \) -cmin +60 -print0 2>/dev/null)
   local count=${#files[@]}
   if [ "$count" -eq 0 ]; then
     report ok "Leftovers" "no files from interrupted operations"
@@ -805,7 +879,7 @@ check_storage() {
     rm -f -- "${files[@]}"
     report fixed "Leftovers" "removed $(plural "$count" file) from interrupted operations"
   else
-    report warn "Leftovers" "$(plural "$count" file) from interrupted downloads, restores or base moves: --fix removes them"
+    report warn "Leftovers" "$(plural "$count" file) from interrupted downloads, ISO uploads, record writes, restores or base moves: --fix removes them"
   fi
 
   $FAST && return 0
@@ -867,7 +941,8 @@ Usage: dcvm doctor [--fix] [--quiet] [--only <areas>] [--vm <name>]
 Checks:
   host        KVM and libvirt, missing tools, services, old dcvm aliases, newer dcvm
   network     the dcvm network, IP forwarding, port forward rules, stale DHCP leases
-  vms         base image of each VM, VMs stuck at boot, autostart, locked disks
+  vms         base image of each VM, VMs stuck at boot, autostart, locked disks,
+              records of gone VMs, interrupted deletes and creates, DHCP reservations
   backups     base records, missing builds, VMs without a recent backup
   storage     free space for backups, orphan VM folders, leftovers, corrupt templates
   builds      the base builds kept in templates/builds/ and what uses them
@@ -875,7 +950,8 @@ Checks:
 Options:
   --fix              repair what is safe (network, IP forwarding, port forwards,
                      stale leases, aliases, services, autostart, base images,
-                     unused builds, leftovers)
+                     unused builds, leftovers, records of gone VMs without
+                     a disk, DHCP reservations of gone VMs)
   --quiet            print only problems and fixes; exit 1 when problems remain
   --only <areas>     comma separated, e.g. --only network,vms
   --vm <name>        only this VM in the vms area

@@ -574,7 +574,9 @@ undo_on_failure() {
   [ $? -ne 0 ] && [ "${STARTED:-false}" = true ] && [ "${DEFINED:-false}" = false ] || return
   if [ -n "${VM_UUID:-}" ]; then
     virsh destroy "$VM_UUID" >/dev/null 2>&1
-    virsh undefine "$VM_UUID" --nvram >/dev/null 2>&1 || virsh undefine "$VM_UUID" >/dev/null 2>&1
+    if virsh undefine "$VM_UUID" --nvram >/dev/null 2>&1 || virsh undefine "$VM_UUID" >/dev/null 2>&1; then
+      audit_vm_end "$VM_NAME" create-failed
+    fi
   fi
   [ "${DISK_MADE:-false}" = true ] && rm -f "$DISK_PATH"
   [ "${ISO_COPIED:-false}" = true ] && rm -f "$VM_DIR/installer.iso"

@@ -134,7 +134,7 @@ Backup IDs are `dd.mm.yyyy[-N]`, `<vm>-dd.mm.yyyy-N`, `YYYYMMDD_HHMMSS` or
 | `self-update` (also `update`) | `--check`, `--force`, `--revert` | admin |
 | `user add <user> [--admin]`, `user remove <user>`, `user list` | | admin |
 | `owner <vm> <user>` | | admin |
-| `reap` | | admin |
+| `reap` | `-n`/`--dry-run` | admin |
 | `uninstall` | | admin |
 
 `agent-shell` is an sshd forced command ([Remote agents over SSH](users.md#remote-agents-over-ssh)).
@@ -201,7 +201,7 @@ fails with `invalid-argument` (the error object above, exit 2).
 of comparing versions. Later 1.x releases add names; none is removed. 1.0 has:
 
 - `agent-shell`: `dcvm agent-shell`, the forced command for remote agents
-- `dry-run`: `--dry-run` on network commands
+- `dry-run`: `--dry-run` on network commands and `reap`
 - `relay`: `dcvm relay`
 - `ttl`: `--ttl` and `dcvm ttl`
 - `wait`: `dcvm wait` and `readiness` in `info --json`
@@ -234,10 +234,10 @@ for people and may change; branch on the code.
 | 0 | Success |
 | 1 | Failed (`not-found`, `exists`, `exists-different`, `unsupported`, `failed`), and `--wait` or `dcvm wait` timing out (or `dcvm wait` finding the VM shut off or crashed); `doctor --quiet` with problems left |
 | 2 | Invalid argument or usage (`invalid-argument`) |
-| 69 | libvirt is not answering (`libvirt-unavailable`) |
+| 69 | libvirt is not answering (`libvirt-unavailable`); `reap` then removes nothing |
 | 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
 | 75 | Busy: another command holds the VM, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or you have too many commands or relays running; try again (`busy`) |
-| 77 | Refused: not allowed, not in the `dcvm` group, the VM's TTL has ended, or over a quota (`denied`, `quota-exceeded`) |
+| 77 | Refused: not allowed, not in the `dcvm` group, the VM's TTL has ended or its delete was interrupted, or over a quota (`denied`, `quota-exceeded`) |
 | 130 | Interrupted (Ctrl-C), or a question answered no, such as an in-place `backup restore`, `delete --all` or `backup delete` declined, or left unanswered for 5 minutes in a command run through the dcvm socket that holds a VM (root's own questions wait) (`interrupted`) |
 | 128+N | Killed by signal N (143 for SIGTERM, 129 for SIGHUP) |
 
@@ -264,7 +264,7 @@ exits 141.
 | :--- | :----- | :------ |
 | `invalid-argument` | 2 | A flag, value, name or argument count is wrong; fix the command |
 | `not-found` | 1 | No such VM or backup of yours (another user's VM gets the same answer) |
-| `denied` | 77 | Your role may not do this, the VM is protected or its TTL has ended, or you are not in the `dcvm` group |
+| `denied` | 77 | Your role may not do this, the VM is protected, its TTL has ended or its delete was interrupted, or you are not in the `dcvm` group |
 | `quota-exceeded` | 77 | Over a limit in `/etc/dcvm/limits.conf` (VMs, vCPUs, memory, disk, `max_ttl`), or no room left for an ISO |
 | `busy` | 75 | The VM is locked by another command, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or too many of your commands or relays (`relays` in limits.conf, 32 on the host) are running; retrying later is safe |
 | `exists` | 1 | The VM name is taken |
@@ -382,14 +382,14 @@ version that not every supported host has:
 | `$DATACENTER_BASE/port-mappings.txt` | `VM_NAME VM_IP SSH_PORT HTTP_PORT`, one line per VM |
 | `$DATACENTER_BASE/backups/<vm>-YYYYMMDD_HHMMSS/` | One backup: `<vm>-disk-<date>.qcow2[.gz]`, `<vm>-config-<date>.xml`, the base build's record, `owner` (UID) |
 | `$DATACENTER_BASE/backups/exports/` | `backup export` archives (`<vm>-<id>.tar.gz` with `manifest.txt`) |
-| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `shared` (`1` or `0`), `spec` and `spec_secret` (see [Retries](#retries)); other keys, such as `source`, `autostart` and `setup_marker`, are internal |
+| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`/`deleting`: a delete that was interrupted, which `delete` or the reaper finishes), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `shared` (`1` or `0`), `spec` and `spec_secret` (see [Retries](#retries)); other keys, such as `source`, `autostart`, `setup_marker` and `end_reason`, are internal |
 | `/var/lib/dcvm/backups/` | Versions `self-update` replaced, for `--revert` |
 | `/etc/dcvm/isolation.nft` | dcvm's nftables tables (`inet dcvm`, `bridge dcvm`) as last loaded, root's only (mode 0600); contents not stable |
 | `/etc/dcvm/isolation.nft.failed` | The last batch nft refused, root's only (mode 0600), removed once a batch loads; contents not stable |
 | `/etc/systemd/system/nftables.service.d/dcvm.conf` | Drop-in that loads `/etc/dcvm/isolation.nft` again when `nftables.service` starts, reloads or stops and that removed dcvm's tables, then marks the flush in `/run/dcvm/nftables-flushed` and starts `dcvm-boot.service`, which brings back libvirt's rules and the port forwards |
 | SELinux module `dcvm_nwfilter` | Only where SELinux is enabled and its policy knows `virtnwfilterd_t` (Fedora): lets virtnwfilterd use its own packet sockets (`semodule -l` lists it) |
 | `/run/dcvm/dcvm.sock` | The socket (group `dcvm`, mode 0660) |
-| `/var/log/dcvm/audit.log` | One JSON line per socket request (format not stable) |
+| `/var/log/dcvm/audit.log` | One JSON line per socket request and per VM that ends (`"event": "vm-end"`); format not stable |
 
 ## Socket protocol
 

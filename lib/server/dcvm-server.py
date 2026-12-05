@@ -1458,6 +1458,9 @@ def execute(ctx, conn, argv, req, fds):
         if ctx["role"] != "root" and vm and not ctx.get("lock") and argv[0] not in ("ttl", "delete", "info"):
             # Taking an expired VM's lock again and again would keep the reaper off it.
             for n in ctx.get("vms") or [vm]:
+                # A crashed delete's tombstone: the VM is half gone, and only delete (or the reaper) finishes it.
+                if (registry_read(n) or {}).get("state") == "deleting":
+                    raise Denied("%s is being deleted; dcvm delete %s finishes it" % (n, n))
                 expires = (registry_read(n) or {}).get("expires", "")
                 if expires.isdigit() and int(expires) <= time.time():
                     raise Denied("the TTL of %s has ended, so it is about to be deleted; renew it first: dcvm ttl %s 1h (or delete it)" % (n, n))

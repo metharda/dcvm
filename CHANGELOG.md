@@ -32,6 +32,10 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - `dcvm relay <vm> [port]` connects ssh, scp and other tools to your own VM through the dcvm service, as an OpenSSH ProxyCommand; `relays` in limits.conf caps how many a user has open (8) (#256)
 - `dcvm agent-shell` lets an SSH key or account run only dcvm's user commands (#258)
 - `info --json` reports `readiness`, and `dcvm wait <vm>` waits until first-boot setup has finished (#259)
+- The reaper finishes interrupted deletes and creates and removes their port forwards (#260)
+- `dcvm reap -n` (`--dry-run`) shows what the reaper would delete, finish or release, and changes nothing (#260)
+- The audit log gets one `vm-end` line for each VM that ends, with its owner and the reason: `deleted`, `ttl-expired`, `create-failed` or `orphan-swept` (#260)
+- `dcvm doctor` reports interrupted deletes and creates, VMs on the dcvm network without a record, and DHCP reservations for a MAC no VM has, which `--fix` removes once no port forward or static IP record names their address (#260)
 
 ### Changed
 
@@ -74,6 +78,9 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - An unknown subcommand of `network`, `network ports`, `network dhcp`, `network vnc`, `backup` or `template`, and `network vnc` without a VM, exit 2 (`invalid-argument`) for root too, as for users, instead of 1 (#243)
 - `DCVM_VERBOSE` and `NO_COLOR` work for users and admins too, not only for root; `SSH_PORT_START` and `HTTP_PORT_START` for admins (a number from 1024 to 65000; users always get the default port ranges) (#243)
 - A user's `delete --all` (or `-a`), `fix-lock --all`, `backup delete --all`, `restore --base` and several VMs in one `create` are refused with `denied` (exit 77), as other admin-only commands are (#243)
+- `dcvm reap` exits 69 when libvirt doesn't answer (#260)
+- A VM whose delete was interrupted refuses every command of users and admins except `delete`, `info` and `ttl` (`denied`); `dcvm delete <vm>` or the reaper finishes the delete (#260)
+- `dcvm doctor --fix` removes the record of a VM gone from libvirt together with its folder, static IP and port forwards, and only when that folder holds no disk; a record whose folder still has a disk is reported and kept (#260)
 
 ### Fixed
 
@@ -162,6 +169,9 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - nftables.service events that removed nothing, such as Fedora's `systemctl start nftables`, which loads its rules without a flush, no longer start dcvm-boot.service: its requests woke an idle virtnwfilterd, which applied every VM's filter again (about 24 s per VM on Fedora). The drop-in acts only when dcvm's tables are gone; `self-update` or `dcvm doctor --fix` rewrites it (#208)
 - After a flush, `dcvm doctor --fix` and dcvm-boot.service wait for the full filter of a VM that learns its address from DHCP, where they could end while libvirt had only put back the filter it uses before it knows the address, and the VM's traffic and port forwards failed for about 20 s more; a VM libvirt has no unexpired lease for (no lease yet, a static address, a stopped DHCP client) is not waited for, and doctor reports no missing rules for it (#208)
 - `dcvm doctor` reads the free space on hosts whose awk is mawk 1.3.4 (Debian 12, Ubuntu 22.04), which printed more than 2 GB as `1.72e+11`, so the Free space line warned that df could not read the folder (#215)
+- Deleting a VM that is already gone from libvirt also frees its static IP's DHCP reservation, so `--ip` can take that address again (#260)
+- `dcvm doctor` counts ISO uploads and record writes left by an interrupted command as leftovers, which `--fix` removes (#260)
+- `uninstall` also stops a reaper run in progress (#260)
 
 ### Security
 

@@ -201,6 +201,10 @@ _dcvm_completion() {
     [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "--name --help" -- "$cur"))
     ;;
 
+  reap)
+    [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "--dry-run" -- "$cur"))
+    ;;
+
   backup)
     if [[ ${COMP_CWORD} -eq 2 ]]; then
       COMPREPLY=($(compgen -W "$(_dcvm_backup_subs)" -- "$cur"))

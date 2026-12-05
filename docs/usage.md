@@ -328,7 +328,26 @@ protected: `protect` guards against a manual `delete` or `restore`, not
 against the TTL. When another command holds the VM, the reaper waits for it
 (up to 330 seconds, else until the next run) and deletes the VM once it
 ends, unless a renewal finished first. `sudo dcvm reap` runs the same check
-at once; it takes no arguments.
+at once, and `sudo dcvm reap -n` (`--dry-run`) only lists what it would do.
+`dcvm reap` exits 69 (`libvirt-unavailable`) and removes nothing while
+libvirt doesn't answer.
+
+The same run also cleans up after commands that were killed (SIGKILL, a
+power cut) half way, but only what dcvm itself wrote, and only when no live
+dcvm command holds the VM:
+
+- a delete that stopped after it marked the VM `deleting`: finished after
+  5 minutes, as a delete;
+- a user's create or restore that never made its VM: the reservation (record,
+  quota and folder) goes after 60 minutes, unless the folder is a symlink or a
+  domain still uses a file in it;
+- the port forwards of a VM that is gone from libvirt: removed once two runs
+  at least 30 minutes apart saw them.
+
+A VM whose delete was interrupted refuses every command of users and admins
+except `delete`, `info` and `ttl` (`denied`, exit 77); `dcvm delete <vm>`
+finishes it at once. Records without a domain, folders without a record and
+domains without a record are only reported, by `dcvm doctor`.
 
 Once a VM's TTL has ended, users and admins can still renew it (`dcvm ttl`),
 look at it (`dcvm info`) or delete it. Commands that work on it through the
