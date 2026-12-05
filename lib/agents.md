@@ -34,9 +34,11 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   `stop`, `backup`, a `create` retry and the other commands on the VM are
   refused with `denied` (77) until you renew it with `dcvm ttl`.
   `exec`, `ssh` and `cp` still reach a running VM until the reaper deletes it.
-- `start`, `restart`, `backup create` (it shuts a running VM down for the
-  copy and starts it again) and `backup restore` return before SSH answers
-  and have no `--wait`. Follow them with `dcvm wait vm1`.
+- `start`, `backup create` (it shuts a running VM down for the copy and
+  starts it again) and `backup restore` return before SSH answers and have
+  no `--wait`. Follow them with `dcvm wait vm1`. `restart` keeps the VM
+  running through the reboot, so `wait` can still answer from the boot
+  before it: use `dcvm stop vm1`, `dcvm start vm1`, then `dcvm wait vm1`.
   `dcvm info vm1 --json` shows the steps in `readiness`: `running`,
   `address`, `ssh`, `cloud_init` (null for ISO VMs and VMs made before 1.0,
   which count as ready once SSH answers) and `ready`.

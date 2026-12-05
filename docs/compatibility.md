@@ -166,7 +166,7 @@ to stderr. Times are Unix seconds; a value dcvm doesn't know is `null`.
 | `running` | bool | `state` is `running` |
 | `address` | bool | The host knows the VM's address (its DHCP lease or static IP; never what the guest reports) |
 | `ssh` | bool | Port 22 at that address sent an `SSH-2.0-` identification line within 3 seconds |
-| `cloud_init` | bool or null | That line ends with ` dcvm-setup-done`, which the last step of dcvm's first-boot setup adds. `false` while a VM made by dcvm 1.0 or later from a cloud image hasn't shown it yet; `null` when dcvm can't know (ISO VMs, VMs made before 1.0, a VM restored under a new name until the marker shows) |
+| `cloud_init` | bool or null | That line ends with ` dcvm-setup-done`, which the last step of dcvm's first-boot setup adds. `false` while a VM made by dcvm 1.0 or later from a cloud image hasn't shown it yet; `null` when dcvm can't know (ISO VMs, VMs made before 1.0, a VM restored from a backup until the marker shows) |
 | `ready` | bool | `running`, `address` and `ssh` are true and `cloud_init` isn't `false` |
 
 The rungs are checked in order: once one is false, the later ones are false

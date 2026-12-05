@@ -81,14 +81,17 @@ Every cloud-image VM gets:
   The line is added only if `sshd -t` accepts it.
 
 `dcvm info` and `dcvm wait` read that banner from the host to tell whether a
-VM is ready. The guest controls those bytes: dcvm reads at most 255 of them
+VM is ready, and so do `dcvm ssh`, `exec` and `cp` once per call, since they
+look the VM up with `dcvm info`. The guest controls those bytes: dcvm reads at most 255 of them
 within 3 seconds, keeps only printable characters and only compares them,
 never prints them. The address comes from host-side records (DHCP lease by
 MAC or static IP), never from the guest agent, and a user can probe only
 their own VM. A guest can fake its own readiness and nothing else; nothing
 on the host acts on it. Each probe leaves a pre-authentication line in the
-guest's SSH log, as `create --wait` does, so an aggressive fail2ban in the
-guest could ban the host's address (`.1`). `dcvm wait` holds no lock: the
+guest's SSH log, as `create --wait` does, and counts as a connection that
+never authenticated, so an aggressive fail2ban or OpenSSH 9.8's
+`PerSourcePenalties` (`noauth`) in the guest could block the host's address
+(`.1`) after many quick `exec` calls. `dcvm wait` holds no lock: the
 reaper and other commands go on, and a VM deleted or recreated under the
 same name while you wait ends it with `not-found` (the VM's UUID and owner
 are checked on every poll), never with the new VM's address.
