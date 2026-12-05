@@ -318,21 +318,25 @@ check_network() {
     report warn "DHCP leases" "$(plural "$stale" "stale lease") (MAC of no VM): --fix releases them"
   fi
 
-  local filters bare="" missing gaps=0 cut="" tables=""
-  filters=$(virsh nwfilter-list 2>/dev/null)
+  local undefined="" bare="" missing gaps=0 cut="" tables="" hung=false unit=libvirtd
   while read -r vm; do
     [ -n "$vm" ] && [ -n "$(vm_network_macs "$vm" "$NETWORK_NAME")" ] || continue
     virsh dumpxml --inactive -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || bare+="${bare:+, }$vm"
   done < <(virsh list --all --name 2>/dev/null)
-  missing=$(isolation_missing)
+  missing=$(isolation_missing) || hung=true
+  $hung || undefined=$(nwfilters_missing dcvm-private dcvm-shared dcvm-mac dcvm-shared-arp) || hung=true
   nwfilter_on_nftables || gaps=$(libvirt_rule_gaps)
   ! ports_left_cut || cut=1
-  if [ -n "$missing" ]; then
+  # libvirt_probe asked the QEMU driver, which still answers; --fix would wait forever on the filter driver.
+  if $hung; then
+    ! systemctl is-enabled --quiet virtqemud.socket 2>/dev/null || unit=virtnwfilterd
+    report fail "libvirt" "its filter driver does not answer (a libvirt deadlock while VMs learn their addresses): sudo systemctl restart $unit; a VM still without network then needs dcvm stop --force and dcvm start"
+  elif [ -n "$missing" ]; then
     report fail "VM isolation" "needs libvirt's clean-traffic filter and ebtables: install $missing, then dcvm doctor --fix"
   elif $FIX && fix_vm_isolation; then
     # Always re-derived with --fix: a filter can be there with parameters from before a change.
     report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
-  elif [ -z "$bare" ] && [ "$gaps" = 0 ] && [ -z "$cut" ] && bridge_filtering_on && vm_filters_defined "$filters" && vm_isolation_table_ok && ! nwfilter_on_nftables && ! libvirt_net_rules_missing; then
+  elif [ -z "$bare" ] && [ "$gaps" = 0 ] && [ -z "$cut" ] && bridge_filtering_on && [ -z "$undefined" ] && vm_isolation_table_ok && ! nwfilter_on_nftables && ! libvirt_net_rules_missing; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
   elif nwfilter_on_nftables && nwfilter_pinned; then
     report fail "VM isolation" "libvirt still filters VMs with nftables, though $DCVM_NWFILTER_CONF says iptables: --fix restarts libvirt and deletes the tables it leaves behind ($(nwfilter_nft_tables | awk '{ printf "%snft delete table %s %s", (NR > 1 ? "; " : ""), $1, $2 }'))"
@@ -470,8 +474,8 @@ libvirt_rule_gaps() {
     while read -r tap mac; do
       # libvirt filters only a port that is up; detached_taps reports the others, which no restart brings back.
       tap_up_on_bridge "$tap" || continue
-      # dcvm-shared has no iptables rules, and a VM learning its address gets its FO- chain only from a lease libvirt restores, so one without would be waited for in vain.
-      { [[ "$f" != *private* ]] || { grep -qxF -- '-A FORWARD -j libvirt-out' <<<"$fwd" && { grep -qE -- "^-A libvirt-out .*--physdev-out $tap .*-g FO-$tap\$" <<<"$out" || ! nwfilter_leased "$vm-$mac"; }; }; } && grep -qE "^Bridge chain: libvirt-[IO]-$tap," <<<"$eb" || {
+      # dcvm-shared has no iptables rules, and a VM learning its address (no lease libvirt restores, as at every boot) has neither its FO- chain nor libvirt's FORWARD jump.
+      { [[ "$f" != *private* ]] || ! nwfilter_leased "$vm-$mac" || { grep -qxF -- '-A FORWARD -j libvirt-out' <<<"$fwd" && grep -qE -- "^-A libvirt-out .*--physdev-out $tap .*-g FO-$tap\$" <<<"$out"; }; } && grep -qE "^Bridge chain: libvirt-[IO]-$tap," <<<"$eb" || {
         n=$((n + 1))
         break
       }
@@ -579,11 +583,6 @@ fix_vm_isolation() {
   setup_vm_isolation || rc=1
   restore_libvirt_rules || rc=1
   [ "$rc" = 0 ] && ! nwfilter_on_nftables
-}
-
-# Whole names: grep -w took dcvm-shared-arp for dcvm-shared.
-vm_filters_defined() {
-  [ "$(awk '$2 ~ /^dcvm-(private|shared|mac|shared-arp)$/' <<<"$1" | wc -l)" -eq 4 ]
 }
 
 # The deleted base file a running VM still has open, if any: after a

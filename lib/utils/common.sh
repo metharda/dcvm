@@ -992,18 +992,20 @@ install_dcvm_services() {
   cat >/etc/systemd/system/datacenter-storage.service <<'EOF' || return 1
 [Unit]
 Description=dcvm storage check and health report
-After=libvirtd.service
+After=libvirtd.service dcvm-boot.service
 
 [Service]
 Type=oneshot
 User=root
+# A hung virsh must not keep the hourly check running, as the next hour's run then never starts.
+TimeoutStartSec=20min
 ExecStart=/usr/local/bin/dcvm storage-cleanup
 ExecStartPost=-/usr/local/bin/dcvm doctor --quiet --fast
 EOF
+  # No Requires=: it started the check at every boot, while the VMs learn their addresses.
   cat >/etc/systemd/system/datacenter-storage.timer <<'EOF' || return 1
 [Unit]
 Description=Run the dcvm storage check hourly
-Requires=datacenter-storage.service
 
 [Timer]
 OnCalendar=hourly
@@ -1098,6 +1100,7 @@ EOF
 dcvm_services_ok() {
   command_exists systemctl || return 0
   grep -qs 'dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
+    grep -qs '^TimeoutStartSec=' /etc/systemd/system/datacenter-storage.service &&
     grep -qs 'dcvm-server.py' /etc/systemd/system/dcvm@.service &&
     grep -qs '^TriggerLimitIntervalSec=0' /etc/systemd/system/dcvm.socket &&
     grep -qs '^TimeoutStartSec=' /etc/systemd/system/dcvm-boot.service &&
@@ -2398,12 +2401,22 @@ refresh_vm_filters() {
   [ "$rc" -eq 0 ] && [[ " $failed " != *" $only "* && $'\n'"$names" == *" $only"$'\n'* ]]
 }
 
+# Listing the filters locks every one at once, in hash order: libvirt >= 8.2 then deadlocks against a filter being applied.
+nwfilters_missing() {
+  local f err
+  for f; do
+    err=$(LC_ALL=C timeout 30 virsh nwfilter-dumpxml -- "$f" 2>&1 >/dev/null) && continue
+    grep -qE 'no nwfilter with matching name|Network filter not found' <<<"$err" || return 1
+    echo "$f"
+  done
+}
+
 # Packages the filters need that are missing: a VM whose filter refers to a missing one can't start.
 isolation_missing() {
-  local m="" filters rc=0
+  local m="" gone rc=0
   # A libvirt that does not answer yet (just restarted) is no missing package: status 1 instead.
-  filters=$(virsh nwfilter-list 2>/dev/null) || rc=1
-  [ "$rc" = 1 ] || grep -qw clean-traffic <<<"$filters" || m+="$(package_for nwfilter) "
+  gone=$(nwfilters_missing clean-traffic) || rc=1
+  [ -z "$gone" ] || m+="$(package_for nwfilter) "
   command_exists ebtables || m+="$(package_for ebtables) "
   printf '%s' "${m% }"
   return $rc
