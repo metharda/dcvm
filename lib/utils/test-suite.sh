@@ -8790,6 +8790,42 @@ test_doctor_reaper_lines() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs; globals are read by doctor.sh
+test_doctor_keeps_forwarded_reservations() {
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/base/config/network"
+  printf '# VM_NAME VM_IP SSH_PORT HTTP_PORT\ngone 10.10.10.7 2230 8090\n' >"$t/base/port-mappings.txt"
+  printf 'VM_NAME="old"\nIP="10.10.10.8"\n' >"$t/base/config/network/old.conf"
+  run_doctor() {
+    (
+      source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+      TERM=dumb FIX=$1 QUIET=false DATACENTER_BASE="$t/base" NETWORK_NAME=datacenter-net
+      virsh() {
+        echo "virsh $*" >>"$t/calls"
+        case "$1" in
+        list) printf '1b4e\n' ;;
+        net-dumpxml) printf "<host mac='52:54:00:00:00:07' ip='10.10.10.7'/>\n<host mac='52:54:00:00:00:08' ip='10.10.10.8'/>\n<host mac='52:54:00:00:00:09' ip='10.10.10.9'/>\n" ;;
+        domiflist) printf ' vnet0   network   datacenter-net   virtio   52:54:00:00:00:01\n' ;;
+        esac
+        return 0
+      }
+      orphan_dhcp_hosts
+    ) 2>&1
+  }
+  out=$(run_doctor false)
+  grep -q 'kept 2 reservations.*port forward or static IP' <<<"$out" && grep -q '1 reservation on datacenter-net' <<<"$out" && r+="report "
+  out=$(run_doctor true)
+  [ "$(grep -c 'net-update' "$t/calls")" = 2 ] && [ "$(grep -c "net-update.*mac='52:54:00:00:00:09'" "$t/calls")" = 2 ] &&
+    grep -q 'removed 1 reservation' <<<"$out" && r+="fix "
+  if [ "$r" = "report fix " ]; then
+    log_test "PASS" "doctor --fix keeps a gone VM's DHCP reservation while a port forward or static IP record names its address (#260)"
+  else
+    log_test "FAIL" "doctor --fix keeps a gone VM's DHCP reservation while a port forward or static IP record names its address (#260)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-400) | $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317,SC1090,SC1091,SC2016 # stubs are called by delete_all_vms
 test_delete_all_libvirt_down() {
   local t r=""
@@ -11974,6 +12010,7 @@ test_common_functions() {
   test_audit_vm_end
   test_server_refuses_deleting
   test_doctor_reaper_lines
+  test_doctor_keeps_forwarded_reservations
   test_delete_all_libvirt_down
   test_vnc_keeps_spice
   test_users_status_console_vnc

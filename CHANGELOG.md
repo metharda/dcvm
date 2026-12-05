@@ -32,7 +32,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - The reaper finishes interrupted deletes and creates and removes their port forwards (#260)
 - `dcvm reap -n` (`--dry-run`) shows what the reaper would delete, finish or release, and changes nothing (#260)
 - The audit log gets one `vm-end` line for each VM that ends, with its owner and the reason: `deleted`, `ttl-expired`, `create-failed` or `orphan-swept` (#260)
-- `dcvm doctor` reports interrupted deletes and creates, VMs on the dcvm network without a record, and DHCP reservations for a MAC no VM has, which `--fix` removes (#260)
+- `dcvm doctor` reports interrupted deletes and creates, VMs on the dcvm network without a record, and DHCP reservations for a MAC no VM has, which `--fix` removes once no port forward or static IP record names their address (#260)
 
 ### Changed
 

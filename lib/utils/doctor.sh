@@ -668,8 +668,12 @@ stale_records() {
 
 # Reservations are read first: one added meanwhile belongs to a domain already defined, which the listing then has.
 orphan_dhcp_hosts() {
-  local hosts uuids uuid out macs="" h mac n=0 orphans=()
+  local hosts uuids uuid out macs="" h mac ip held n=0 kept=0 orphans=()
   hosts=$(virsh net-dumpxml --inactive -- "$NETWORK_NAME" 2>/dev/null | grep -oE "<host [^>]*mac=['\"][^'\"]+['\"][^>]*/>") || return 0
+  held=$(
+    read_port_mappings 2>/dev/null | awk '{ print $2 }'
+    sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "$DATACENTER_BASE"/config/network/*.conf 2>/dev/null
+  )
   uuids=$(virsh list --all --uuid 2>/dev/null) || return 0
   for uuid in $uuids; do
     out=$(virsh domiflist -- "$uuid" 2>/dev/null) || return 0
@@ -677,8 +681,16 @@ orphan_dhcp_hosts() {
   done
   while IFS= read -r h; do
     mac=$(sed -nE "s/.*mac=['\"]([^'\"]+)['\"].*/\1/p" <<<"$h")
-    grep -qxF -- "${mac,,}" <<<"$macs" || orphans+=("$h")
+    grep -qxF -- "${mac,,}" <<<"$macs" && continue
+    ip=$(sed -nE "s/.* ip=['\"]([^'\"]+)['\"].*/\1/p" <<<"$h")
+    # Unreserved, the address a gone VM's forward still leads to goes to the next guest dnsmasq leases.
+    if [ -n "$ip" ] && grep -qxF -- "$ip" <<<"$held"; then
+      kept=$((kept + 1))
+    else
+      orphans+=("$h")
+    fi
   done <<<"$hosts"
+  [ "$kept" -eq 0 ] || report skip "DHCP reservations" "kept $(plural "$kept" reservation) for a MAC no VM has: a port forward or static IP record still names the address (the reaper removes a gone VM's forwards)"
   [ ${#orphans[@]} -gt 0 ] || return 0
   if ! $FIX; then
     report warn "DHCP reservations" "$(plural ${#orphans[@]} reservation) on $NETWORK_NAME for a MAC no VM has: --fix removes them"
