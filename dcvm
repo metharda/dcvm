@@ -53,6 +53,7 @@ show_version() {
   if [ "${1:-}" = --json ]; then
     local list extensions=(
       dry-run
+      relay
       ttl
     )
     list=$(printf ',"%s"' "${extensions[@]}")
@@ -80,6 +81,7 @@ VMs:
   delete <vm> | --all           Delete a VM with its disk, leases and forwards (backups stay)
   info <vm> [--json]            State, IP, login user, owner of one VM
   ssh | exec | cp               Use a VM over SSH with your key (dcvm ssh --help)
+  relay <vm> [port]             A port of your VM on stdin/stdout, for ssh's ProxyCommand
   protect | unprotect <vm>      Refuse delete and restore until unprotected
   share | unshare <vm>          Let other users' VMs connect to a VM, or only yours (default)
   ttl <vm> [2h|off]             Show, renew from now or remove a VM's expiry (--json)
@@ -177,7 +179,7 @@ route_command() {
   info | whoami | protect | unprotect | share | unshare | ttl | reap | user | owner)
     exec "$LIB_DIR/core/access.sh" "$command" "$@"
     ;;
-  ssh | exec | cp)
+  ssh | exec | cp | relay)
     exec "$LIB_DIR/core/connect.sh" "$command" "$@"
     ;;
   doctor)

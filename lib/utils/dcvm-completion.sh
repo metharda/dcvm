@@ -15,6 +15,7 @@ _dcvm_commands() {
     ssh
     exec
     cp
+    relay
     protect
     unprotect
     share
@@ -140,6 +141,11 @@ _dcvm_completion() {
   case "$cmd" in
   info | protect | unprotect | share | unshare | ssh | exec | fix-lock | restore)
     [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "$(_dcvm_vm_list)" -- "$cur"))
+    ;;
+
+  relay)
+    [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "$(_dcvm_vm_list)" -- "$cur"))
+    [[ ${COMP_CWORD} -eq 3 ]] && COMPREPLY=($(compgen -W "22 80 443" -- "$cur"))
     ;;
 
   ttl)
