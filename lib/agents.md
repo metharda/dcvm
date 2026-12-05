@@ -16,15 +16,16 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   an error that names the option, and defaults are used for the rest.
 - `--wait` returns once SSH accepts connections, with `"ready":true`; you can
   log in then, but packages from `-k` may still be installing. This waits for
-  them and fails only if cloud-init itself failed:
+  them (and for the rest of dcvm's first-boot setup):
 
-      dcvm exec vm1 -- 'cloud-init status --wait >/dev/null; s=$?; [ $s -eq 0 ] || [ $s -eq 2 ]'
+      dcvm wait vm1 --json      # exit 0 when ready; the info object, once
 
-  `cloud-init status --wait` exits 2 when it finished with warnings
-  ("degraded", as on every Debian 13 VM), so don't treat 2 as a failure. If
-  SSH doesn't answer within 10 minutes `--wait` exits 1 with `"ready":false`;
-  the VM still exists. A VM that is shut off or crashed makes `--wait` fail
-  at once the same way: start it first.
+  It exits 1 after `--timeout` seconds (default 600, at most 3600) or at
+  once when the VM is shut off or crashed, printing the info object with
+  `"readiness":{...,"ready":false}`; nothing is changed or locked. If SSH
+  doesn't answer within 10 minutes `create --wait` exits 1 with
+  `"ready":false`; the VM still exists. A VM that is shut off or crashed
+  makes `--wait` fail at once the same way: start it first.
 - `--ttl` deletes the VM by itself (`90m`, `2h`, `3d`), so a crashed run leaves
   nothing behind. The reaper runs every 5 minutes and deletes protected VMs
   too. `dcvm ttl vm1 2h` renews it from now, `dcvm ttl vm1 off` removes it (unless
@@ -35,12 +36,10 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   `exec`, `ssh` and `cp` still reach a running VM until the reaper deletes it.
 - `start`, `restart`, `backup create` (it shuts a running VM down for the
   copy and starts it again) and `backup restore` return before SSH answers
-  and have no `--wait`. Wait by retrying `dcvm exec vm1 -- true` until it
-  exits 0; until then it exits 1 (not running, no IP yet) or 255 (SSH not up):
-
-      for i in $(seq 60); do dcvm exec vm1 -- true && break; sleep 10; done
-
-  `dcvm info vm1 --json` shows `state` and `ip`, not whether SSH answers.
+  and have no `--wait`. Follow them with `dcvm wait vm1`.
+  `dcvm info vm1 --json` shows the steps in `readiness`: `running`,
+  `address`, `ssh`, `cloud_init` (null for ISO VMs and VMs made before 1.0,
+  which count as ready once SSH answers) and `ready`.
 - `dcvm exec`, `dcvm ssh` and `dcvm cp` use your own SSH key (`~/.ssh`); dcvm
   creates one if you have none. `exec` joins its arguments into one remote
   command line, so quote it as one string. `cp` of a folder into a folder
@@ -70,14 +69,14 @@ to 30 minutes for SSH. The JSON adds `"display"` (e.g. `vnc://127.0.0.1:1`) and
 ## Read state as JSON
 
     dcvm list --json          # [{"api","name","owner","state","ip","vcpus","memory_mb"}]
-    dcvm info vm1 --json      # adds "user", "protected", "expires", "created", "shared"
+    dcvm info vm1 --json      # adds "user", "protected", "expires", "created", "shared", "readiness"
     dcvm whoami --json
     dcvm version --json       # {"api","version","extensions"}: check "extensions" for a feature
 
 Every JSON object has `"api": 1`. A `--json` command that fails prints
 `{"api":1,"error":{"code":"not-found","message":"..."}}` on stdout instead.
-Only `create`, `create-iso`, `list`, `info`, `delete`, `ttl`, `whoami` and
-`version` print JSON; any other command refuses `--json` (exit 2,
+Only `create`, `create-iso`, `list`, `info`, `wait`, `delete`, `ttl`, `whoami`
+and `version` print JSON; any other command refuses `--json` (exit 2,
 `invalid-argument`) and runs nothing.
 
 ## Other commands you may use on your own VMs
@@ -101,7 +100,8 @@ them):
 
     0    success
     1    failed: no such VM of yours [not-found], name taken [exists], a VM
-         that isn't running, `--wait` timing out or the VM not running [failed]
+         that isn't running, `--wait` or `dcvm wait` timing out or the VM
+         not running [failed]
     2    bad argument or usage [invalid-argument]: fix the command
     69   libvirt is not answering [libvirt-unavailable]
     70   the dcvm service isn't running or failed [service-unavailable,

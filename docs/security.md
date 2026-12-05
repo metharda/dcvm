@@ -74,7 +74,24 @@ Every cloud-image VM gets:
 - an `sshd_config` with `PasswordAuthentication yes` and
   `PubkeyAuthentication yes`;
 - passwordless `sudo` for the VM user (`NOPASSWD:ALL`);
-- `PermitRootLogin yes` and a root password when root access is on.
+- `PermitRootLogin yes` and a root password when root access is on;
+- since 1.0, `VersionAddendum dcvm-setup-done` once first-boot setup has
+  finished, so the SSH banner shows `dcvm-setup-done` to anyone who reaches
+  port 22, port forwards included (the OS version is visible there anyway).
+  The line is added only if `sshd -t` accepts it.
+
+`dcvm info` and `dcvm wait` read that banner from the host to tell whether a
+VM is ready. The guest controls those bytes: dcvm reads at most 255 of them
+within 3 seconds, keeps only printable characters and only compares them,
+never prints them. The address comes from host-side records (DHCP lease by
+MAC or static IP), never from the guest agent, and a user can probe only
+their own VM. A guest can fake its own readiness and nothing else; nothing
+on the host acts on it. Each probe leaves a pre-authentication line in the
+guest's SSH log, as `create --wait` does, so an aggressive fail2ban in the
+guest could ban the host's address (`.1`). `dcvm wait` holds no lock: the
+reaper and other commands go on, and a VM deleted or recreated under the
+same name while you wait ends it with `not-found` (the VM's UUID and owner
+are checked on every poll), never with the new VM's address.
 
 > [!WARNING]
 > **Force mode (`-f`) turns root login on by default**, with the user's

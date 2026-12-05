@@ -241,6 +241,33 @@ done.
 dcvm restart myvm
 ```
 
+### Waiting until a VM is ready
+
+```bash
+dcvm wait myvm                       # up to 10 minutes
+dcvm wait myvm --timeout 120 --json  # the info --json object, once
+dcvm wait myvm && dcvm ssh myvm
+```
+
+`dcvm wait` returns once the VM is running, has an address, answers on SSH
+and, for a VM dcvm made from a cloud image, has finished its first-boot setup
+(packages from `-k`, Tailscale, services). It exits 0 when the VM is ready,
+and 1 when the timeout (1 to 3600 seconds, default 600) runs out or the VM is
+shut off or crashed; then it names what is missing, and `--json` prints the
+VM's `info --json` object with `"ready": false`. It never starts, stops or
+locks the VM, so other commands and the TTL reaper go on meanwhile; a VM
+deleted or replaced while you wait ends the wait with `not-found`. Ctrl-C
+stops it (exit 130).
+
+`dcvm info myvm` shows the same in its Ready row, and `info --json` in
+`readiness`: `running`, `address`, `ssh`, `cloud_init` and `ready`, each true
+or false. `cloud_init` is `null` where dcvm can't tell: ISO VMs, VMs made
+before dcvm 1.0, and a VM restored under a new name until its setup marker
+shows. Such a VM counts as ready once SSH answers. The marker is the text
+`dcvm-setup-done` at the end of the VM's SSH banner, which the last step of
+the first-boot setup adds; anyone who can reach port 22 sees it. See
+[Compatibility](compatibility.md#json-output) for the fields.
+
 ### Connecting to VM Console
 
 ```bash
@@ -483,7 +510,8 @@ ssh ubuntu@<vm-ip>
 ```bash
 dcvm ssh web                           # log in with your own key
 dcvm exec web -- 'uname -a'            # run a command; exits with its status
-dcvm info web --json                   # state, IP, login user, owner
+dcvm info web --json                   # state, IP, login user, owner, readiness
+dcvm wait web                          # until SSH answers and first-boot setup is done
 ```
 
 dcvm finds the address and login user itself and keeps the VMs' host keys in

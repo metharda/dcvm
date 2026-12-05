@@ -77,6 +77,7 @@ or a dcvm admin.
 | `list` | `--json` | user |
 | `status` | | user |
 | `info <vm>` | `--json` | user |
+| `wait <vm>` | `--ready` (the default and only condition), `--timeout <1-3600>` (seconds, default 600), `--json` | user |
 | `start <vm>`, `restart <vm>` | `--all` instead of a name | user |
 | `stop <vm>` | `--all` instead of a name; `--force` (one VM) | user |
 | `console [vm]` | | user |
@@ -147,7 +148,8 @@ to stderr. Times are Unix seconds; a value dcvm doesn't know is `null`.
 | `create --json` | one object per VM | `api`, `name`, `state`, `ip` (string or null), `user`, `expires` (int or null), `ready` (true/false after `--wait`, otherwise null), `display_password` (string or null), `created` (false when an existing VM was returned, see [Retries](#retries)) |
 | `create-iso --json`, `create -o file.iso --json` | object | `api`, `name`, `state`, `ip`, `user` (null without `-u`), `expires`, `ready`, `display` (e.g. `"vnc://127.0.0.1:1"`, or null), `display_password`, `created` |
 | `list --json` | array of objects | `api`, `name`, `owner`, `state`, `ip`, `vcpus` (int), `memory_mb` (int) |
-| `info <vm> --json` | object | `api`, `name`, `state`, `ip`, `user` (login user or null), `owner`, `vcpus`, `memory_mb`, `protected` (bool), `expires`, `created` (int or null), `shared` (bool) |
+| `info <vm> --json` | object | `api`, `name`, `state`, `ip`, `user` (login user or null), `owner`, `vcpus`, `memory_mb`, `protected` (bool), `expires`, `created` (int or null), `shared` (bool), `readiness` (object, see below) |
+| `wait <vm> --json` | object | The `info --json` object, printed once when the wait ends |
 | `delete <vm> --json` | object | `api`, `name`, `deleted` (false when there was no such VM of yours) |
 | `ttl <vm> [...] --json` | object | `api`, `name`, `expires` (int, or null when the VM never expires) |
 | `whoami --json` | object | `api`, `user`, `uid` (int), `role` (`root`, `admin` or `user`) |
@@ -155,6 +157,23 @@ to stderr. Times are Unix seconds; a value dcvm doesn't know is `null`.
 
 `state` is libvirt's domain state as `virsh domstate` prints it (`running`,
 `shut off`, `paused`, ...). `list --json` prints `[]` when there are no VMs.
+
+`readiness` is what dcvm sees at that moment, as
+`{"running","address","ssh","cloud_init","ready"}`:
+
+| Field | Type | True when |
+| :---- | :--- | :-------- |
+| `running` | bool | `state` is `running` |
+| `address` | bool | The host knows the VM's address (its DHCP lease or static IP; never what the guest reports) |
+| `ssh` | bool | Port 22 at that address sent an `SSH-2.0-` identification line within 3 seconds |
+| `cloud_init` | bool or null | That line ends with ` dcvm-setup-done`, which the last step of dcvm's first-boot setup adds. `false` while a VM made by dcvm 1.0 or later from a cloud image hasn't shown it yet; `null` when dcvm can't know (ISO VMs, VMs made before 1.0, a VM restored under a new name until the marker shows) |
+| `ready` | bool | `running`, `address` and `ssh` are true and `cloud_init` isn't `false` |
+
+The rungs are checked in order: once one is false, the later ones are false
+and not probed (`cloud_init` stays `null` for a VM where dcvm can't know). A
+running VM with an address costs one TCP connection to port 22, at most about
+3 seconds. `create --json`'s `ready` keeps its meaning (SSH answered after
+`--wait`).
 
 Every other command has no JSON output: given `--json`, it runs nothing and
 fails with `invalid-argument` (the error object above, exit 2).
@@ -164,6 +183,7 @@ of comparing versions. Later 1.x releases add names; none is removed. 1.0 has:
 
 - `dry-run`: `--dry-run` on network commands
 - `ttl`: `--ttl` and `dcvm ttl`
+- `wait`: `dcvm wait` and `readiness` in `info --json`
 
 ### Failures
 
@@ -177,7 +197,9 @@ its result, and exits with the status for its code:
 Exceptions: `create --wait --json` whose VM was made but didn't answer
 SSH prints its normal object with `"ready": false` and exits 1. Interrupted
 while waiting (Ctrl-C), it prints that same object and exits 130: the VM
-exists, and the object says how to reach it. A create of several VMs in one
+exists, and the object says how to reach it. `wait --json` that times out,
+or whose VM is shut off or crashed, prints the `info --json` object (with
+`"ready": false`) and exits 1. A create of several VMs in one
 command (root and admins) that fails after making some prints their objects
 and exits with the failure's status, without an error object. The message is
 for people and may change; branch on the code.
@@ -189,7 +211,7 @@ for people and may change; branch on the code.
 | Status | Meaning |
 | :----- | :------ |
 | 0 | Success |
-| 1 | Failed (`not-found`, `exists`, `exists-different`, `unsupported`, `failed`), and `--wait` timing out; `doctor --quiet` with problems left |
+| 1 | Failed (`not-found`, `exists`, `exists-different`, `unsupported`, `failed`), and `--wait` or `dcvm wait` timing out (or `dcvm wait` finding the VM shut off or crashed); `doctor --quiet` with problems left |
 | 2 | Invalid argument or usage (`invalid-argument`) |
 | 69 | libvirt is not answering (`libvirt-unavailable`) |
 | 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
@@ -330,7 +352,7 @@ version that not every supported host has:
 | `$DATACENTER_BASE/port-mappings.txt` | `VM_NAME VM_IP SSH_PORT HTTP_PORT`, one line per VM |
 | `$DATACENTER_BASE/backups/<vm>-YYYYMMDD_HHMMSS/` | One backup: `<vm>-disk-<date>.qcow2[.gz]`, `<vm>-config-<date>.xml`, the base build's record, `owner` (UID) |
 | `$DATACENTER_BASE/backups/exports/` | `backup export` archives (`<vm>-<id>.tar.gz` with `manifest.txt`) |
-| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `shared` (`1` or `0`), `spec` and `spec_secret` (see [Retries](#retries)); other keys, such as `source` and `autostart`, are internal |
+| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `shared` (`1` or `0`), `spec` and `spec_secret` (see [Retries](#retries)); other keys, such as `source`, `autostart` and `setup_marker`, are internal |
 | `/var/lib/dcvm/backups/` | Versions `self-update` replaced, for `--revert` |
 | `/etc/dcvm/isolation.nft` | dcvm's nftables tables (`inet dcvm`, `bridge dcvm`) as last loaded, root's only (mode 0600); contents not stable |
 | `/etc/dcvm/isolation.nft.failed` | The last batch nft refused, root's only (mode 0600), removed once a batch loads; contents not stable |
