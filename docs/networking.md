@@ -138,7 +138,10 @@ delete dcvm's nftables tables with their file
 back to 0.
 If the nwfilter package or `ebtables` is missing, the installer,
 `self-update` and `doctor --fix` leave every VM as it is and name the
-packages to install.
+packages to install. They do the same, saying libvirt is not answering,
+while libvirt does not answer; after restarting libvirt, the installer and
+`self-update` first wait up to 5 minutes for it, as a restarted libvirt
+answers only once it applied every VM's filter again.
 
 **Upgrading from 0.9.** `dcvm self-update` puts every existing VM under its
 filter, running VMs included, without a restart. A running guest on DHCP
