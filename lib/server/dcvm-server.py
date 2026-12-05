@@ -41,7 +41,13 @@ USER_GROUP = "dcvm"
 DRY_RUN = False
 ROLE_MAP = {}
 
-DEFAULT_LIMITS = {"vms": 5, "vcpus": 8, "memory_mb": 16384, "disk_gb": 200, "max_ttl": None}
+DEFAULT_LIMITS = {
+    "vms": 5,
+    "vcpus": 8,
+    "memory_mb": 16384,
+    "disk_gb": 200,
+    "max_ttl": None,
+}
 
 # virsh reads a domain argument as an ID, then a UUID (32 hex digits, dashes anywhere), before a name, even after --.
 NAME = re.compile(r"^(?![0-9]+\Z)(?!(-*[0-9A-Fa-f]){32}-*\Z)[A-Za-z0-9_][A-Za-z0-9_-]{2,63}\Z")
@@ -520,7 +526,15 @@ def decide_user(ctx, argv):
     if cmd == "backup" and plain[:1] == ["delete"] and "--all" in plain:
         raise Denied("'backup delete --all' needs a dcvm admin")
     # Any other command would run and answer in text, which a --json caller can't read.
-    if json_flag and cmd in COMMANDS and cmd not in ("create", "create-iso", "list", "info", "delete", "ttl", "whoami"):
+    if json_flag and cmd in COMMANDS and cmd not in (
+        "create",
+        "create-iso",
+        "list",
+        "info",
+        "delete",
+        "ttl",
+        "whoami",
+    ):
         name = cmd
         for a in plain:
             if a not in SUBCOMMANDS.get(name, ()):
@@ -627,9 +641,39 @@ def decide_user(ctx, argv):
 
 
 # Every command the dcvm script routes, so a typo is told apart from an admin's command.
-COMMANDS = {"create", "create-iso", "delete", "list", "status", "start", "stop", "restart", "console", "network",
-            "backup", "restore", "storage", "storage-cleanup", "template", "mirror", "fix-lock", "info", "whoami",
-            "protect", "unprotect", "share", "unshare", "ttl", "reap", "user", "owner", "doctor", "self-update", "update", "uninstall"}
+COMMANDS = {
+    "create",
+    "create-iso",
+    "delete",
+    "list",
+    "status",
+    "start",
+    "stop",
+    "restart",
+    "console",
+    "network",
+    "backup",
+    "restore",
+    "storage",
+    "storage-cleanup",
+    "template",
+    "mirror",
+    "fix-lock",
+    "info",
+    "whoami",
+    "protect",
+    "unprotect",
+    "share",
+    "unshare",
+    "ttl",
+    "reap",
+    "user",
+    "owner",
+    "doctor",
+    "self-update",
+    "update",
+    "uninstall",
+}
 TEMPLATE_SUBS = {"list", "check", "best", "download", "status", "verify"}
 SUBCOMMANDS = {
     "network": {"show", "info", "status", "start", "stop", "restart", "leases", "bridge", "ip-forwarding", "ipfwd",
