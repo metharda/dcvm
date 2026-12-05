@@ -258,6 +258,22 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
   seeds are created that way, never readable by others even for a moment.
 - **Limits.** Quotas cap each user's VMs, vCPUs, memory and disk
   (`/etc/dcvm/limits.conf`).
+- **Relay.** `dcvm relay` lets a user reach any port of their own VM without
+  a host shell: the root service checks the owner (a VM shared with them, or
+  another user's, answers like a missing one), takes the address only from
+  host records (the DHCP lease by MAC or the static IP, never the guest
+  agent; an address another VM also holds is refused, and only the VM
+  network's `.2`-`.254` are dialled, never the host), and copies the bytes
+  without reading them. It checks the owner again every 15 seconds, so
+  `dcvm owner`, `dcvm user remove` and a delete end an open relay. Relays are
+  capped per user (`relays`, 8) and at 32 for the host, so they can't use up
+  the socket's 64 connections, and dead peers are dropped by TCP keepalive.
+  A terminal on stdout is refused, since the guest could write escape
+  sequences to it. Anyone with a shell on the host reaches the VMs anyway
+  (see the limits under [Isolation between VMs](#isolation-between-vms));
+  the relay gives the same reach to an account without one, for its own
+  VMs only. Root's own relays don't go through the service and aren't
+  audited.
 - **Audit.** Every request is logged with its caller and decision
   (`/var/log/dcvm/audit.log`). It and dcvm's other logs that name VMs
   (`/var/log/dcvm-backup.log`, `dcvm-reaper.log`, `datacenter-storage.log`,

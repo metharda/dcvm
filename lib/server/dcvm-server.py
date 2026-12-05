@@ -29,6 +29,10 @@ MAX_PER_UID = 8
 MAX_PENDING = 1024 * 1024
 WRITE_TIMEOUT = 5
 CANCEL_GRACE = 30
+RELAY_HOST_MAX = 32
+RELAY_RECHECK = 15
+RELAY_BUF = 64 * 1024
+RELAY_CONNECT_TIMEOUT = 10
 
 DCVM = "/usr/local/bin/dcvm"
 CONFIG = "/etc/dcvm-install.conf"
@@ -41,7 +45,14 @@ USER_GROUP = "dcvm"
 DRY_RUN = False
 ROLE_MAP = {}
 
-DEFAULT_LIMITS = {"vms": 5, "vcpus": 8, "memory_mb": 16384, "disk_gb": 200, "max_ttl": None}
+DEFAULT_LIMITS = {
+    "vms": 5,
+    "vcpus": 8,
+    "memory_mb": 16384,
+    "disk_gb": 200,
+    "relays": 8,
+    "max_ttl": None,
+}
 
 # virsh reads a domain argument as an ID, then a UUID (32 hex digits, dashes anywhere), before a name, even after --.
 NAME = re.compile(r"^(?![0-9]+\Z)(?!(-*[0-9A-Fa-f]){32}-*\Z)[A-Za-z0-9_][A-Za-z0-9_-]{2,63}\Z")
@@ -520,7 +531,15 @@ def decide_user(ctx, argv):
     if cmd == "backup" and plain[:1] == ["delete"] and "--all" in plain:
         raise Denied("'backup delete --all' needs a dcvm admin")
     # Any other command would run and answer in text, which a --json caller can't read.
-    if json_flag and cmd in COMMANDS and cmd not in ("create", "create-iso", "list", "info", "delete", "ttl", "whoami"):
+    if json_flag and cmd in COMMANDS and cmd not in (
+        "create",
+        "create-iso",
+        "list",
+        "info",
+        "delete",
+        "ttl",
+        "whoami",
+    ):
         name = cmd
         for a in plain:
             if a not in SUBCOMMANDS.get(name, ()):
@@ -555,6 +574,8 @@ def decide_user(ctx, argv):
         elif plain:
             raise Denied("console takes one VM", "invalid-argument")
         return argv
+    if cmd == "relay":
+        return decide_relay(ctx, argv)
     if cmd == "create":
         ctx["interactive"] = True
         return ["create"] + parse_create(ctx, args, iso_mode=False)
@@ -627,9 +648,40 @@ def decide_user(ctx, argv):
 
 
 # Every command the dcvm script routes, so a typo is told apart from an admin's command.
-COMMANDS = {"create", "create-iso", "delete", "list", "status", "start", "stop", "restart", "console", "network",
-            "backup", "restore", "storage", "storage-cleanup", "template", "mirror", "fix-lock", "info", "whoami",
-            "protect", "unprotect", "share", "unshare", "ttl", "reap", "user", "owner", "doctor", "self-update", "update", "uninstall"}
+COMMANDS = {
+    "create",
+    "create-iso",
+    "delete",
+    "list",
+    "status",
+    "start",
+    "stop",
+    "restart",
+    "console",
+    "relay",
+    "network",
+    "backup",
+    "restore",
+    "storage",
+    "storage-cleanup",
+    "template",
+    "mirror",
+    "fix-lock",
+    "info",
+    "whoami",
+    "protect",
+    "unprotect",
+    "share",
+    "unshare",
+    "ttl",
+    "reap",
+    "user",
+    "owner",
+    "doctor",
+    "self-update",
+    "update",
+    "uninstall",
+}
 TEMPLATE_SUBS = {"list", "check", "best", "download", "status", "verify"}
 SUBCOMMANDS = {
     "network": {"show", "info", "status", "start", "stop", "restart", "leases", "bridge", "ip-forwarding", "ipfwd",
@@ -650,6 +702,7 @@ USAGE = {
     "share": "dcvm share <vm>",
     "unshare": "dcvm unshare <vm>",
     "ttl": "dcvm ttl <vm> [<90m|2h|3d>|off] [--json]",
+    "relay": "dcvm relay <vm> [port]",
     "fix-lock": "dcvm fix-lock <vm> [--verbose]",
     "network ports add": "dcvm network ports add <vm> [--dry-run]",
     "network ports remove": "dcvm network ports remove <vm> [--dry-run]",
@@ -910,7 +963,7 @@ def clip(text, n=200):
     return text if len(text) <= n else "%s…(%d bytes)" % (text[:n], len(text.encode(errors="replace")))
 
 
-def audit(ctx, argv, decision, rc=None, reason=None, started=None):
+def audit(ctx, argv, decision, rc=None, reason=None, started=None, extra=None):
     shown = "<malformed>"
     if isinstance(argv, list):
         shown = [clip(a) for a in redact(argv[:64])] + (["…(%d more)" % (len(argv) - 64)] if len(argv) > 64 else [])
@@ -923,6 +976,7 @@ def audit(ctx, argv, decision, rc=None, reason=None, started=None):
         rec["reason"] = clip(redact_text(reason, argv) if isinstance(argv, list) else reason)
     if started:
         rec["seconds"] = round(time.time() - started, 1)
+    rec.update(extra or {})
     line = json.dumps(rec, ensure_ascii=True)
     try:
         os.makedirs(os.path.dirname(AUDIT), mode=0o750, exist_ok=True)
@@ -1243,11 +1297,14 @@ def handle(conn):
             final = decide_user(ctx, argv)
         else:
             final = admin_argv(ctx, argv)
-        # Logged before the module runs, so a request killed midway still leaves a trace.
-        audit(ctx, argv, "start")
-        rc = execute(ctx, conn, final, req, fdmap)
-        audit(ctx, argv, "allow", rc=rc, started=started)
-        send(conn, {"v": PROTOCOL, "exit": rc})
+        if final[:1] == ["relay"]:
+            rc = relay(ctx, conn, final, req, fdmap)
+        else:
+            # Logged before the module runs, so a request killed midway still leaves a trace.
+            audit(ctx, argv, "start")
+            rc = execute(ctx, conn, final, req, fdmap)
+        audit(ctx, argv, "allow", rc=rc, started=started, extra=ctx.get("relay_end"))
+        send(conn, dict({"v": PROTOCOL, "exit": rc}, **ctx.get("relay_error", {})))
     except Absent as e:
         out = fdmap_get(req, files, "stdout")
         rc = 0
@@ -1272,6 +1329,8 @@ def fdmap_get(req, files, name):
 
 
 def admin_argv(ctx, argv):
+    if argv[:1] == ["relay"]:
+        return decide_relay(ctx, argv)
     final = list(argv)
     for i, a in enumerate(final):
         if a.startswith("fd:"):
@@ -1475,8 +1534,226 @@ def write_pubkey(ctx, req):
     ctx["pubkey_file"] = path
 
 
+def decide_relay(ctx, argv):
+    args = argv[1:]
+    if "--json" in args:
+        raise Denied("dcvm relay has no --json output", "invalid-argument")
+    if not 1 <= len(args) <= 2 or any(a.startswith("-") for a in args):
+        raise Denied("usage: %s" % USAGE["relay"], "invalid-argument")
+    port = args[1] if len(args) == 2 else "22"
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", port) or int(port) > 65535:
+        raise Denied("the port must be a number from 1 to 65535: %s" % port, "invalid-argument")
+    if ctx["role"] == "user":
+        own_vm(ctx, args[0])
+    elif not NAME.match(args[0]) or args[0] in RESERVED:
+        raise Denied("invalid VM name: %s" % args[0], "invalid-argument")
+    ctx["vm"] = args[0]
+    return ["relay", args[0], port]
+
+
+def free_slot(prefix, n):
+    d = os.path.join(RUN, "relay")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    for i in range(n):
+        fd = os.open(os.path.join(d, "%s-%d" % (prefix, i)), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            os.close(fd)
+    return None
+
+
+def take_relay_slot(ctx):
+    held = []
+    if ctx["role"] == "user":
+        n = limits_for(ctx["user"])["relays"]
+        held.append(free_slot(str(ctx["uid"]), n))
+        if held[-1] is None:
+            raise Denied("you already have %d relays open (relays in %s); close one first" % (n, LIMITS), "busy")
+    # At most half of the socket's 64 connections, so commands always get through.
+    held.append(free_slot("host", RELAY_HOST_MAX))
+    if held[-1] is None:
+        for fd in held[:-1]:
+            os.close(fd)
+        raise Denied("the host already has %d relays open; try again later" % RELAY_HOST_MAX, "busy")
+    return held
+
+
+def relay_allowed(ctx, first, now):
+    if role_of(ctx["uid"]) is None:
+        return False
+    if first is None:
+        return ctx["role"] != "user"
+    if now is None or now.get("state") == "deleting" or now.get("created") != first.get("created"):
+        return False
+    return ctx["role"] != "user" or now.get("owner_uid") == str(ctx["uid"])
+
+
+def relay_address(ctx, req, vm, port):
+    env = module_env(ctx, req)
+    env["DCVM_RELAY_RESOLVE"] = "1"
+    env["DCVM_ERROR_FILE"] = errfile = os.path.join(RUN, "relay-error-%d" % os.getpid())
+    os.close(os.open(errfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600))
+    try:
+        r = subprocess.run([DCVM, "relay", vm, str(port)], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=30)
+        with open(errfile) as f:
+            code, msg = (f.read().splitlines() + ["", ""])[:2]
+    except subprocess.TimeoutExpired:
+        raise Denied("finding the address of %s took over 30 seconds; try again" % vm, "failed")
+    finally:
+        os.unlink(errfile)
+    if r.returncode != 0:
+        if code not in EXIT:
+            code = {2: "invalid-argument", 69: "libvirt-unavailable", 75: "busy", 77: "denied"}.get(r.returncode, "failed")
+        lines = r.stderr.decode(errors="replace").strip().splitlines()
+        raise Denied(msg or (lines[-1] if lines else "could not find the address of %s" % vm), code)
+    ip = r.stdout.decode(errors="replace").strip()
+    subnet = read_config().get("NETWORK_SUBNET") or "10.10.10"
+    host = ip[len(subnet) + 1:] if ip.startswith(subnet + ".") else ""
+    # Never the host itself or anything off the VM network, whatever the records say.
+    if not IPV4.match(ip) or not re.fullmatch(r"[0-9]{1,3}", host) or not 2 <= int(host) <= 254:
+        raise Denied("%s has no usable address (%s)" % (vm, clip(ip, 40)), "failed")
+    return ip
+
+
+def relay_connect(vm, ip, port):
+    try:
+        sock = socket.create_connection((ip, port), RELAY_CONNECT_TIMEOUT)
+    except socket.timeout:
+        raise Denied("%s did not answer on port %d within %d seconds" % (vm, port, RELAY_CONNECT_TIMEOUT), "failed")
+    except OSError as e:
+        raise Denied("cannot connect to port %d of %s: %s" % (port, vm, e.strerror or e), "failed")
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    for opt, value in (("TCP_KEEPIDLE", 60), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 6)):
+        sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), value)
+    return sock
+
+
+def splice(sock, fin, fout, conn=None, allowed=None):
+    """Copies fin to the VM and the VM to fout: (bytes up, bytes down, how it ended, exit status)."""
+    sock.setblocking(False)
+    up, down, sent, got = bytearray(), bytearray(), 0, 0
+    reading, tcp_open, half_closed = True, True, False
+    next_check = time.monotonic() + RELAY_RECHECK
+    while tcp_open or down:
+        if allowed is not None and time.monotonic() >= next_check:
+            if not allowed():
+                return sent, got, "revoked", 1
+            next_check = time.monotonic() + RELAY_RECHECK
+        if not reading and not up and not half_closed and tcp_open:
+            half_closed = True
+            try:
+                sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        # Once the VM has closed, only what it sent is left to deliver.
+        reads = [fd for fd, want in ((fin, tcp_open and reading and len(up) < RELAY_BUF), (sock, tcp_open and len(down) < RELAY_BUF),
+                                     (conn, conn is not None)) if want]
+        writes = ([sock] if up and tcp_open else []) + ([fout] if down else [])
+        ready, writable, _ = select.select(reads, writes, [], None if allowed is None else max(0, next_check - time.monotonic()))
+        if conn is not None and conn in ready:
+            try:
+                gone = not conn.recv(64)
+            except OSError:
+                gone = True
+            if gone:
+                return sent, got, "client-closed", 130
+        if fin in ready:
+            try:
+                data = os.read(fin, RELAY_BUF - len(up))
+            except BlockingIOError:
+                # The caller may have set O_NONBLOCK on its own stdin; that is no end of input.
+                data = None
+            except OSError:
+                data = b""
+            if data is not None:
+                up += data
+                reading = bool(data)
+        if sock in ready:
+            try:
+                data = sock.recv(RELAY_BUF - len(down))
+            except BlockingIOError:
+                data = None
+            except OSError:
+                return sent, got, "error", 1
+            if data == b"":
+                tcp_open = False
+            elif data:
+                down += data
+        if up and sock in writable:
+            try:
+                n = sock.send(up)
+            except BlockingIOError:
+                n = 0
+            except OSError:
+                return sent, got, "error", 1
+            del up[:n]
+            sent += n
+        if down and fout in writable:
+            n = write_some(fout, down)
+            if n is None:
+                # Like a local command killed by SIGPIPE when its reader went away.
+                return sent, got, "client-closed", 141 if WRITE_ERRNO == errno.EPIPE else 1
+            del down[:n]
+            got += n
+    return sent, got, "vm-closed", 0
+
+
+def relay(ctx, conn, argv, req, fds):
+    vm, port = argv[1], int(argv[2])
+    fin, fout = fds.get("stdin"), fds.get("stdout")
+    if fin is None or fout is None:
+        raise Denied("relay copies between your stdin and stdout; pass both", "invalid-argument")
+    # A guest could write escape sequences to the caller's terminal.
+    if os.isatty(fout):
+        raise Denied("relay writes the VM's raw bytes to stdout, which is a terminal: use it as an ssh ProxyCommand "
+                     "or pipe it to a program", "invalid-argument")
+    ctx["relay_slots"] = take_relay_slot(ctx)
+    # The command slot goes back, so open relays never hold up the user's other commands.
+    if ctx.get("slot") is not None:
+        os.close(ctx.pop("slot"))
+    # Held across resolve and connect, so a delete can't hand the address to another VM in between.
+    held = lock("vm-" + vm)
+    try:
+        first = registry_read(vm)
+        if not relay_allowed(ctx, first, first):
+            raise Denied("you have no VM named %s" % vm, "not-found")
+        ip = relay_address(ctx, req, vm, port)
+        sock = relay_connect(vm, ip, port)
+    finally:
+        os.close(held)
+    audit(ctx, req.get("argv"), "start", extra={"ip": ip, "port": port})
+    sent, got, end, rc = splice(sock, fin, fout, conn, lambda: relay_allowed(ctx, first, registry_read(vm)))
+    sock.close()
+    ctx["relay_end"] = {"bytes_up": sent, "bytes_down": got, "end": end}
+    if end in ("revoked", "error"):
+        code, msg = ("not-found", "you have no VM named %s any more; the relay ended" % vm) if end == "revoked" \
+            else ("failed", "the connection to port %d of %s broke" % (port, vm))
+        ctx["relay_error"] = {"code": code, "error": msg, "show": not say(fds.get("stderr"), msg, req)}
+    return rc
+
+
+def splice_main(args):
+    if len(args) != 2 or not IPV4.match(args[0]) or not re.fullmatch(r"[1-9][0-9]{0,4}", args[1]) or int(args[1]) > 65535:
+        say(2, "usage: dcvm-server.py --splice <ip> <port>", {})
+        return 2
+    try:
+        sock = relay_connect(args[0], args[0], int(args[1]))
+    except Denied as e:
+        say(2, str(e), {})
+        return EXIT[e.code]
+    rc = splice(sock, 0, 1)[3]
+    if rc == 1:
+        say(2, "the connection to port %s of %s broke" % (args[1], args[0]), {})
+    return rc
+
+
 def main(args):
     global DRY_RUN, STATE, RUN, AUDIT, LIMITS, CONFIG, DCVM
+    if args[:1] == ["--splice"]:
+        sys.exit(splice_main(args[1:]))
     if args[:1] == ["--listen"]:
         path, opts = args[1], args[2:]
         while opts:

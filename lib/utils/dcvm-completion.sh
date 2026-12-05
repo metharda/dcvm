@@ -1,7 +1,45 @@
 #!/usr/bin/env bash
 
 _dcvm_commands() {
-  echo "create create-iso delete list status info start stop restart console ssh exec cp protect unprotect share unshare ttl network backup restore template storage doctor fix-lock user owner whoami reap self-update update uninstall version -v help"
+  local commands=(
+    create
+    create-iso
+    delete
+    list
+    status
+    info
+    start
+    stop
+    restart
+    console
+    ssh
+    exec
+    cp
+    relay
+    protect
+    unprotect
+    share
+    unshare
+    ttl
+    network
+    backup
+    restore
+    template
+    storage
+    doctor
+    fix-lock
+    user
+    owner
+    whoami
+    reap
+    self-update
+    update
+    uninstall
+    version
+    -v
+    help
+  )
+  echo "${commands[*]}"
 }
 
 # dcvm's own VMs, as the caller may see them (other libvirt domains and other users' VMs are left out).
@@ -103,6 +141,11 @@ _dcvm_completion() {
   case "$cmd" in
   info | protect | unprotect | share | unshare | ssh | exec | fix-lock | restore)
     [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "$(_dcvm_vm_list)" -- "$cur"))
+    ;;
+
+  relay)
+    [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "$(_dcvm_vm_list)" -- "$cur"))
+    [[ ${COMP_CWORD} -eq 3 ]] && COMPREPLY=($(compgen -W "22 80 443" -- "$cur"))
     ;;
 
   ttl)

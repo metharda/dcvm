@@ -8390,6 +8390,377 @@ PY
   rm -rf "$t"
 }
 
+test_relay_server() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "dcvm relay through the socket server (python3 not installed)"
+    return
+  fi
+  local t out r="" w want="echo half-close audit foreign usage pty caps slot-freed cap-75 owner-change deleted deleting recreated left-group refused client-gone resolver-checks root-splice "
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms"
+  printf 'NETWORK_SUBNET="10.10.10"\n' >"$t/conf"
+  : >"$t/limits"
+  out=$(
+    timeout 180 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, json, os, select, socket, struct, subprocess, sys, threading, time
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+me = os.getuid()
+s.ROLE_MAP[me] = "user"
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+s.RELAY_RECHECK = 0.2
+real_address, s.relay_address = s.relay_address, lambda ctx, req, vm, port: "127.0.0.1"
+def mine(vm, owner=me):
+    with open(t + "/h/vms/" + vm, "w") as f:
+        f.write("owner_uid=%d\nowner=u\ncreated=100\n" % owner)
+mine("web")
+mine("other", 9999)
+srv = socket.socket()
+srv.bind(("127.0.0.1", 0))
+srv.listen(16)
+port = srv.getsockname()[1]
+eofs = []
+def echo(c):
+    while True:
+        d = c.recv(65536)
+        if not d:
+            break
+        c.sendall(d)
+    eofs.append(1)
+    c.close()
+def serve():
+    while True:
+        threading.Thread(target=echo, args=(srv.accept()[0],), daemon=True).start()
+threading.Thread(target=serve, daemon=True).start()
+def start(argv, fin, fout, ferr, drop=()):
+    a, b = socket.socketpair()
+    payload = json.dumps({"v": 2, "argv": argv, "stdin": 0, "stdout": 1, "stderr": 2}).encode()
+    b.sendmsg([struct.pack(">I", len(payload)) + payload], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("3i", fin, fout, ferr))])
+    pid = os.fork()
+    if pid == 0:
+        b.close()
+        for fd in drop:
+            os.close(fd)
+        try:
+            s.handle(a)
+        finally:
+            os._exit(0)
+    a.close()
+    return pid, b
+def answer(pid, b, timeout=10):
+    b.settimeout(timeout)
+    data = b""
+    try:
+        while len(data) < 4 or len(data) < 4 + struct.unpack(">I", data[:4])[0]:
+            chunk = b.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    except socket.timeout:
+        pass
+    for _ in range(100):
+        if os.waitpid(pid, os.WNOHANG)[0]:
+            break
+        time.sleep(0.1)
+    return json.loads(data[4:]) if len(data) > 4 else {}
+def drain(fd, timeout=10):
+    out, end = b"", time.monotonic() + timeout
+    while time.monotonic() < end and select.select([fd], [], [], end - time.monotonic())[0]:
+        d = os.read(fd, 65536)
+        if not d:
+            break
+        out += d
+    return out
+def audits():
+    with open(s.AUDIT) as f:
+        return [json.loads(l) for l in f if l.strip()]
+def quick(argv, stdout=None):
+    r, w = os.pipe()
+    er, ew = os.pipe()
+    pid, b = start(argv, r, stdout if stdout is not None else w, ew, drop=(er,))
+    for fd in (r, w, ew):
+        os.close(fd)
+    resp = answer(pid, b)
+    resp["stderr"] = drain(er, 2).decode(errors="replace")
+    os.close(er)
+    return resp
+def held_open(vm="web"):
+    r0, w0 = os.pipe()
+    r1, w1 = os.pipe()
+    r2, w2 = os.pipe()
+    pid, b = start(["relay", vm, str(port)], r0, w1, w2, drop=(w0, r1, r2))
+    for fd in (r0, w1, w2):
+        os.close(fd)
+    os.write(w0, b"ping")
+    up = drain_n(r1, 4)
+    return pid, b, w0, r1, r2, up == b"ping"
+def drain_n(fd, n, timeout=10):
+    out, end = b"", time.monotonic() + timeout
+    while len(out) < n and time.monotonic() < end and select.select([fd], [], [], end - time.monotonic())[0]:
+        d = os.read(fd, n - len(out))
+        if not d:
+            break
+        out += d
+    return out
+
+r0, w0 = os.pipe()
+r1, w1 = os.pipe()
+r2, w2 = os.pipe()
+pid, b = start(["relay", "web", str(port)], r0, w1, w2, drop=(w0, r1, r2))
+for fd in (r0, w1, w2):
+    os.close(fd)
+os.write(w0, b"hello relay" * 10000)
+os.close(w0)
+got = drain(r1)
+resp = answer(pid, b)
+if got == b"hello relay" * 10000 and resp.get("exit") == 0 and "code" not in resp:
+    print("echo")
+if eofs:
+    print("half-close")
+recs = audits()
+if [x.get("port") for x in recs if x["decision"] == "start"] == [port] and recs[-1]["decision"] == "allow" and \
+        recs[-1].get("bytes_up") == 110000 and recs[-1].get("bytes_down") == 110000 and recs[-1].get("end") == "vm-closed" and \
+        recs[-1].get("exit") == 0 and [x.get("ip") for x in recs if x["decision"] == "start"] == ["127.0.0.1"]:
+    print("audit")
+
+foreign, missing = quick(["relay", "other"]), quick(["relay", "nope"])
+if foreign.get("exit") == missing.get("exit") == 1 and foreign.get("code") == missing.get("code") == "not-found" and \
+        foreign["stderr"].replace("other", "X") == missing["stderr"].replace("nope", "X") and "you have no VM named other" in foreign["stderr"]:
+    print("foreign")
+user = lambda: {"uid": me, "user": "u", "role": "user", "origin": "agent", "files": {}}
+adm = lambda: {"uid": me, "user": "a", "role": "admin", "origin": "agent", "files": {}}
+def code(f, ctx, argv):
+    try:
+        f(ctx, argv)
+        return "allowed"
+    except s.Denied as e:
+        return e.code
+bad = [["relay", "web", "--json"], ["relay", "web", "0"], ["relay", "web", "65536"], ["relay", "web", "022"], ["relay", "web", "x"],
+       ["relay"], ["relay", "web", "22", "1"], ["relay", "a;id"], ["relay", "-p", "22"]]
+if all(code(s.decide_user, user(), a) == "invalid-argument" for a in bad) and \
+        all(code(s.admin_argv, adm(), a) == "invalid-argument" for a in bad) and \
+        s.decide_user(user(), ["relay", "web"]) == ["relay", "web", "22"] and s.admin_argv(adm(), ["relay", "other", "65535"]) == ["relay", "other", "65535"] and \
+        quick(["relay", "web", "--json"]).get("exit") == 2:
+    print("usage")
+master, slave = os.openpty()
+resp = quick(["relay", "web", str(port)], stdout=slave)
+if resp.get("exit") == 2 and resp.get("code") == "invalid-argument" and "terminal" in resp["stderr"]:
+    print("pty")
+os.close(slave)
+os.close(master)
+
+with open(s.LIMITS, "w") as f:
+    f.write("relays=1\n")
+one = s.take_relay_slot(user())
+try:
+    s.take_relay_slot(user())
+    second = "allowed"
+except s.Denied as e:
+    second = e.code
+for fd in one:
+    os.close(fd)
+s.RELAY_HOST_MAX = 2
+hosts = s.take_relay_slot(adm()) + s.take_relay_slot(adm())
+try:
+    s.take_relay_slot(adm())
+    third = "allowed"
+except s.Denied as e:
+    third = e.code
+for fd in hosts:
+    os.close(fd)
+s.RELAY_HOST_MAX = 32
+if second == "busy" and third == "busy" and len(one) == 2 and len(hosts) == 2:
+    print("caps")
+
+pid, b, w0, r1, r2, ok = held_open()
+slots = []
+try:
+    slots = [s.take_slot(me) for _ in range(s.MAX_PER_UID)]
+    print("slot-freed" if ok else "not-open")
+except s.Denied:
+    pass
+for fd in slots:
+    os.close(fd)
+if quick(["relay", "web", str(port)]).get("exit") == 75:
+    print("cap-75")
+with open(t + "/limits", "w") as f:
+    f.write("")
+mine("web", 9999)
+t0, resp = time.monotonic(), answer(pid, b)
+if resp.get("exit") == 1 and resp.get("code") == "not-found" and time.monotonic() - t0 < 5 and b"no VM named web" in drain(r2, 2) and \
+        audits()[-1].get("end") == "revoked":
+    print("owner-change")
+for fd in (w0, r1, r2):
+    os.close(fd)
+mine("web")
+pid, b, w0, r1, r2, ok = held_open()
+os.unlink(t + "/h/vms/web")
+resp = answer(pid, b)
+if ok and resp.get("exit") == 1 and resp.get("code") == "not-found":
+    print("deleted")
+for fd in (w0, r1, r2):
+    os.close(fd)
+mine("web")
+def revoked(change):
+    pid, b, w0, r1, r2, ok = held_open()
+    change()
+    resp = answer(pid, b)
+    for fd in (w0, r1, r2):
+        os.close(fd)
+    mine("web")
+    return ok and resp.get("exit") == 1 and resp.get("code") == "not-found" and audits()[-1].get("end") == "revoked"
+def deleting():
+    with open(t + "/h/vms/web", "a") as f:
+        f.write("state=deleting\n")
+def recreated():
+    with open(t + "/h/vms/web", "w") as f:
+        f.write("owner_uid=%d\nowner=u\ncreated=101\n" % me)
+# The relay runs in a forked child, so the role change has to reach it through a file.
+real_role, s.role_of = s.role_of, lambda uid: None if os.path.exists(t + "/left") else real_role(uid)
+for name, change in (("deleting", deleting), ("recreated", recreated), ("left-group", lambda: open(t + "/left", "w").close())):
+    if revoked(change):
+        print(name)
+os.unlink(t + "/left")
+s.role_of = real_role
+closed = socket.socket()
+closed.bind(("127.0.0.1", 0))
+dead = closed.getsockname()[1]
+closed.close()
+resp = quick(["relay", "web", str(dead)])
+if resp.get("exit") == 1 and resp.get("code") == "failed" and "cannot connect" in resp["stderr"]:
+    print("refused")
+pid, b, w0, r1, r2, ok = held_open()
+b.close()
+for _ in range(50):
+    done = os.waitpid(pid, os.WNOHANG)[0]
+    if done:
+        break
+    time.sleep(0.1)
+if ok and done and audits()[-1].get("end") == "client-closed":
+    print("client-gone")
+for fd in (w0, r1, r2):
+    os.close(fd)
+
+os.makedirs(s.RUN, exist_ok=True)
+fake = t + "/fake-dcvm"
+s.DCVM = fake
+def resolve(script):
+    with open(fake, "w") as f:
+        f.write("#!/bin/sh\necho \"$* $DCVM_RELAY_RESOLVE $DCVM_CALLER_ROLE\" >>%s/calls\n%s\n" % (t, script))
+    os.chmod(fake, 0o755)
+    try:
+        return real_address(dict(user(), vm="web"), {}, "web", 22)
+    except s.Denied as e:
+        return "%s: %s" % (e.code, e)
+res = [resolve("echo 10.10.10.5"), resolve("echo 10.10.10.1"), resolve("echo 127.0.0.1"), resolve("echo 10.10.100.5"),
+       resolve("printf 'not-found\\nyou have no VM named web\\n' >\"$DCVM_ERROR_FILE\"; exit 1"), resolve("exit 69"),
+       resolve("echo boom >&2; exit 1")]
+with open(t + "/calls") as f:
+    calls = f.read().splitlines()
+if res[0] == "10.10.10.5" and all(x.startswith("failed:") for x in res[1:4]) and res[4] == "not-found: you have no VM named web" and \
+        res[5].startswith("libvirt-unavailable") and res[6] == "failed: boom" and calls[0] == "relay web 22 1 user" and \
+        not [f for f in os.listdir(s.RUN) if f.startswith("relay-error")]:
+    print("resolver-checks")
+srvpy = os.path.join(sys.argv[1], "dcvm-server.py")
+p = subprocess.run([sys.executable, "-I", "-S", srvpy, "--splice", "127.0.0.1", str(port)], input=b"root bytes", stdout=subprocess.PIPE, timeout=20)
+q = subprocess.run([sys.executable, "-I", "-S", srvpy, "--splice", "127.0.0.1", "022"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                   stderr=subprocess.PIPE, timeout=20)
+if p.returncode == 0 and p.stdout == b"root bytes" and q.returncode == 2 and not q.stdout:
+    print("root-splice")
+PY
+  )
+  for w in $want; do grep -qx "$w" <<<"$out" && r+="$w "; done
+  if [ "$r" = "$want" ]; then
+    log_test "PASS" "dcvm relay copies bytes both ways and half-closes, audits them, answers another user's VM as a missing one, refuses bad ports, --json and a terminal, caps relays per user and host without holding a command slot, and ends when the VM is handed over, deleted, being deleted or recreated, or the caller leaves the group (#256)"
+  else
+    log_test "FAIL" "dcvm relay copies bytes both ways and half-closes, audits them, answers another user's VM as a missing one, refuses bad ports, --json and a terminal, caps relays per user and host without holding a command slot, and ends when the VM is handed over, deleted, being deleted or recreated, or the caller leaves the group (#256)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-600)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_relay_resolver() {
+  local t r="" out rc
+  t=$(mktemp -d)
+  mkdir -p "$t/core" "$t/server" "$t/state/vms" "$t/base/config/network"
+  printf 'import sys\nprint(" ".join(sys.argv[1:]))\n' >"$t/server/dcvm-server.py"
+  printf 'owner_uid=9999\n' >"$t/state/vms/theirs"
+  res() {
+    (
+      eval "$(sed -n '/^usage()/,/^}/p; /^relay_address()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/connect.sh")"
+      SCRIPT_DIR="$t/core" DCVM_STATE_DIR="$t/state" DATACENTER_BASE="$t/base" NETWORK_NAME=net NETWORK_SUBNET=10.10.10
+      load_dcvm_config() { :; }
+      mac() {
+        case "$1" in
+        web) echo 01 ;;
+        dup) echo 02 ;;
+        agent) echo 03 ;;
+        *) echo 04 ;;
+        esac
+      }
+      virsh() {
+        local vm="${*: -1}"
+        case "$1" in
+        list) [ ! -e "$t/down" ] ;;
+        dominfo) [[ " web off agent dup theirs " == *" $vm "* ]] ;;
+        domstate) [ "$vm" = off ] && echo "shut off" || echo running ;;
+        domiflist) printf 'vnet0 network net virtio 52:54:00:00:00:%s\n' "$(mac "$vm")" ;;
+        net-dhcp-leases)
+          printf ' 2026-01-01 10:00:00 52:54:00:00:00:01 ipv4 10.10.10.5/24 web -\n'
+          printf ' 2026-01-01 10:00:00 52:54:00:00:00:02 ipv4 10.10.10.6/24 dup -\n'
+          printf ' 2026-01-01 10:00:00 52:54:00:00:00:99 ipv4 10.10.10.6/24 other -\n'
+          ;;
+        domifaddr) [ "$3" != agent ] || printf ' eth0 52:54:00:00:00:01 ipv4 10.10.10.9/24\n' ;;
+        esac
+      }
+      main relay "$@"
+    ) 2>&1 </dev/null
+  }
+  out=$(DCVM_RELAY_RESOLVE=1 res web)
+  [ "$out" = 10.10.10.5 ] && r+="lease "
+  out=$(res web 2222)
+  [ "$out" = "--splice 10.10.10.5 2222" ] && r+="root-splice "
+  out=$(DCVM_RELAY_RESOLVE=1 res off)
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'shut off' <<<"$out" && r+="shut-off "
+  out=$(DCVM_RELAY_RESOLVE=1 res agent)
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'no address yet' <<<"$out" && ! grep -q 10.10.10.9 <<<"$out" && r+="no-agent "
+  out=$(DCVM_RELAY_RESOLVE=1 res dup)
+  rc=$?
+  [ "$rc" = 1 ] && grep -q 'also held by another VM' <<<"$out" && ! grep -qx 10.10.10.6 <<<"$out" && r+="collision "
+  out=$(DCVM_RELAY_RESOLVE=1 DCVM_CALLER_ROLE=user DCVM_CALLER_UID=4242 res theirs)
+  rc=$?
+  [ "$rc" = 1 ] && [ "$out" = "$(DCVM_RELAY_RESOLVE=1 res nope 2>&1 | sed 's/nope/theirs/')" ] && r+="foreign "
+  : >"$t/down"
+  DCVM_RELAY_RESOLVE=1 res web >/dev/null
+  [ $? = 69 ] && r+="libvirt-down "
+  rm -f "$t/down"
+  DCVM_RELAY_RESOLVE=1 res web 022 >/dev/null
+  rc=$?
+  DCVM_RELAY_RESOLVE=1 res >/dev/null
+  [ "$rc$?" = 22 ] && r+="usage "
+  "$SCRIPT_DIR/../../dcvm" version --json 2>/dev/null | grep -q '"relay"' && r+="extension "
+  out=$(
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    _dcvm_vm_list() { echo web; }
+    COMP_WORDS=(dcvm relay w) COMP_CWORD=2
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+    _dcvm_commands
+  )
+  [ "$(head -1 <<<"$out")" = web ] && tail -1 <<<"$out" | tr ' ' '\n' | grep -qx relay && r+="completion "
+  if [ "$r" = "lease root-splice shut-off no-agent collision foreign libvirt-down usage extension completion " ]; then
+    log_test "PASS" "dcvm relay takes a VM's address from its DHCP lease, never the guest agent, refuses shut-off VMs, addresses another VM holds and other users' VMs, and root's splices locally (#256)"
+  else
+    log_test "FAIL" "dcvm relay takes a VM's address from its DHCP lease, never the guest agent, refuses shut-off VMs, addresses another VM holds and other users' VMs, and root's splices locally (#256)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs are called by delete_single_vm
 test_delete_names_and_leftovers() {
   local t r=""
@@ -11614,6 +11985,8 @@ test_common_functions() {
   test_network_ignore_clid
   test_share_and_owner_refresh_filters
   test_share_policy
+  test_relay_server
+  test_relay_resolver
   test_delete_names_and_leftovers
   test_delete_all_libvirt_down
   test_vnc_keeps_spice

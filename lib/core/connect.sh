@@ -5,20 +5,39 @@ source "$SCRIPT_DIR/../utils/common.sh"
 
 usage() {
   ui_help <<EOF
-dcvm ssh | exec | cp - use a VM over SSH with your own key
+dcvm ssh | exec | cp | relay - use a VM over SSH with your own key
 
 Usage:
   dcvm ssh <vm> [-- <command>]      Log in, or run a command with a terminal
   dcvm exec <vm> -- <command>       Run a command without a terminal; exits with its status
   dcvm cp <src> <dst>               Copy files; write the VM side as <vm>:<path>
                                     (a local name with a colon needs ./ in front: ./a:b.txt)
+  dcvm relay <vm> [port]            Connect stdin and stdout to a port of your VM (default 22)
+                                    through the dcvm service, e.g. as ssh's ProxyCommand
 
 Examples:
   dcvm ssh web
   dcvm exec web -- 'cd app && make test'
   dcvm cp ./app web:/home/ubuntu/app
   dcvm cp web:/var/log/syslog .
+  ssh -o ProxyCommand='dcvm relay web %p' ubuntu@web
+  printf 'GET / HTTP/1.0\r\n\r\n' | dcvm relay web 80
 EOF
+}
+
+# Host records only (the lease by MAC, then the static record): the guest agent could name another VM's address.
+relay_address() {
+  local vm="$1" state ip
+  virsh list --all --name >/dev/null 2>&1 || die libvirt-unavailable "libvirt is not answering; an admin can check: dcvm doctor"
+  if ! safe_vm_name "$vm" || ! vm_visible "$vm" || ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
+    die not-found "you have no VM named $vm"
+  fi
+  state=$(get_vm_state "$vm")
+  [ "$state" != "shut off" ] || die failed "$vm is shut off; start it first: dcvm start $vm"
+  [ "$state" = running ] || die failed "$vm is $state, not running (dcvm info $vm)"
+  ip=$(get_vm_ip_trusted "$vm") || die failed "$vm has no address yet; wait for it to boot (dcvm info $vm)"
+  ! ip_held_by_other_vm "$ip" "$vm" || die failed "$vm's address $ip is also held by another VM; an admin can check: dcvm network dhcp show"
+  echo "$ip"
 }
 
 VM_IP="" VM_USER="" VM_ALIAS="" VM_STATE=""
@@ -124,6 +143,25 @@ main() {
     # scp's own statuses (255 for most errors) are not dcvm's; only a signal's 128+N passes through.
     [ "$rc" -gt 128 ] && [ "$rc" -lt 255 ] && return "$rc"
     die failed "dcvm cp could not copy (scp exit status $rc); scp's message above says why"
+    ;;
+  relay)
+    local vm="${1:-}" port="${2:-22}" ip
+    if [ $# -lt 1 ] || [ $# -gt 2 ] || [[ "$vm" == -* ]]; then
+      usage
+      return "$(error_status invalid-argument)"
+    fi
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || die invalid-argument "The port must be a number from 1 to 65535: $port"
+    # The service checks the caller's own stdout; here it is the service's pipe.
+    if [ "${DCVM_RELAY_RESOLVE:-}" != 1 ] && [ -t 1 ]; then
+      die invalid-argument "dcvm relay writes the VM's raw bytes to stdout, which is a terminal: use it as an ssh ProxyCommand or pipe it to a program"
+    fi
+    load_dcvm_config
+    ip=$(relay_address "$vm") || return
+    if [ "${DCVM_RELAY_RESOLVE:-}" = 1 ]; then
+      echo "$ip"
+      return 0
+    fi
+    exec python3 -I -S "$SCRIPT_DIR/../server/dcvm-server.py" --splice "$ip" "$port"
     ;;
   *) usage ;;
   esac

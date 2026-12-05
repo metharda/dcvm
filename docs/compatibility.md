@@ -85,6 +85,7 @@ or a dcvm admin.
 | `protect <vm>`, `unprotect <vm>` | | user |
 | `share <vm>`, `unshare <vm>` | | user |
 | `ssh <vm> [-- <command>]`, `exec <vm> -- <command>`, `cp <src> <dst>` | `<vm>:<path>` names the VM side of `cp` | user |
+| `relay <vm> [port]` | Port 1-65535 without leading zeros, default 22. No `--json` (stdout carries the VM's bytes); a terminal on stdout gets `invalid-argument` | user |
 | `fix-lock <vm>` | `--verbose`; `--all [--yes]` instead of a name (admins) | user (one VM) |
 
 Environment variables read by `create`: `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD`,
@@ -160,8 +161,11 @@ Every other command has no JSON output: given `--json`, it runs nothing and
 fails with `invalid-argument` (the error object above, exit 2).
 
 `extensions` names optional features, so a client can check for one instead
-of comparing versions. 1.0 has `dry-run` (`--dry-run` on network commands) and
-`ttl` (`--ttl` and `dcvm ttl`). Later 1.x releases add names; none is removed.
+of comparing versions. Later 1.x releases add names; none is removed. 1.0 has:
+
+- `dry-run`: `--dry-run` on network commands
+- `relay`: `dcvm relay`
+- `ttl`: `--ttl` and `dcvm ttl`
 
 ### Failures
 
@@ -191,7 +195,7 @@ for people and may change; branch on the code.
 | 2 | Invalid argument or usage (`invalid-argument`) |
 | 69 | libvirt is not answering (`libvirt-unavailable`) |
 | 70 | The dcvm service is not running, failed, or speaks another protocol version (`service-unavailable`, `internal`, `version-mismatch`) |
-| 75 | Busy: another command holds the VM, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or you have too many commands running; try again (`busy`) |
+| 75 | Busy: another command holds the VM, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or you have too many commands or relays running; try again (`busy`) |
 | 77 | Refused: not allowed, not in the `dcvm` group, the VM's TTL has ended, or over a quota (`denied`, `quota-exceeded`) |
 | 130 | Interrupted (Ctrl-C), or a question answered no, such as an in-place `backup restore`, `delete --all` or `backup delete` declined, or left unanswered for 5 minutes in a command run through the dcvm socket that holds a VM (root's own questions wait) (`interrupted`) |
 | 128+N | Killed by signal N (143 for SIGTERM, 129 for SIGHUP) |
@@ -205,6 +209,14 @@ message, as a local command killed by SIGPIPE would; when its stdout is full
 or can't be written for another reason, it exits 1 with a message. Every
 other status from dcvm means one of the rows above.
 
+`dcvm relay` exits 0 when the VM closes the connection (also after stdin
+ended). It exits 1 with `failed` when the VM is not running, has no address
+yet, or its address is held by another VM, and when the connection is
+refused, times out (10 seconds) or breaks. It exits 1 with `not-found` when
+there is no such VM of yours, also when the VM is deleted or handed to
+another user while the relay is open. A relay whose stdout reader has gone
+exits 141.
+
 ### Error codes
 
 | Code | Status | Meaning |
@@ -213,7 +225,7 @@ other status from dcvm means one of the rows above.
 | `not-found` | 1 | No such VM or backup of yours (another user's VM gets the same answer) |
 | `denied` | 77 | Your role may not do this, the VM is protected or its TTL has ended, or you are not in the `dcvm` group |
 | `quota-exceeded` | 77 | Over a limit in `/etc/dcvm/limits.conf` (VMs, vCPUs, memory, disk, `max_ttl`), or no room left for an ISO |
-| `busy` | 75 | The VM is locked by another command, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or too many of your commands are running; retrying later is safe |
+| `busy` | 75 | The VM is locked by another command, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or too many of your commands or relays (`relays` in limits.conf, 32 on the host) are running; retrying later is safe |
 | `exists` | 1 | The VM name is taken |
 | `exists-different` | 1 | Something with that name exists and differs from what was asked |
 | `libvirt-unavailable` | 69 | libvirt did not answer |
@@ -299,6 +311,7 @@ gets exactly this answer too. Without `--json`, a missing VM is still a
 | `vcpus` | 8 | vCPUs over all of a user's VMs |
 | `memory_mb` | 16384 | Memory over all of a user's VMs |
 | `disk_gb` | 200 | Disk over all of a user's VMs and backups |
+| `relays` | 8 | `dcvm relay` connections a user has open at once; the host allows 32 for users and admins together |
 | `max_ttl` | unset | Longest TTL a user's VM may have (`90m`, `2h`, `3d`); set, every VM needs one |
 | `user.<name>.<key>` | | Any key above for one user; wins over the global line |
 
@@ -372,7 +385,9 @@ carries up to 8 file descriptors (`SCM_RIGHTS`) in the same message.
 
 The command's output goes straight to the passed descriptors. Closing the
 write side of the connection cancels the command (a command that changes a
-VM finishes safely first).
+VM finishes safely first). For `relay`, the service copies the passed stdin
+to the VM and the VM's bytes to the passed stdout until one side ends, then
+sends the response; closing the connection ends the relay.
 
 **Versions.** A 1.x service accepts every protocol from 2 up to its own and
 refuses others with `version-mismatch` (exit 70) and its own `v`; a client
