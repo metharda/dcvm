@@ -766,7 +766,7 @@ check_backups() {
 check_storage() {
   section "Storage" "$DATACENTER_BASE"
   local free largest=0 f size
-  free=$(df -Pk "$DATACENTER_BASE" 2>/dev/null | awk 'NR == 2 { print $4 * 1024 }')
+  free=$(free_bytes "$DATACENTER_BASE" 2>/dev/null)
   for f in "$DATACENTER_BASE"/vms/*/*-disk.qcow2; do
     [ -f "$f" ] || continue
     size=$(file_bytes "$f")
