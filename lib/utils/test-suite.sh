@@ -8906,6 +8906,215 @@ test_users_status_console_vnc() {
   rm -rf "$t"
 }
 
+# Loads dcvm-agent-shell.py as uid 4242 (no admin) with log and execve stubbed; run(cmd, *own) returns (status, stdout, stderr).
+agent_shell_harness() {
+  cat <<'PY'
+import importlib.util, io, os, sys, types
+spec = importlib.util.spec_from_file_location("agent_shell", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+LOG, RAN = [], []
+GROUPS = {4242: "agent1", 4243: "dcvm"}
+m.log = LOG.append
+m.pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_name="agent1", pw_uid=4242, pw_gid=4242, pw_dir="/home/agent1", pw_shell="/bin/sh")
+m.os.getuid = m.os.geteuid = lambda: 4242
+m.os.getgrouplist = lambda name, gid: list(GROUPS)
+m.grp.getgrgid = lambda g: types.SimpleNamespace(gr_name=GROUPS[g])
+m.os.execve = lambda path, args, env: RAN.append((path, [a.decode() for a in args[1:]], {k.decode(): v.decode() for k, v in env.items()}))
+
+
+def run(cmd, *own):
+    del LOG[:], RAN[:]
+    if cmd is None:
+        os.environb.pop(b"SSH_ORIGINAL_COMMAND", None)
+    else:
+        os.environb[b"SSH_ORIGINAL_COMMAND"] = cmd if isinstance(cmd, bytes) else cmd.encode()
+    saved = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+    try:
+        m.main(list(own))
+        code = 0
+    except SystemExit as e:
+        code = e.code
+    finally:
+        out, err = sys.stdout.getvalue(), sys.stderr.getvalue()
+        sys.stdout, sys.stderr = saved
+    return code, out, err
+
+
+PY
+}
+
+test_agent_shell_parse() {
+  local t r="" out rc
+  t=$(mktemp -d)
+  out=$(
+    {
+      agent_shell_harness
+      cat <<'PY'
+def args(cmd):
+    code = run(cmd)[0]
+    return RAN[0][1] if code == 0 and RAN else code
+print("quoted" if args("dcvm exec vm1 -- 'cd p && make'") == ["exec", "vm1", "--", "cd p && make"] else "quoted?")
+print("literal" if args("dcvm info $(id) `id` ~ *") == ["info", "$(id)", "`id`", "~", "*"] else "literal?")
+print("newline" if args("dcvm list\nid") == ["list", "id"] else "newline?")
+for name, cmd, want in (("semicolon", "dcvm list; id", 77), ("unbalanced", "dcvm info 'a", 2), ("utf8", b"dcvm info \xff", 2),
+                        ("long", "dcvm info " + "a" * 70000, 2), ("sh", "sh -c id", 2), ("path", "/usr/local/bin/dcvm list", 2),
+                        ("bash", "bash", 2), ("sftp", "/usr/lib/openssh/sftp-server", 2), ("scp", "scp -t /tmp", 2),
+                        ("none", None, 2), ("blank", "  \t ", 2)):
+    code = run(cmd)[0]
+    print(name if code == want and not RAN else "%s?%s" % (name, code))
+code, so, se = run("dcvm cp a:/x . --json")
+print("envelope" if code == 77 and so == '{"api":1,"error":{"code":"denied","message":"dcvm cp is not available over agent-shell"}}\n' and se.startswith("error: ") else "envelope?")
+code, so, se = run(b"dcvm info \xff --json")
+print("envelope-early" if code == 2 and '"code":"invalid-argument"' in so else "envelope-early?")
+PY
+    } | python3 -I -S - "$SCRIPT_DIR/../server/dcvm-agent-shell.py" 2>&1
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "quoted literal newline semicolon unbalanced utf8 long sh path bash sftp scp none blank envelope envelope-early " ] && r+="parse "
+  # Through the real entry it runs locally (77 for root or a uid without a passwd entry), and stdin stays unread (shlex.split(None) would read it).
+  printf 'stdin-data\n' >"$t/in"
+  out=$({
+    env -u SSH_ORIGINAL_COMMAND DCVM_SOCKET="$t/none" bash "$SCRIPT_DIR/../../dcvm" agent-shell --name ci-1 2>"$t/err"
+    echo "rc=$?"
+    cat
+  } <"$t/in")
+  rc=$(sed -n 's/^rc=//p' <<<"$out")
+  [[ "$rc" =~ ^(2|77)$ ]] && [ "$(tr '\n' ' ' <<<"$out")" = "rc=$rc stdin-data " ] && r+="entry-stdin "
+  out=$(bash "$SCRIPT_DIR/../../dcvm" agent-shell --help 2>&1) && grep -q 'Usage: dcvm agent-shell' <<<"$out" && r+="help "
+  if [ "$r" = "parse entry-stdin help " ]; then
+    log_test "PASS" "agent-shell splits SSH_ORIGINAL_COMMAND without a shell, refuses anything but dcvm, bad UTF-8, over 64 KiB and no command, and never reads stdin (#258)"
+  else
+    log_test "FAIL" "agent-shell splits SSH_ORIGINAL_COMMAND without a shell, refuses anything but dcvm, bad UTF-8, over 64 KiB and no command, and never reads stdin (#258)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-300) | $(head -c 200 "$t/err")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034 # COMP_* are read by the completion
+test_agent_shell_allowlist() {
+  local r="" out rc want=0
+  out=$(
+    {
+      agent_shell_harness
+      cat <<'PY'
+ok = ("dcvm", "dcvm list --json", "dcvm help agents", "dcvm --help", "dcvm version --json", "dcvm whoami", "dcvm status",
+      "dcvm info a1 --json", "dcvm ttl a1 2h", "dcvm start a1", "dcvm stop a1 --force", "dcvm restart --all", "dcvm delete a1 --yes",
+      "dcvm protect a1", "dcvm unprotect a1", "dcvm share a1", "dcvm unshare a1", "dcvm fix-lock a1", "dcvm ssh a1",
+      "dcvm exec a1 -- cat /etc/shadow", "dcvm create a1 -f --ttl 1h", "dcvm create a1 -o 4 -f", "dcvm create a1 --os=9 -f",
+      "dcvm backup create a1", "dcvm backup list", "dcvm backup delete a1 latest", "dcvm backup restore a1 latest --yes",
+      "dcvm restore a1 latest", "dcvm backup --help", "dcvm network ports add a1", "dcvm network -n ports remove a1",
+      "dcvm network ports show", "dcvm template list", "dcvm template status", "dcvm relay a1 22", "dcvm known-hosts a1 --forget",
+      "dcvm wait a1 --timeout 60", "dcvm egress a1 none")
+no = ("dcvm cp a1:/x .", "dcvm cp ./x a1:/y", "dcvm create-iso x --iso /etc/shadow", "dcvm create x -o /etc/shadow",
+      "dcvm create x -o ./x.iso", "dcvm create x --os=/x.iso", "dcvm create x -o4", "dcvm create x -o", "dcvm console a1",
+      "dcvm backup export a1", "dcvm backup import /tmp/x.tar.gz", "dcvm backup ssh-setup a1", "dcvm backup troubleshoot a1",
+      "dcvm backup", "dcvm backup restore a1 --base /x", "dcvm restore a1 latest --base=/x", "dcvm network", "dcvm network ports setup",
+      "dcvm network ports", "dcvm network dhcp show", "dcvm network vnc enable a1", "dcvm template download ubuntu", "dcvm template",
+      "dcvm mirror list", "dcvm agent-shell --name admin-bot", "dcvm user add bob", "dcvm owner a1 bob", "dcvm doctor --fix",
+      "dcvm self-update", "dcvm update", "dcvm uninstall", "dcvm storage", "dcvm storage-cleanup", "dcvm reap", "dcvm bogus",
+      "dcvm list;")
+bad = [c for c in ok if run(c)[0] != 0 or len(RAN) != 1] + [c for c in no if run(c)[0] != 77 or RAN]
+print("lists" if not bad else "lists? %s" % bad)
+m.os.getuid = lambda: 0
+print("root" if run("dcvm list")[0] == 77 and not RAN and "decision=refused" in LOG[0] else "root?")
+m.os.getuid = lambda: 4242
+GROUPS[4244] = "dcvm-admin"
+print("admin" if run("dcvm list")[0] == 77 and not RAN else "admin?")
+del GROUPS[4244]
+print("user" if run("dcvm list")[0] == 0 and RAN else "user?")
+PY
+    } | python3 -I -S - "$SCRIPT_DIR/../server/dcvm-agent-shell.py" 2>&1
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "lists root admin user " ] && r+="allowlist "
+  # The real entry runs an allowed command through dcvm itself: version --json names the extension.
+  [ "$(id -u)" != 0 ] && python3 -I -S -c 'import os, pwd; pwd.getpwuid(os.getuid())' 2>/dev/null || want=77
+  out=$(SSH_ORIGINAL_COMMAND="dcvm version --json" DCVM_SOCKET=/nonexistent bash "$SCRIPT_DIR/../../dcvm" agent-shell 2>&1)
+  rc=$?
+  if [ "$want" = 0 ]; then
+    [ "$rc" = 0 ] && grep -q '"extensions":\[[^]]*"agent-shell"' <<<"$out" && r+="entry "
+  else
+    [ "$rc" = 77 ] && r+="entry "
+  fi
+  out=$(
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    _dcvm_commands
+    COMP_WORDS=(dcvm agent-shell --n) COMP_CWORD=2
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+  )
+  tr ' ' '\n' <<<"$(head -1 <<<"$out")" | grep -qx agent-shell && [ "$(tail -1 <<<"$out")" = --name ] &&
+    NO_COLOR=1 bash "$SCRIPT_DIR/../../dcvm" help | grep -q 'agent-shell \[--name' && r+="completion-help "
+  if [ "$r" = "allowlist entry completion-help " ]; then
+    log_test "PASS" "agent-shell runs only allowlisted user verbs (no cp, ISO paths, export, --base, admin verbs or itself) and refuses root and admins (#258)"
+  else
+    log_test "FAIL" "agent-shell runs only allowlisted user verbs (no cp, ISO paths, export, --base, admin verbs or itself) and refuses root and admins (#258)" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-400)"
+  fi
+}
+
+test_agent_shell_secrets_env() {
+  local t out
+  t=$(mktemp -d)
+  printf 'publickey ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOK0iIKqzZKN5ZwnTzuYjj4Zwx31VVYSzLr+jvV9en4a\n' >"$t/auth"
+  out=$(
+    {
+      agent_shell_harness
+      cat <<'PY'
+os.environ.update(DCVM_SOCKET="/evil", BASH_ENV="/evil", LD_PRELOAD="/evil", DCVM_VERBOSE="1", PATH="/evil:/bin",
+                  SSH_CONNECTION="203.0.113.5 50000 10.0.0.1 22", SSH_USER_AUTH=sys.argv[2])
+code = run("dcvm create a1 -f -p 's3cret pw' --tailscale-authkey=tskey-auth-k1 -r rootpw1", "--name", "ci-1")[0]
+path, argv, env = RAN[0] if RAN else ("", [], {})
+secret = ("s3cret", "tskey-auth-k1", "rootpw1")
+print("argv" if code == 0 and argv == ["create", "a1", "-f"] else "argv? %s" % argv)
+print("env" if env.get("DCVM_PASSWORD") == "s3cret pw" and env.get("DCVM_TAILSCALE_AUTHKEY") == "tskey-auth-k1"
+      and env.get("DCVM_ROOT_PASSWORD") == "rootpw1" else "env? %s" % env)
+print("clean" if set(env) == {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "NO_COLOR", "DCVM_ORIGIN", "DCVM_AGENT_SHELL",
+                              "DCVM_PASSWORD", "DCVM_ROOT_PASSWORD", "DCVM_TAILSCALE_AUTHKEY"}
+      and env["PATH"] == "/usr/local/bin:/usr/bin:/bin" and env["HOME"] == "/home/agent1" and env["DCVM_ORIGIN"] == "agent" else "clean? %s" % sorted(env))
+print("log" if len(LOG) == 1 and not any(s in LOG[0] for s in secret)
+      and LOG[0].startswith("user=agent1 name=ci-1 from=203.0.113.5 key=SHA256:y6ybN0o567oIp/3PzoFME4O/3RgzXhM6HN4jfDsfeYA bytes=")
+      and 'decision=allowed cmd="dcvm create a1 -f"' in LOG[0] else "log? %s" % LOG)
+code = run("dcvm exec a1 -- mysql -p hunter22")[0]
+print("remote" if code == 0 and RAN[0][1][-2:] == ["-p", "hunter22"] and "DCVM_PASSWORD" not in RAN[0][2] and "hunter22" not in LOG[0] else "remote? %s" % LOG)
+print("needs-value" if run("dcvm create a1 -f -p")[0] == 2 and run("dcvm create a1 -f -ps3cret")[0] == 2 and run("dcvm create a1 -p -f")[0] == 2 and not RAN else "needs-value?")
+os.environ.update(SSH_CONNECTION="x\n 1 2 3", SSH_USER_AUTH="/nonexistent")
+run("dcvm list", "--name=ci.2@x")
+print("unknown-peer" if " name=ci.2@x from=- key=- " in LOG[0] else "unknown-peer? %s" % LOG)
+print("name" if all(run("dcvm list", *a)[0] == 2 and not RAN for a in (("--name", "bad name"), ("--name", "x;y"), ("--name",), ("--bogus",),
+                                                                           ("--name", "a" * 65))) else "name?")
+PY
+    } | python3 -I -S - "$SCRIPT_DIR/../server/dcvm-agent-shell.py" "$t/auth" 2>&1
+  )
+  if [ "$(tr '\n' ' ' <<<"$out")" = "argv env clean log remote needs-value unknown-peer name " ]; then
+    log_test "PASS" "agent-shell moves -p, -r and --tailscale-authkey into the environment, scrubs the rest, and logs the key's fingerprint without secrets (#258)"
+  else
+    log_test "FAIL" "agent-shell moves -p, -r and --tailscale-authkey into the environment, scrubs the rest, and logs the key's fingerprint without secrets (#258)" "$(tr '\n' '|' <<<"$out" | cut -c1-500)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_agent_shell_ssh_opts() {
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/bin"
+  printf '#!/bin/sh\necho "$*"\n' >"$t/bin/ssh"
+  chmod +x "$t/bin/ssh"
+  out=$(
+    eval "$(sed -n '/^ssh_opts()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../core/connect.sh")"
+    resolve_vm() { VM_IP=10.10.10.5 VM_USER=ubuntu VM_ALIAS=dcvm-web-1; }
+    export HOME="$t" PATH="$t/bin:$PATH"
+    (main exec web -- id </dev/null)
+    (DCVM_AGENT_SHELL=1 main exec web -- id </dev/null)
+  )
+  if ! grep -q 'EscapeChar' <<<"$(head -1 <<<"$out")" &&
+    grep -q -- '-o EscapeChar=none -o ClearAllForwardings=yes -o ForwardAgent=no -o PermitLocalCommand=no .*-T ubuntu@10.10.10.5 -- id$' <<<"$(sed -n 2p <<<"$out")"; then
+    log_test "PASS" "dcvm ssh/exec under agent-shell turn off ssh escapes and every forwarding (#258)"
+  else
+    log_test "FAIL" "dcvm ssh/exec under agent-shell turn off ssh escapes and every forwarding (#258)" "$(tr '\n' '|' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2317,SC1090,SC1091 # stubs are called by cmd_vnc
 test_vnc_keeps_spice() {
   local t r="" out
@@ -11991,6 +12200,10 @@ test_common_functions() {
   test_delete_all_libvirt_down
   test_vnc_keeps_spice
   test_users_status_console_vnc
+  test_agent_shell_parse
+  test_agent_shell_allowlist
+  test_agent_shell_secrets_env
+  test_agent_shell_ssh_opts
   test_empty_name_and_trusted_info
   test_static_ip_reason
   test_delete_vm_exact_match

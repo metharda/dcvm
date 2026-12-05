@@ -30,6 +30,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - `dcvm delete <vm> --json` prints `{"api":1,"name":...,"deleted":true}`, and `"deleted":false` with exit 0 for a VM that doesn't exist or isn't yours, so a retried delete doesn't fail (#207)
 - The installer says when the host is end of life (Debian 11, Ubuntu 20.04) and what to do; it never changes the package sources (#214)
 - `dcvm relay <vm> [port]` connects ssh, scp and other tools to your own VM through the dcvm service, as an OpenSSH ProxyCommand; `relays` in limits.conf caps how many a user has open (8) (#256)
+- `dcvm agent-shell` lets an SSH key or account run only dcvm's user commands (#258)
 
 ### Changed
 

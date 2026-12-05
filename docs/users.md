@@ -11,6 +11,7 @@ before.
 - [Ownership](#ownership)
 - [Quotas](#quotas)
 - [Agents](#agents)
+- [Remote agents over SSH](#remote-agents-over-ssh)
 - [How it works](#how-it-works)
 - [Audit log](#audit-log)
 - [Upgrading](#upgrading)
@@ -179,10 +180,123 @@ dcvm delete vm1 --yes
 - An agent in a sandbox that blocks `sudo` (the "no new privileges" flag)
   still works: dcvm talks to a socket, not to sudo.
 - An agent on another machine can log in to the host over SSH with an
-  account in the `dcvm` group and run the same commands. For its own ssh,
+  account in the `dcvm` group and run the same commands; with
+  `dcvm agent-shell` that account can run nothing else
+  ([Remote agents over SSH](#remote-agents-over-ssh)). For its own ssh,
   scp or rsync into a VM it can use the relay as a ProxyCommand:
   `ssh -o ProxyCommand='ssh -T agent@host dcvm relay vm1 %p' ubuntu@vm1`
   ([Usage](usage.md#through-dcvm-relay)).
+
+## Remote agents over SSH
+
+An agent on another machine can get an account on the host that runs
+nothing but dcvm's user commands. `dcvm agent-shell` is an sshd forced
+command: sshd runs it instead of what the client asked for, and it runs the
+`dcvm` command the client sent when that command is on its allowlist.
+Nothing goes through a shell, and the dcvm service still checks every
+command as for any user.
+
+1. Make the account, without a password and with `/bin/sh` as its shell
+   (sshd runs a forced command with the account's shell, and Debian's bash
+   may read `~/.bashrc` for it):
+
+   ```bash
+   sudo useradd -m -s /bin/sh agent1
+   sudo dcvm user add agent1
+   ```
+
+2. Force the command for the whole account in `/etc/ssh/sshd_config`. This
+   covers every key and password of the account, and wins over a key's own
+   `command=`:
+
+   ```
+   Match User agent1
+       ForceCommand /usr/local/bin/dcvm agent-shell
+       DisableForwarding yes
+       PermitTTY no
+       ExposeAuthInfo yes
+   ```
+
+   Check and reload: `sudo sshd -t && sudo systemctl reload ssh` (the unit
+   is `sshd` on Fedora and Arch).
+
+3. Make `~agent1/.ssh` the account's own, since dcvm keeps the account's
+   SSH key and the VMs' host keys there (with a root-owned folder, `create`
+   sends no key and `exec` and `ssh` fail with `Permission denied`):
+
+   ```bash
+   sudo install -d -m 700 -o agent1 -g agent1 ~agent1/.ssh
+   ```
+
+   Then put the agent's key in `~agent1/.ssh/authorized_keys` with
+   `restrict`, a source address and an expiry:
+
+   ```
+   restrict,from="203.0.113.0/24",expiry-time="202701010000" ssh-ed25519 AAAA... ci-1
+   ```
+
+   `restrict` is required: `ssh -N -L` asks only for a port forward and runs
+   no command, so only `restrict` (or `DisableForwarding`) stops it.
+   `expiry-time` is the host's local time; don't add a `Z`, which OpenSSH
+   before 9.1 (Ubuntu 22.04, Debian 11) refuses. Make the file root's
+   (`chown root: authorized_keys; chmod 644`) so the account can't change
+   it, and on Fedora run `sudo restorecon -R ~agent1/.ssh` after writing it.
+   Without the `Match` block, the command goes on each key instead:
+   `restrict,command="/usr/local/bin/dcvm agent-shell --name ci-1",from=...`
+   (`--name` labels the key in the log).
+
+From the agent's machine:
+
+```bash
+ssh agent1@host dcvm whoami --json
+ssh agent1@host "dcvm create vm1 --ttl 2h --wait --json -p 'pass word'"
+ssh agent1@host "dcvm exec vm1 -- 'cd project && make test'"
+tar c project | ssh agent1@host "dcvm exec vm1 -- tar x"           # copy in
+ssh agent1@host "dcvm exec vm1 -- tar c project/out" > out.tar     # copy out
+ssh agent1@host "dcvm delete vm1 --yes"
+```
+
+ssh joins its arguments with spaces, and agent-shell splits them again as
+`sh` would (quotes and backslashes), without expanding `$VAR`, `$(...)`,
+`~` or globs; `;`, `|` and `&&` are plain text, never a second command on
+the host. Quote twice when the VM's command has its own quotes, as above. Scripts over 64 KiB go
+on stdin: `ssh agent1@host "dcvm exec vm1 -- bash -s" < script.sh`.
+`-p`, `-r` and `--tailscale-authkey` are taken out of the command line and
+passed in the environment, so `ps` on the host never shows them.
+
+What runs: `help`, `version`, `whoami`, `list`, `status`, `info`, `ttl`,
+`start`, `stop`, `restart`, `delete`, `protect`, `unprotect`, `share`,
+`unshare`, `fix-lock`, `ssh`, `exec`, `create` (cloud images: `-o` with a
+number), `backup create`, `list`, `delete` and `restore` (also as `restore`),
+`network ports add`, `remove` and `show`, `template list` and `status`, and
+`relay`, `known-hosts`, `wait` and `egress`. None of these reads or writes
+a host file the account names. Everything else is refused with `denied`
+(77): `cp`, `create-iso`, `create -o <file.iso>`, `console`, `backup
+export`, `import`, `ssh-setup` and `troubleshoot`, `--base`, the rest of
+`network`, admin commands, and `agent-shell` itself. A missing command, one
+that doesn't start with `dcvm`, invalid UTF-8, over 64 KiB or with an
+unbalanced quote is `invalid-argument` (2). The full list is part of the
+[1.x contract](compatibility.md#system). Root and dcvm admins are refused:
+an admin is root on the host, and a forced command can't make that less.
+
+Each command adds one line to the journal (syslog `authpriv`, tag
+`dcvm-agent-shell`): the account, the `--name` label, the client's address,
+the key's fingerprint (with `ExposeAuthInfo`), the length of what was sent,
+the dcvm command without secrets and without the VM's command of
+`exec`/`ssh`, and whether it ran. The process keeps its PID when it starts
+dcvm, so for commands that go to the dcvm service the journal's `_PID` is
+the `pid` in the [audit log](#audit-log):
+
+```bash
+sudo journalctl -t dcvm-agent-shell --since today    # dcvm-agent-shell[<pid>]: user=agent1 ...
+sudo tail /var/log/dcvm/audit.log
+```
+
+A stolen key works only from its `from=` addresses and until its
+`expiry-time`; revoke it by deleting its line. A quota in
+`/etc/dcvm/limits.conf` such as `user.agent1.max_ttl=1d` keeps the agent's
+VMs short-lived. A dropped connection doesn't stop a running command; a
+`create -f` retry then returns the VM with `"created": false`.
 
 ## How it works
 
