@@ -63,8 +63,10 @@ configured by hand without `--ip` has no network; use DHCP in it instead.
 
 ## Isolation between owners
 
-Every VM's network card carries a libvirt network filter (`virsh
-nwfilter-list` shows dcvm's eight, all named `dcvm-*`). With it:
+Every VM's network card carries a libvirt network filter (dcvm's eight are
+all named `dcvm-*`; `virsh nwfilter-dumpxml dcvm-private` shows one. Don't
+run `virsh nwfilter-list` while VMs start: on libvirt 8.2 and later it can
+deadlock libvirt, see [Troubleshooting](operations.md#troubleshooting)). With it:
 
 | From \ to | the host | own VMs | other owners' VMs | a shared VM |
 | :--- | :--- | :--- | :--- | :--- |
