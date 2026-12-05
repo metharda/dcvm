@@ -102,7 +102,7 @@ per other problem:
 | Locked disk | A stopped VM whose disk is still locked, so it would not start (`dcvm fix-lock <vm>`) |
 | Owners | Owner records left for VMs that no longer exist (not a record still being created or deleted); a record whose folder still holds a disk is named apart: `dcvm delete <vm>` removes it, disk included |
 | Interrupted deletes and creates | A VM whose delete stopped half way over 5 minutes ago (`dcvm-reaper.timer` finishes it, or `sudo dcvm reap` now); a create or restore that stopped over an hour ago, either with its domain made ("half-made": `dcvm delete <vm>`) or without one (the reaper frees its reservation) |
-| DHCP reservations | A `<host>` reservation on the dcvm network for a MAC no domain has: it keeps an address no VM can get |
+| DHCP reservations | A `<host>` reservation on the dcvm network for a MAC no domain has: it keeps an address no VM can get. One whose address a port forward or a static IP record still names is kept and listed as such: the reaper removes a gone VM's forwards, and the next `--fix` then removes the reservation |
 | No record | Domains on the dcvm network without a dcvm record (made by an older dcvm or by hand): they count as root's (informational) |
 | Legacy names | A VM from 0.9 whose name is all digits or shaped like a UUID: it has no owner (root's network filter applies) until renamed ([Upgrading to 1.0](installation.md#upgrading-to-10)) |
 
@@ -146,7 +146,7 @@ nothing. See [Base images](base-images.md#builds).
 | Services missing or outdated | Installed and enabled, with the `dcvm` and `dcvm-admin` groups |
 | dcvm's files changeable by others | Made root-owned and not group- or world-writable (folders above them are only reported) |
 | Owner records of deleted VMs | Deleted with `dcvm delete <vm>` (record, folder, static IP and its DHCP reservation, port forwards), but only when the folder holds no disk |
-| DHCP reservations for a MAC no VM has | Deleted from the network, saved config then live (`virsh net-update ... delete ip-dhcp-host`) |
+| DHCP reservations for a MAC no VM has | Deleted from the network, saved config then live (`virsh net-update ... delete ip-dhcp-host`), except one whose address a port forward or static IP record still names: without it, dnsmasq could lease that address to another VM, which the forward would then reach |
 | Unsafe NFS export | `all_squash` to the `dcvm-nfs` account, share mode `700`, setuid and device files moved to `$DATACENTER_BASE/quarantine/` |
 | Loose permissions | VM files `600`, VM folders `711`, backups folder `700`, port and static IP records and dcvm's logs closed to other users |
 | VM without autostart | Autostart turned on |
