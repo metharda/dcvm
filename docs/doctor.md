@@ -100,7 +100,10 @@ per other problem:
 | Stuck at boot | Running for more than 3 minutes without an address, with its CPU use. A VM busy at 100% with no address is usually hung at boot; look at `dcvm console <vm>` |
 | Autostart | A dcvm VM that does not start with the host |
 | Locked disk | A stopped VM whose disk is still locked, so it would not start (`dcvm fix-lock <vm>`) |
-| Owners | Owner records left for VMs that no longer exist |
+| Owners | Owner records left for VMs that no longer exist (not a record still being created or deleted); a record whose folder still holds a disk is named apart: `dcvm delete <vm>` removes it, disk included |
+| Interrupted deletes and creates | A VM whose delete stopped half way over 5 minutes ago (`dcvm-reaper.timer` finishes it, or `sudo dcvm reap` now); a create or restore that stopped over an hour ago, either with its domain made ("half-made": `dcvm delete <vm>`) or without one (the reaper frees its reservation) |
+| DHCP reservations | A `<host>` reservation on the dcvm network for a MAC no domain has: it keeps an address no VM can get |
+| No record | Domains on the dcvm network without a dcvm record (made by an older dcvm or by hand): they count as root's (informational) |
 | Legacy names | A VM from 0.9 whose name is all digits or shaped like a UUID: it has no owner (root's network filter applies) until renamed ([Upgrading to 1.0](installation.md#upgrading-to-10)) |
 
 ### Backups
@@ -117,7 +120,7 @@ per other problem:
 | :---- | :--------------- |
 | Free space | Less free space than the largest VM disk (a backup could not fit), or less than twice its size |
 | VM folders | Folders in `$DATACENTER_BASE/vms` without a VM (reported only: they may hold data) |
-| Leftovers | Files older than an hour from interrupted downloads, restores or base moves |
+| Leftovers | Files older than an hour from interrupted downloads, ISO uploads (`installer.iso.part`), record writes (`/var/lib/dcvm/vms/*.tmp*`), restores or base moves |
 | Templates | Templates that fail `qemu-img check` (skipped with `--fast`) |
 
 ### Builds
@@ -142,7 +145,8 @@ nothing. See [Base images](base-images.md#builds).
 | Old `alias dcvm=` lines | Removed (a `.bak` copy of the file is kept); open a new shell afterwards |
 | Services missing or outdated | Installed and enabled, with the `dcvm` and `dcvm-admin` groups |
 | dcvm's files changeable by others | Made root-owned and not group- or world-writable (folders above them are only reported) |
-| Owner records of deleted VMs | Removed |
+| Owner records of deleted VMs | Deleted with `dcvm delete <vm>` (record, folder, static IP and its DHCP reservation, port forwards), but only when the folder holds no disk |
+| DHCP reservations for a MAC no VM has | Deleted from the network, saved config then live (`virsh net-update ... delete ip-dhcp-host`) |
 | Unsafe NFS export | `all_squash` to the `dcvm-nfs` account, share mode `700`, setuid and device files moved to `$DATACENTER_BASE/quarantine/` |
 | Loose permissions | VM files `600`, VM folders `711`, backups folder `700`, port and static IP records and dcvm's logs closed to other users |
 | VM without autostart | Autostart turned on |
@@ -154,7 +158,8 @@ nothing. See [Base images](base-images.md#builds).
 
 What it leaves to you, with the command to run: missing packages, a locked
 disk (`dcvm fix-lock`), a changed VM address (`dcvm network ports setup`),
-low disk space, orphan VM folders, corrupt templates and broken VMs (restore
+low disk space, orphan VM folders, records of gone VMs whose folder holds a
+disk and half-made VMs (`dcvm delete`), corrupt templates and broken VMs (restore
 a backup).
 
 ## Options

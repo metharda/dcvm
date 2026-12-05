@@ -162,6 +162,12 @@ dcvm delete vm1 --yes
   renews the lease from now. Once the TTL has ended, `ttl`, `info`, `delete`,
   `exec`, `ssh` and `cp` still work; other commands on the VM are refused
   with `denied` until you renew it.
+- A command killed half way leaves nothing either: the same timer finishes
+  an interrupted delete after 5 minutes and frees the name, folder and
+  quota of a create that never made its VM after 60 minutes. Until then
+  `delete`, `info` and `ttl` still work on a VM whose delete was interrupted
+  (`dcvm delete <vm>` finishes it); other commands get `denied`. A create
+  of the same name gets `exists` until the reservation is freed.
 - `dcvm list --json`, `dcvm info <vm> --json` and `dcvm whoami --json` give
   state for scripts. Every JSON object has `"api": 1`; a failed `--json`
   command prints `{"api":1,"error":{"code":...,"message":...}}` instead, and
@@ -220,10 +226,25 @@ Every request through the socket adds one JSON line to
 whether it came from a terminal or a script, the command, allowed or denied
 and why, the exit status and how long it took. Secrets are never in it.
 
+Every VM that ends adds a line with `"event": "vm-end"`, whoever ended it
+(root's own commands and the reaper too): the VM, its owner, the reason
+and who ended it. The reason is `deleted`, `ttl-expired`, `create-failed`
+(a create undid the VM it had defined) or `orphan-swept` (the reaper
+finished an interrupted delete; `was` gives that delete's reason).
+
+```json
+{"ts":"2026-12-05T10:00:00+0000","event":"vm-end","vm":"web","owner_uid":1001,"owner":"alice","reason":"ttl-expired","uid":0,"user":"root","role":"root","origin":"reaper","pid":4242,"expires":1764928800}
+```
+
 ```bash
 sudo tail -f /var/log/dcvm/audit.log
+sudo grep '"vm-end"' /var/log/dcvm/audit.log
 journalctl -u 'dcvm@*' --since today
 ```
+
+The log's fields are not part of the
+[compatibility promise](compatibility.md#what-is-stable); scripts use
+`delete --json` and exit statuses instead.
 
 ## Upgrading
 

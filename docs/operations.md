@@ -133,8 +133,8 @@ seconds; see [Isolation between owners](networking.md#isolation-between-owners))
 | :-- | :--------- |
 | `/var/log/datacenter-startup.log` | Installer (falls back to `/tmp/dcvm-install.log`) |
 | `/var/log/dcvm-backup.log` | `dcvm backup` |
-| `/var/log/dcvm/audit.log`, `journalctl -u 'dcvm@*'` | Every request from a user without root: who, what, allowed or denied, exit status ([Users and agents](users.md#audit-log)) |
-| `/var/log/dcvm-reaper.log` | VMs deleted because their `--ttl` ran out |
+| `/var/log/dcvm/audit.log`, `journalctl -u 'dcvm@*'` | Every request from a user without root: who, what, allowed or denied, exit status; and one `vm-end` line for every VM that ends, root's too ([Users and agents](users.md#audit-log)) |
+| `/var/log/dcvm-reaper.log` | VMs deleted because their `--ttl` ran out, interrupted deletes the reaper finished, reservations of dead creates it released and port forwards of gone VMs it removed |
 | `/var/log/datacenter-storage.log` | `dcvm storage` / `storage-cleanup` and its hourly timer: per-VM disk usage |
 | `/var/log/cloud-init-output.log`, `/var/log/dcvm-packages.log` | Inside a VM: first boot, and `-k` packages that failed to install |
 | `journalctl -u libvirtd` | libvirt and QEMU |
