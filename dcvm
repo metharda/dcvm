@@ -101,6 +101,7 @@ System:
   fix-lock <vm> | --all         Clear stale disk locks when a VM will not start
   user add|remove|list          Who may use dcvm without root (admins)
   owner <vm> <user>             Hand a VM to another user (admins)
+  reap [--dry-run]              Delete expired VMs, finish interrupted deletes and creates (admins)
   whoami                        Your dcvm user and role
   uninstall                     Remove dcvm, its VMs and data
   version [--json]              Show the version (--json: version, API level, extensions)

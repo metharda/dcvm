@@ -123,23 +123,133 @@ reap_expired() {
   locks=${locks:-/run/dcvm/locks}
   # Without libvirt every VM looks gone, and its folder and record would be lost.
   virsh list --all --name >/dev/null 2>&1 || {
-    echo "dcvm reap: libvirt is not answering; trying again next run" >&2
-    return 1
+    print_error "libvirt is not answering, so nothing was reaped; the timer tries again in 5 minutes" libvirt-unavailable
+    return "$(error_status libvirt-unavailable)"
   }
   mkdir -p -m 700 "$locks" || return 1
   for f in "${DCVM_STATE_DIR:-/var/lib/dcvm}"/vms/*; do
     [ -f "$f" ] || continue
     vm=${f##*/}
     ttl_ended "$vm" || continue
+    if [ "$DRY_RUN" = true ]; then
+      would "delete $vm: its TTL ended $(date -d "@$(registry_get "$vm" expires)" '+%Y-%m-%d %H:%M')"
+      continue
+    fi
     # Waits past the service's 300 s TMOUT, so a looping user's next question can't take the lock first; checked again under it, so a dcvm ttl renewal meanwhile wins.
     exec {lockfd}>>"$locks/vm-$vm"
-    if flock -w 330 "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) && DCVM_VM_LOCKS="$vm" "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
+    if flock -w 330 "$lockfd" && ttl_ended "$vm" && expires=$(registry_get "$vm" expires) &&
+      DCVM_VM_LOCKS="$vm" DCVM_END_REASON=ttl-expired DCVM_ORIGIN=reaper "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
       count=$((count + 1))
       log_to_file "/var/log/dcvm-reaper.log" "deleted $vm (ttl ended $(date -d "@$expires" -Is))" 2>/dev/null
     fi
     exec {lockfd}>&-
   done
   [ "$count" -gt 0 ] && echo "dcvm reap: deleted $(plural "$count" VM) whose time ran out"
+  return 0
+}
+
+# The server writes a creating record only once name, record and folder were free, so an old one without a domain is a dead create.
+orphan_record() {
+  local vm="$1" names="$2" f created
+  f=$(registry_file "$vm") || return 1
+  case "$(registry_get "$vm" state)" in
+  deleting)
+    [ -n "$(find "$f" -mmin +5 2>/dev/null)" ] && echo tombstone
+    ;;
+  creating)
+    grep -qxF -- "$vm" <<<"$names" && return 1
+    created=$(registry_get "$vm" created)
+    [[ "$created" =~ ^[0-9]+$ ]] || created=$(stat -c %Y "$f" 2>/dev/null) || return 1
+    [ $(($(date +%s) - created)) -gt 3600 ] && echo reservation
+    ;;
+  esac
+  return 0
+}
+
+sweepable_folder() {
+  local dir="$DATACENTER_BASE/vms/$1" real
+  [ -e "$dir" ] || [ -L "$dir" ] || return 0
+  [ ! -L "$dir" ] && [ -d "$dir" ] || return 1
+  real=$(realpath -e -- "$dir") && [ "$real" = "$(realpath -e -- "$DATACENTER_BASE/vms")/$1" ] || return 1
+  ! folder_in_use_by_domain "$real" && ! folder_in_use_by_domain "$dir"
+}
+
+# Only state dcvm wrote goes, each under the VM's lock: flock frees a dead process's lock, so a held one means a live command.
+sweep_orphans() {
+  local f vm names action lockfd ip ssh_port http_port seen=" "
+  local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}" marks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/orphans}"
+  locks=${locks:-/run/dcvm/locks} marks=${marks:-/run/dcvm/orphans}
+  names=$(virsh list --all --name 2>/dev/null) || die libvirt-unavailable "libvirt is not answering, so nothing was swept; the timer tries again in 5 minutes"
+  [ "$DRY_RUN" = true ] || mkdir -p -m 700 "$locks" "$marks" || return 1
+  for f in "${DCVM_STATE_DIR:-/var/lib/dcvm}"/vms/*; do
+    vm=${f##*/}
+    [ -f "$f" ] && safe_vm_name "$vm" || continue
+    action=$(orphan_record "$vm" "$names") && [ -n "$action" ] || continue
+    if [ "$DRY_RUN" = true ]; then
+      case "$action" in
+      tombstone) would "finish the interrupted delete of $vm" ;;
+      reservation) would "release $vm's reservation, left by a create interrupted over an hour ago$(sweepable_folder "$vm" || echo " (its folder stays: a symlink, or a domain uses it)")" ;;
+      esac
+      continue
+    fi
+    exec {lockfd}>>"$locks/vm-$vm"
+    if flock -n "$lockfd" && names=$(virsh list --all --name 2>/dev/null) && action=$(orphan_record "$vm" "$names"); then
+      case "$action" in
+      tombstone)
+        if DCVM_VM_LOCKS="$vm" DCVM_END_REASON=orphan-swept DCVM_ORIGIN=reaper "$SCRIPT_DIR/delete-vm.sh" "$vm" >/dev/null 2>&1; then
+          echo "dcvm reap: finished the interrupted delete of $vm"
+          log_to_file "/var/log/dcvm-reaper.log" "finished the interrupted delete of $vm" 2>/dev/null
+        fi
+        ;;
+      reservation)
+        if sweepable_folder "$vm"; then
+          rm -rf -- "${DATACENTER_BASE:?}/vms/$vm"
+          registry_remove "$vm"
+          echo "dcvm reap: released $vm's reservation, left by an interrupted create"
+          log_to_file "/var/log/dcvm-reaper.log" "released the reservation of $vm (create interrupted)" 2>/dev/null
+        else
+          print_warning "dcvm reap: kept $vm's reservation: its folder is a symlink, outside $DATACENTER_BASE/vms or used by a domain"
+        fi
+        ;;
+      esac
+    fi
+    exec {lockfd}>&-
+  done
+  # A row seen in two runs 30 minutes apart: a create or restore recording its VM is long done by then.
+  while read -r vm ip ssh_port http_port; do
+    safe_vm_name "$vm" && [[ "$ssh_port $http_port" =~ ^[0-9]+\ [0-9]+$ ]] && valid_ipv4 "$ip" || continue
+    grep -qxF -- "$vm" <<<"$names" && continue
+    [ "$(registry_get "$vm" state)" != creating ] || continue
+    seen+="$vm "
+    if [ "$DRY_RUN" = true ]; then
+      would "remove the port forwards of $vm ($ssh_port, $http_port $SYM_ARROW $ip): its VM is gone$([ -e "$marks/map-$vm" ] || echo "; first seen now, so a run 30 minutes later does it")"
+      continue
+    fi
+    if [ ! -e "$marks/map-$vm" ]; then
+      : >"$marks/map-$vm"
+      continue
+    fi
+    [ -n "$(find "$marks/map-$vm" -mmin +30 2>/dev/null)" ] || continue
+    exec {lockfd}>>"$locks/vm-$vm"
+    if flock -n "$lockfd" && lock_port_mappings; then
+      if names=$(virsh list --all --name 2>/dev/null) && ! grep -qxF -- "$vm" <<<"$names" &&
+        [ "$(registry_get "$vm" state)" != creating ] && [ "$(awk -v v="$vm" '$1 == v { print $1, $2, $3, $4; exit }' "$(get_port_mappings_file)")" = "$vm $ip $ssh_port $http_port" ]; then
+        cleanup_port_forwarding_for_vm "$ip" "$ssh_port" "$http_port" >/dev/null 2>&1
+        drop_port_mapping "$vm"
+        rm -f "$marks/map-$vm"
+        echo "dcvm reap: removed the port forwards of $vm, whose VM is gone"
+        log_to_file "/var/log/dcvm-reaper.log" "removed the port forwards of $vm ($ssh_port, $http_port -> $ip): its VM is gone" 2>/dev/null
+      fi
+    fi
+    [ -z "${PORT_LOCK_FD:-}" ] || exec {PORT_LOCK_FD}>&-
+    PORT_LOCK_FD=""
+    exec {lockfd}>&-
+  done < <(read_port_mappings 2>/dev/null)
+  if [ "$DRY_RUN" != true ]; then
+    for f in "$marks"/map-*; do
+      [ -e "$f" ] && [[ "$seen" != *" ${f##*/map-} "* ]] && rm -f "$f"
+    done
+  fi
   return 0
 }
 
@@ -247,7 +357,7 @@ usage() {
   protect | unprotect) echo "Usage: dcvm protect <vm> | dcvm unprotect <vm>    A protected VM refuses delete and restore" ;;
   share | unshare) echo "Usage: dcvm share <vm> | dcvm unshare <vm>    Let every user's VMs connect to it, or only its owner's (the default)" ;;
   ttl) echo "Usage: dcvm ttl <vm> [<90m|2h|3d>|off] [--json]    Show the VM's expiry, renew it from now, or remove it; the reaper deletes the VM then, even if protected" ;;
-  reap) echo "Usage: dcvm reap                  Delete VMs whose TTL has passed, protected or not (admins; the timer runs it every 5 minutes)" ;;
+  reap) echo "Usage: dcvm reap [-n|--dry-run]   Delete VMs whose TTL has passed, protected or not; finish interrupted deletes, release dead creates, remove port forwards of gone VMs (admins; the timer runs it every 5 minutes; -n only shows what it would do)" ;;
   user) echo "Usage: dcvm user add <user> [--admin] | remove <user> | list    Who may use dcvm without root (admins)" ;;
   owner) echo "Usage: dcvm owner <vm> <user>     Hand a VM to another user (admins)" ;;
   esac
@@ -294,9 +404,12 @@ main() {
     vm_ttl "${args[0]}" "${args[1]:-}" "$json"
     ;;
   reap)
-    [ $# -eq 0 ] || die invalid-argument "Usage: dcvm reap"
+    parse_dry_run "$@"
+    [ ${#ARGS[@]} -eq 0 ] || die invalid-argument "Usage: dcvm reap [-n|--dry-run]"
     require_admin
-    reap_expired
+    dry_run_title
+    reap_expired || exit
+    sweep_orphans
     ;;
   user) manage_users "$@" ;;
   owner)

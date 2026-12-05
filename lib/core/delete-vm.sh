@@ -19,9 +19,38 @@ remove_vm_storage_pool() {
   return 0
 }
 
+end_reason() {
+  case "${DCVM_END_REASON:-}" in
+  ttl-expired | orphan-swept) echo "$DCVM_END_REASON" ;;
+  *) echo deleted ;;
+  esac
+}
+
+# The reaper finishing a crashed delete names that delete's own reason.
+audit_deleted() {
+  local reason
+  reason=$(end_reason)
+  if [ "$reason" = orphan-swept ]; then
+    audit_vm_end "$1" "$reason" "$(registry_get "$1" end_reason | grep . || echo deleted)"
+  else
+    audit_vm_end "$1" "$reason"
+  fi
+}
+
+# Matched by address: the domain, and with it the MAC, is gone.
+release_static_reservation() {
+  local ip="$1" net="${NETWORK_NAME:-datacenter-net}" host
+  [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
+  host=$(virsh net-dumpxml --inactive -- "$net" 2>/dev/null | grep -oE "<host [^>]*ip=['\"]${ip//./[.]}['\"][^>]*/>" | head -1)
+  [ -n "$host" ] || return 0
+  virsh net-update "$net" delete ip-dhcp-host "$host" --config >/dev/null 2>&1
+  virsh net-update "$net" delete ip-dhcp-host "$host" --live >/dev/null 2>&1
+  return 0
+}
+
 # A record whose domain is gone (a failed create, or a VM undefined outside dcvm) still holds the name, disk and ports.
 delete_leftovers() {
-  local vm="$1" names port_file ip ssh_port http_port
+  local vm="$1" names port_file ip ssh_port http_port static_ip
   # dominfo fails while libvirt is down too; only a listing that answers proves the VM gone.
   if ! names=$(virsh list --all --name 2>/dev/null); then
     print_error "libvirt is not answering; nothing of $vm was deleted" libvirt-unavailable
@@ -49,7 +78,10 @@ delete_leftovers() {
   exec {PORT_LOCK_FD}>&-
   remove_vm_storage_pool "$vm"
   rm -rf "${DATACENTER_BASE:?}/vms/$vm"
+  static_ip=$(sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "$DATACENTER_BASE/config/network/$vm.conf" 2>/dev/null | head -1)
+  [ -z "$static_ip" ] || release_static_reservation "$static_ip"
   rm -f "$DATACENTER_BASE/config/network/$vm.conf"
+  audit_deleted "$vm"
   registry_remove "$vm"
   ui_done ok "$vm deleted" "its domain was already gone; record, folder and port forwards removed"
 }
@@ -62,8 +94,11 @@ delete_single_vm() {
     return "$(error_status invalid-argument)"
   fi
   lock_vm_name "$VM_NAME" || return
-  # TTL wins over protect, so the reaper can delete a protected VM whose time ran out.
-  if [ "$(registry_get "$VM_NAME" protected)" = 1 ] && ! ttl_ended "$VM_NAME"; then
+  local prev_state had_record=false
+  prev_state=$(registry_get "$VM_NAME" state)
+  [ -f "$(registry_file "$VM_NAME")" ] && had_record=true
+  # TTL wins over protect, so the reaper can delete a protected VM whose time ran out; a tombstone already passed this check.
+  if [ "$(registry_get "$VM_NAME" protected)" = 1 ] && ! ttl_ended "$VM_NAME" && [ "$prev_state" != deleting ]; then
     print_error "$VM_NAME is protected: dcvm unprotect $VM_NAME first" denied
     return "$(error_status denied)"
   fi
@@ -119,12 +154,20 @@ delete_single_vm() {
 
   virsh autostart "$VM_NAME" --disable >/dev/null 2>&1 || true
 
+  # A crash from here on leaves a tombstone, which the reaper finishes.
+  [ "$prev_state" = deleting ] || registry_set "$VM_NAME" "state=deleting" "end_reason=$(end_reason)"
+
   # Not --remove-all-storage: an attached ISO may be a shared file of root's.
   # --nvram: libvirt refuses to undefine a UEFI VM that keeps its variables.
   local undefine_err
   if undefine_err=$(virsh undefine "$VM_NAME" --nvram 2>&1) || undefine_err=$(virsh undefine "$VM_NAME" 2>&1); then
     [ -n "$VM_DISK_PATH" ] && [ -f "$VM_DISK_PATH" ] && rm -f "$VM_DISK_PATH"
   else
+    if [ "$had_record" = false ]; then
+      registry_remove "$VM_NAME"
+    elif [ "$prev_state" != deleting ]; then
+      registry_set "$VM_NAME" "state=${prev_state:-ready}" "end_reason="
+    fi
     print_error "libvirt would not remove $VM_NAME, so its disk is kept: $undefine_err"
     return 1
   fi
@@ -149,6 +192,7 @@ delete_single_vm() {
   if check_vm_exists "$VM_NAME"; then
     left+=("VM still exists in libvirt")
   else
+    audit_deleted "$VM_NAME"
     registry_remove "$VM_NAME"
   fi
   sleep 2

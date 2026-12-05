@@ -2504,6 +2504,38 @@ ttl_ended() {
   [[ "$e" =~ ^[0-9]+$ ]] && [ "$e" -le "$(date +%s)" ]
 }
 
+# Called while the record still names the owner; a create's own undo may run before any record exists.
+audit_vm_end() {
+  local vm="$1" reason="$2" was="${3:-}" log="${DCVM_AUDIT_LOG:-/var/log/dcvm/audit.log}" uid owner expires line
+  uid=$(registry_get "$vm" owner_uid) owner=$(registry_get "$vm" owner)
+  if [ -z "$uid" ] && [ "$reason" = create-failed ]; then
+    uid=$(caller_uid) owner=$(caller_user)
+  fi
+  [[ "${uid:-0}" =~ ^[0-9]+$ ]] || uid=""
+  line=$(printf '{"ts":"%s","event":"vm-end","vm":%s,"owner_uid":%s,"owner":%s,"reason":%s' "$(date +%Y-%m-%dT%H:%M:%S%z)" \
+    "$(json_str "$vm")" "${uid:-0}" "$(json_str "${owner:-root}")" "$(json_str "$reason")")
+  [ -z "$was" ] || line+=",\"was\":$(json_str "$was")"
+  line+=$(printf ',"uid":%s,"user":%s,"role":%s,"origin":%s,"pid":%s' "$(caller_uid)" "$(json_str "$(caller_user)")" \
+    "$(json_str "$(caller_role)")" "$(json_str "${DCVM_ORIGIN:-terminal}")" "$$")
+  expires=$(registry_get "$vm" expires)
+  [ "$reason" != ttl-expired ] || [[ ! "$expires" =~ ^[0-9]+$ ]] || line+=",\"expires\":$expires"
+  # One write with O_APPEND, so it can't interleave with the server's lines.
+  { mkdir -p -m 750 "${log%/*}" && (umask 027 && printf '%s}\n' "$line" >>"$log"); } 2>/dev/null || :
+}
+
+# A domrenamed 0.9 VM or a hand-made domain may still use a folder no record names; unknown counts as in use.
+folder_in_use_by_domain() {
+  local dir="${1%/}" uuids uuid xml path
+  uuids=$(virsh list --all --uuid 2>/dev/null) || return 0
+  for uuid in $uuids; do
+    xml=$(virsh dumpxml --inactive -- "$uuid" 2>/dev/null) || return 0
+    while IFS= read -r path; do
+      [[ "$path/" != "$dir/"* ]] || return 0
+    done < <(sed -nE "s/.*<source (file|dir)=['\"]([^'\"]*)['\"].*/\2/p; s/.*<(nvram|loader)[^>]*>([^<]*)<.*/\2/p" <<<"$xml")
+  done
+  return 1
+}
+
 # A socket request's service is stopped with every process left in it, so a job that must outlive
 # the request gets a transient unit of its own; it runs with dcvm's config loaded.
 run_detached() {
