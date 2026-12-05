@@ -2721,17 +2721,35 @@ ssh_banner() {
   LC_ALL=C timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2" || exit 1; IFS= read -r -t 2 -n 255 l <&3; printf %s "${l//[^[:print:]]/}"' _ "$1" "${2:-22}" 2>/dev/null
 }
 
+# OpenSSH 9.8+ penalizes a source for each connection that never authenticates, so a VM's banner is read at most once per 5 s; the domain ID changes on every start.
+probe_ssh() {
+  local vm="$1" ip="$2" dir="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/probe}" id now c_id c_ip c_at c_ssh c_ci banner ssh=false ci=false
+  dir=${dir:-/run/dcvm/probe}
+  id=$(virsh domid -- "$vm" 2>/dev/null)
+  [[ "$id" =~ ^[0-9]+$ ]] && safe_vm_name "$vm" || id=""
+  printf -v now '%(%s)T' -1
+  if [ -n "$id" ] && read -r c_id c_ip c_at c_ssh c_ci <"$dir/$vm" 2>/dev/null && [ "$c_id $c_ip" = "$id $ip" ] &&
+    [[ "$c_at $c_ssh $c_ci" =~ ^[0-9]+\ (true|false)\ (true|false)$ ]] && ((now >= c_at && now - c_at < 5)); then
+    echo "$c_ssh $c_ci"
+    return 0
+  fi
+  banner=$(ssh_banner "$ip")
+  [[ "$banner" == SSH-2.0-* ]] && ssh=true
+  [ "$ssh" = true ] && [[ "$banner" == *" dcvm-setup-done" ]] && ci=true
+  # Only an answered banner was a penalized connection; a failed probe is tried again at once.
+  if [ "$ssh" = true ] && [ -n "$id" ] && mkdir -p -m 700 "$dir" 2>/dev/null; then
+    { echo "$id $ip $now $ssh $ci" >"$dir/.$vm.$$" && mv -f "$dir/.$vm.$$" "$dir/$vm"; } 2>/dev/null || rm -f "$dir/.$vm.$$"
+  fi
+  echo "$ssh $ci"
+}
+
 # Cumulative rungs as five words (running address ssh cloud_init ready); cloud_init is null when dcvm can't know.
 vm_readiness() {
-  local vm="$1" state="$2" ip="$3" banner="" run=false addr=false ssh=false ci=false
+  local vm="$1" state="$2" ip="$3" run=false addr=false ssh=false ci=false
   [ "$state" = running ] && run=true
   [ "$run" = true ] && valid_vm_ip "$ip" && addr=true
-  [ "$addr" = true ] && banner=$(ssh_banner "$ip") && [[ "$banner" == SSH-2.0-* ]] && ssh=true
-  if [ "$ssh" = true ] && [[ "$banner" == *" dcvm-setup-done" ]]; then
-    ci=true
-  elif [ "$(registry_get "$vm" setup_marker)" != 1 ]; then
-    ci=null
-  fi
+  [ "$addr" = true ] && read -r ssh ci < <(probe_ssh "$vm" "$ip")
+  [ "$ci" = true ] || [ "$(registry_get "$vm" setup_marker)" = 1 ] || ci=null
   echo "$run $addr $ssh $ci $([ "$ssh" = true ] && [ "$ci" != false ] && echo true || echo false)"
 }
 

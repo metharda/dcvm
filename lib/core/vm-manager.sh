@@ -35,6 +35,7 @@ lock_or_skip() {
 
 run_on_vms() {
   local title="$1" action="$2" label="$3" vms="$4" vm ok=0 n
+  RUN_ON_VMS_OK=""
   n=$(grep -c . <<<"$vms" || true)
   ui_title "$title" "$(plural "$n" VM)"
   while read -r vm; do
@@ -47,12 +48,37 @@ run_on_vms() {
     if virsh "$action" "$vm" >/dev/null 2>&1; then
       ui_step ok "$vm" "$label"
       ok=$((ok + 1))
+      RUN_ON_VMS_OK+="$vm"$'\n'
     else
       ui_step fail "$vm" "virsh $action failed"
       [ "$action" = start ] && explain_failure "$vm"
     fi
   done <<<"$vms"
   return $((n - ok > 0))
+}
+
+STOP_TIMEOUT=120
+
+# libvirt reports a guest that is handling the shutdown request as running: a start right after an unwaited stop would find it running.
+wait_shut_off() {
+  local vm="$1" i
+  for ((i = 0; ; i++)); do
+    case "$(get_vm_state "$vm")" in
+    "shut off") return 0 ;;
+    crashed | not-found) return 1 ;;
+    esac
+    # The service makes it when a caller without a terminal goes away.
+    [ ! -e "${DCVM_CANCEL_FILE:-}" ] || return 130
+    [ "$i" -lt "$2" ] || return 1
+    sleep 1
+  done
+}
+
+stop_failed() {
+  local state
+  state=$(get_vm_state "$1")
+  [ "$state" = running ] && state="still running after ${STOP_TIMEOUT}s" || state="$state, not off"
+  echo "$state; power it off: dcvm stop $1 --force"
 }
 
 # Restarts a running VM. When its disk has to change (see prepare_vm_disk),
@@ -154,7 +180,16 @@ stop_vms() {
       return 0
     fi
     run_on_vms "Stopping VMs" shutdown "shutting down" "$vms" || rc=1
-    echo -e "  ${DIM}A clean shutdown takes a few seconds; dcvm list shows when they are off.${NC}"
+    local vm w end=$((SECONDS + STOP_TIMEOUT)) stuck=0
+    while read -r vm; do
+      [ -n "$vm" ] || continue
+      w=0
+      ui_run "Shutting down" wait_shut_off "$vm" $((end > SECONDS ? end - SECONDS : 0)) || w=$?
+      [ "$w" != 130 ] || die interrupted "Stopped waiting; the VMs are still shutting down (dcvm list)"
+      [ "$w" = 0 ] || { ui_step fail "$vm" "$(stop_failed "$vm")" && stuck=$((stuck + 1)); }
+    done <<<"$RUN_ON_VMS_OK"
+    [ "$stuck" = 0 ] || rc=1
+    [ "$stuck" != 0 ] || [ -z "$RUN_ON_VMS_OK" ] || echo -e "  ${DIM}They are off.${NC}"
     echo ""
     return $rc
   else
@@ -171,12 +206,18 @@ stop_vms() {
         return 1
       fi
     elif virsh list | grep -q " $target .*running"; then
-      if virsh shutdown "$target" >/dev/null; then
-        print_success "$target is shutting down"
-        echo -e "  ${DIM}If its guest ignores the request: dcvm stop $target --force${NC}"
-      else
+      if ! virsh shutdown "$target" >/dev/null; then
         print_error "Failed to stop VM '$target'"
+        return 1
       fi
+      local w=0
+      ui_run "Shutting down" wait_shut_off "$target" "$STOP_TIMEOUT" || w=$?
+      [ "$w" != 130 ] || die interrupted "Stopped waiting; $target is still shutting down (dcvm info $target)"
+      if [ "$w" != 0 ]; then
+        print_error "$target is $(stop_failed "$target")" failed
+        return 1
+      fi
+      print_success "$target is off"
     else
       echo -e "${DIM}${SYM_DOT}${NC} $target is not running"
     fi
@@ -309,7 +350,7 @@ Usage:
   dcvm list [--json]          VMs with state, IP, vCPU and memory (and owner, for admins)
   dcvm status                 The same, plus port forwards (and the network, for admins)
   dcvm start <vm> | --all     Start one VM, or every dcvm VM (yours, without root)
-  dcvm stop <vm> | --all      Shut down one VM, or every dcvm VM
+  dcvm stop <vm> | --all      Shut down one VM, or every dcvm VM, and wait until off (${STOP_TIMEOUT}s at most)
   dcvm stop <vm> --force      Power off a VM whose guest ignores the shutdown request
   dcvm restart <vm> | --all   Restart one VM, or every dcvm VM
   dcvm console [vm]           Serial console of a VM (exit with Ctrl+]); without a name, access hints

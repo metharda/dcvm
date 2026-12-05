@@ -39,6 +39,8 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
   no `--wait`. Follow them with `dcvm wait vm1`. `restart` keeps the VM
   running through the reboot, so `wait` can still answer from the boot
   before it: use `dcvm stop vm1`, `dcvm start vm1`, then `dcvm wait vm1`.
+  `stop` returns once the VM is off; exit 1 after 120 seconds means the
+  guest ignored the request: `dcvm stop vm1 --force` powers it off.
   `dcvm info vm1 --json` shows the steps in `readiness`: `running`,
   `address`, `ssh`, `cloud_init` (null for ISO VMs and VMs made before 1.0,
   which count as ready once SSH answers) and `ready`.
