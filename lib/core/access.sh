@@ -20,7 +20,7 @@ no_such_vm() {
 }
 
 show_info() {
-  local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created shared
+  local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created shared ready
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
     no_such_vm "$vm"
   fi
@@ -28,6 +28,7 @@ show_info() {
   # dcvm ssh/exec/cp connect to this address; a guest agent could name another VM's.
   ip=$(get_vm_ip_trusted "$vm")
   [ "$ip" = N/A ] && ip=""
+  ready=$(vm_readiness "$vm" "$state" "$ip")
   cpus=$(virsh dominfo -- "$vm" 2>/dev/null | awk '/^CPU\(s\)/ { print $2 }')
   mem=$(virsh dominfo -- "$vm" 2>/dev/null | awk '/^Max memory/ { print int($3 / 1024) }')
   owner=$(registry_get "$vm" owner)
@@ -36,10 +37,11 @@ show_info() {
   created=$(registry_get "$vm" created)
   shared=$(registry_get "$vm" shared)
   if [ "$json" = --json ]; then
-    printf '{"api":%s,"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s,"shared":%s}\n' \
+    printf '{"api":%s,"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s,"shared":%s,"readiness":%s}\n' \
       "$DCVM_API" "$(json_str "$vm")" "$(json_str "$state")" "$([ -n "$ip" ] && json_str "$ip" || echo null)" \
       "$(login=$(vm_login "$vm") && [ -n "$login" ] && json_str "$login" || echo null)" "$(json_str "${owner:-root}")" "${cpus:-null}" "${mem:-null}" \
-      "$([ "$protected" = 1 ] && echo true || echo false)" "${expires:-null}" "${created:-null}" "$([ "$shared" = 1 ] && echo true || echo false)"
+      "$([ "$protected" = 1 ] && echo true || echo false)" "${expires:-null}" "${created:-null}" "$([ "$shared" = 1 ] && echo true || echo false)" \
+      "$(readiness_json "$ready")"
     return 0
   fi
   echo ""
@@ -47,9 +49,52 @@ show_info() {
     "Owner" "${owner:-root}" "Resources" "${cpus:-?} vCPU, ${mem:-?} MB" \
     "Protected" "$([ "$protected" = 1 ] && echo yes || echo no)" \
     "Shared" "$([ "$shared" = 1 ] && echo "yes, every user's VMs may connect to it" || echo "no, only its owner's VMs reach it")" \
-    "Expires" "$([ -n "$expires" ] && date -d "@$expires" '+%Y-%m-%d %H:%M' || echo never)"
+    "Expires" "$([ -n "$expires" ] && date -d "@$expires" '+%Y-%m-%d %H:%M' || echo never)" \
+    "Ready" "$(readiness_text "$ready")"
   echo ""
 }
+
+# No lock, so the reaper and the owner's commands go on; the pinned UUID keeps a recreated name's address unprinted.
+wait_ready() {
+  local vm="$1" timeout="$2" json="$3" uuid now info="" end
+  if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
+    no_such_vm "$vm"
+  fi
+  uuid=$(virsh domuuid -- "$vm" 2>/dev/null)
+  [ -n "$uuid" ] || no_such_vm "$vm"
+  end=$((SECONDS + timeout))
+  [ "$json" = --json ] || print_info "Waiting up to ${timeout}s for $vm's SSH and first-boot setup"
+  while :; do
+    # The service makes it when a caller without a terminal goes away.
+    [ ! -e "${DCVM_CANCEL_FILE:-}" ] || die interrupted "Stopped waiting for $vm; the VM is unchanged"
+    now=$(virsh domuuid -- "$vm" 2>/dev/null)
+    # A failing virsh is a blip: the next poll asks again.
+    if [ -n "$now" ] || virsh list --all --name >/dev/null 2>&1; then
+      if [ "$now" != "$uuid" ] || ! vm_visible "$vm" || [ "$(registry_get "$vm" state)" = deleting ]; then
+        die not-found "No VM named $vm"
+      fi
+      info=$(show_info "$vm" --json 2>/dev/null) || info=""
+    fi
+    case "$info" in
+    *'"ready":true}'* | *'"state":"shut off"'* | *'"state":"crashed"'*) break ;;
+    esac
+    [ "$SECONDS" -lt "$end" ] || break
+    sleep 3
+  done
+  [ -n "$info" ] || info=$(show_info "$vm" --json) || return
+  [ "$json" != --json ] || echo "$info"
+  case "$info" in
+  *'"ready":true}'*)
+    [ "$json" = --json ] || ui_done ok "$vm is ready" "$(readiness_text "$(readiness_words "$info")")"
+    return 0
+    ;;
+  *'"state":"shut off"'* | *'"state":"crashed"'*) print_error "$vm is not running: start it first (dcvm start $vm)" ;;
+  *) print_error "$vm is not ready after ${timeout}s: $(readiness_text "$(readiness_words "$info")")" ;;
+  esac
+  return 1
+}
+
+readiness_words() { sed -n 's/.*"readiness":{"running":\([a-z]*\),"address":\([a-z]*\),"ssh":\([a-z]*\),"cloud_init":\([a-z]*\),"ready":\([a-z]*\)}.*/\1 \2 \3 \4 \5/p' <<<"$1"; }
 
 set_protected() {
   local vm="$1" value="$2"
@@ -242,7 +287,8 @@ set_owner() {
 
 usage() {
   case "$1" in
-  info) echo "Usage: dcvm info <vm> [--json]     State, IP, login user, owner, resources, expiry" ;;
+  info) echo "Usage: dcvm info <vm> [--json]     State, IP, login user, owner, resources, expiry, readiness" ;;
+  wait) echo "Usage: dcvm wait <vm> [--ready] [--timeout <1-3600>] [--json]    Wait until SSH answers and first-boot setup has finished (default 600 s); exits 1 on timeout or a stopped VM" ;;
   whoami) echo "Usage: dcvm whoami [--json]        Your dcvm user and role (root, admin or user)" ;;
   protect | unprotect) echo "Usage: dcvm protect <vm> | dcvm unprotect <vm>    A protected VM refuses delete and restore" ;;
   share | unshare) echo "Usage: dcvm share <vm> | dcvm unshare <vm>    Let every user's VMs connect to it, or only its owner's (the default)" ;;
@@ -273,6 +319,27 @@ main() {
     done
     [ ${#args[@]} -eq 1 ] || die invalid-argument "Usage: dcvm info <vm> [--json]"
     show_info "${args[0]}" "$json"
+    ;;
+  wait)
+    local args=() json="" timeout=600
+    while [ $# -gt 0 ]; do
+      case "$1" in
+      --json) json=--json ;;
+      --ready) ;;
+      --timeout)
+        [ $# -ge 2 ] || die invalid-argument "Usage: dcvm wait <vm> [--ready] [--timeout <1-3600>] [--json]"
+        timeout=$2
+        shift
+        ;;
+      --timeout=*) timeout=${1#*=} ;;
+      -*) die invalid-argument "Usage: dcvm wait <vm> [--ready] [--timeout <1-3600>] [--json]" ;;
+      *) args+=("$1") ;;
+      esac
+      shift
+    done
+    [ ${#args[@]} -eq 1 ] || die invalid-argument "Usage: dcvm wait <vm> [--ready] [--timeout <1-3600>] [--json]"
+    [[ "$timeout" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$timeout" -le 3600 ] || die invalid-argument "--timeout is a number of seconds from 1 to 3600"
+    wait_ready "${args[0]}" "$timeout" "$json"
     ;;
   protect | unprotect | share | unshare)
     [ $# -eq 1 ] || die invalid-argument "Usage: dcvm $cmd <vm>"

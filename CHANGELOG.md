@@ -29,6 +29,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - Running the same `create -f` again returns your existing VM with exit 0 (`"created": false` in JSON, `"created": true` for a new one) instead of failing, as long as it was made with the same options and password; your own VM made with other options fails with `exists-different` (#207)
 - `dcvm delete <vm> --json` prints `{"api":1,"name":...,"deleted":true}`, and `"deleted":false` with exit 0 for a VM that doesn't exist or isn't yours, so a retried delete doesn't fail (#207)
 - The installer says when the host is end of life (Debian 11, Ubuntu 20.04) and what to do; it never changes the package sources (#214)
+- `info --json` reports `readiness`, and `dcvm wait <vm>` waits until first-boot setup has finished (#259)
 
 ### Changed
 
