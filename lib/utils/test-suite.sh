@@ -3043,6 +3043,34 @@ test_self_update_revert_and_lock() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317 # stubs are called by install_dcvm_tree
+test_install_dcvm_tree_selinux() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    chown() { :; }
+    selinuxenabled() { [ "${SEL:-1}" = 1 ]; }
+    restorecon() {
+      echo "restorecon $* $([ -f "$t/bin/dcvm" ] && [ ! -e "$t/stage/dcvm" ] && echo after)" >>"$t/calls"
+      return "${RC:-0}"
+    }
+    tree() {
+      rm -rf "$t/stage" && mkdir -p "$t/stage/lib/utils" "$t/bin" && echo new >"$t/stage/dcvm" && echo x >"$t/stage/lib/utils/common.sh" &&
+        install_dcvm_tree "$t/stage" "$t/bin" "$t/lib" 2>>"$t/err" >/dev/null
+    }
+    tree && echo "on=$(cat "$t/calls")"
+    SEL=0 tree && echo "off=$(grep -c . "$t/calls")"
+    RC=1 tree && echo "failed=$(grep -c . "$t/calls") $(grep -c 'restorecon -RF' "$t/err")"
+  )
+  grep -q '^relabel_dcvm_tree /usr/local/bin/dcvm ' "$SCRIPT_DIR/../installation/post-update.sh" && r+=$'\npost-update'
+  if [ "$(tr '\n' '|' <<<"$r")" = "on=restorecon -RF $t/bin/dcvm $t/lib after|off=1|failed=2 1|post-update|" ]; then
+    log_test "PASS" "self-update and --revert restore the SELinux labels of the installed tree once it is in place (a backup's var_lib_t made datacenter-storage.service fail with 203/EXEC), only with SELinux on, and a failed relabel only warns"
+  else
+    log_test "FAIL" "self-update and --revert restore the SELinux labels of the installed tree once it is in place (a backup's var_lib_t made datacenter-storage.service fail with 203/EXEC), only with SELinux on, and a failed relabel only warns" "$(tr '\n' '|' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317 # stubs
 test_build_lock() {
   local t b out
@@ -5508,6 +5536,7 @@ test_stopped_vms_and_lifecycle_args() {
     delete_single_vm() { echo "delete:$*"; }
     prune_builds() { :; }
     list_datacenter_vms() { :; }
+    refresh_vm_filters() { :; }
     (main web --bogus 2>&1)
     (main web extra 2>&1)
     (main web --yes 2>&1)
@@ -7373,6 +7402,39 @@ test_nic_filter_updates() {
   fi
 }
 
+# shellcheck disable=SC2034,SC2317 # stubs are called by main
+test_delete_refreshes_filters() {
+  local t r
+  t=$(mktemp -d)
+  run_main() {
+    (
+      source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+      load_dcvm_config() { :; }
+      prune_builds() { :; }
+      list_datacenter_vms() { :; }
+      delete_single_vm() { eval "${DEL:-:}"; }
+      delete_all_vms() { eval "${ALL:-:}"; }
+      refresh_vm_filters() { echo refresh >>"$t/log"; }
+      main "$@"
+    ) >/dev/null 2>&1
+  }
+  r=$(
+    run_main a1 --yes && echo "single=$(grep -c . "$t/log")"
+    run_main --all && echo "all=$(grep -c . "$t/log")"
+    DEL='DELETED=false' run_main a1 --yes --json && echo "gone=$(grep -c . "$t/log")"
+    DEL='return 3' run_main a1 --yes
+    echo "refused=$(grep -c . "$t/log")"
+    ALL='return 1' run_main --all
+    echo "all-partial=$(grep -c . "$t/log")"
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "single=1 all=2 gone=2 refused=2 all-partial=3 " ]; then
+    log_test "PASS" "delete and delete --all update the VMs' network filters once, so the deleted MACs leave dcvm's policy sets, also after a partly failed --all; a retried delete of a gone VM and a refused or failed delete don't wait for a refresh"
+  else
+    log_test "FAIL" "delete and delete --all update the VMs' network filters once, so the deleted MACs leave dcvm's policy sets, also after a partly failed --all; a retried delete of a gone VM and a refused or failed delete don't wait for a refresh" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 # The host's nft and /etc/dcvm stay untouched: every test that reaches the isolation tables calls it in its subshell.
 # shellcheck disable=SC2034,SC2317 # globals and the stub are read by the code under test
 nft_stub() {
@@ -8478,16 +8540,16 @@ test_vm_isolation_ruleset_policy() {
   [ "$(grep '^add rule inet dcvm forward ' <<<"$out" | tr '\n' '|')" = 'add rule inet dcvm forward iifname "virbr-dc" oifname "virbr-dc" jump vm_to_vm|add rule inet dcvm forward iifname "virbr-dc" oifname != "virbr-dc" jump from_vm|' ] &&
     ruleset_has 'add chain inet dcvm input { type filter hook input priority 0; policy accept; }' &&
     [ "$(grep '^add rule inet dcvm input ' <<<"$out")" = 'add rule inet dcvm input iifname "virbr-dc" jump to_host' ] && r+="hooks "
-  [ "$(sed -n 's/^add rule inet dcvm from_vm //p' <<<"$out" | head -2 | tr '\n' '|')" = "ct direction reply accept|ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject with icmpx type admin-prohibited|" ] && r+="from-vm "
-  [ "$(sed -n 's/^add rule inet dcvm to_host //p' <<<"$out" | tr '\n' '|')" = "ether saddr != @nfs_ok tcp dport { 111, 2049 } counter reject with icmpx type admin-prohibited|ether saddr != @nfs_ok udp dport { 111, 2049 } counter reject with icmpx type admin-prohibited|ct direction reply accept|ct state related accept|udp dport 67 accept|ip daddr 10.10.10.1 udp dport 53 accept|ip daddr 10.10.10.1 tcp dport 53 accept|ip daddr 10.10.10.1 icmp type echo-request accept|ether saddr @nfs_ok ip daddr 10.10.10.1 tcp dport 2049 accept|ether saddr @host_open accept|counter reject with icmpx type admin-prohibited|" ] && r+="to-host "
+  [ "$(sed -n 's/^add rule inet dcvm from_vm //p' <<<"$out" | head -3 | tr '\n' '|')" = "ct direction reply accept|ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } meta l4proto tcp counter reject with tcp reset|ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject with icmpx type admin-prohibited|" ] && r+="from-vm "
+  [ "$(sed -n 's/^add rule inet dcvm to_host //p' <<<"$out" | tr '\n' '|')" = "ether saddr != @nfs_ok tcp dport { 111, 2049 } counter reject with tcp reset|ether saddr != @nfs_ok udp dport { 111, 2049 } counter reject with icmpx type admin-prohibited|ct direction reply accept|ct state related accept|udp dport 67 accept|ip daddr 10.10.10.1 udp dport 53 accept|ip daddr 10.10.10.1 tcp dport 53 accept|ip daddr 10.10.10.1 icmp type echo-request accept|ether saddr @nfs_ok ip daddr 10.10.10.1 tcp dport 2049 accept|ether saddr @host_open accept|meta l4proto tcp counter reject with tcp reset|counter reject with icmpx type admin-prohibited|" ] && r+="to-host "
   awk '/^add set inet dcvm host_open / { s = NR } /^add chain inet dcvm to_host$/ { c = NR } /@host_open/ && !u { u = NR } /jump to_host$/ { j = NR }
     /^flush set inet dcvm host_open$/ { f = NR } /^add element inet dcvm host_open / { e = NR } END { exit !(s && c && s < u && c < j && f < e) }' <<<"$out" && r+="declared-first "
   out=$(vm_isolation_ruleset 52:54:00:aa:bb:cc </dev/null)
   ! grep -q '^add element' <<<"$out" && grep -q '^flush set inet dcvm host_open$' <<<"$out" && grep -q '^flush set inet dcvm nfs_ok$' <<<"$out" && r+="empty-closed "
   if [ "$r" = "positive-sets junk-closed hooks from-vm to-host declared-first empty-closed " ]; then
-    log_test "PASS" "lan/nfs in dcvm's nftables table: positive sets (a MAC any closed VM carries, an unknown or a junk row gets only DHCP, DNS and ping to the host), private ranges rejected after replies, NFS rejected first in any state (#261)"
+    log_test "PASS" "lan/nfs in dcvm's nftables table: positive sets (a MAC any closed VM carries, an unknown or a junk row gets only DHCP, DNS and ping to the host), private ranges rejected after replies, NFS rejected first in any state, TCP with a reset (#261)"
   else
-    log_test "FAIL" "lan/nfs in dcvm's nftables table: positive sets (a MAC any closed VM carries, an unknown or a junk row gets only DHCP, DNS and ping to the host), private ranges rejected after replies, NFS rejected first in any state (#261)" "$r"
+    log_test "FAIL" "lan/nfs in dcvm's nftables table: positive sets (a MAC any closed VM carries, an unknown or a junk row gets only DHCP, DNS and ping to the host), private ranges rejected after replies, NFS rejected first in any state, TCP with a reset (#261)" "$r"
   fi
 }
 
@@ -8654,6 +8716,12 @@ test_doctor_net_policy_drift() {
     id() { echo "bob dcvm"; }
     virsh() { [ "$1 $2 $3" = "list --all --name" ] && printf 'a1\nb1\n'; }
     vm_network_macs() { echo "52:54:00:00:00:$1"; }
+    local -A live=()
+    # The loaded sets are the saved file's unless a case changes one by hand.
+    nft() {
+      [ "$1 $2 $3 $4" = "list set inet dcvm" ] || return 1
+      printf 'table inet dcvm {\n\tset %s {\n\t\ttype ether_addr\n\t\telements = { %s }\n\t}\n}\n' "$5" "${live[$5]-$(sed -n "s/^add element inet dcvm $5 { \(.*\) }$/\1/p" "$t/isolation.nft")}"
+    }
     registry_set a1 owner_uid=0 owner=root
     registry_set b1 owner_uid=1002 owner=bob
     printf 'add element inet dcvm host_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\nadd element inet dcvm nfs_ok { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\nadd element inet dcvm egress_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\n' >"$t/isolation.nft"
@@ -8666,11 +8734,20 @@ test_doctor_net_policy_drift() {
     registry_set a1 egress=open
     vm_network_macs() { echo "52:54:00:00:00:${1/b1/c1}"; }
     echo "mac=$(net_policy_drift)"
+    vm_network_macs() { echo "52:54:00:00:00:$1"; }
+    live[host_open]=52:54:00:00:00:a1
+    echo "live-missing=$(net_policy_drift)"
+    unset 'live[host_open]'
+    registry_set a1 egress=none
+    printf 'add element inet dcvm host_open { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\nadd element inet dcvm nfs_ok { 52:54:00:00:00:a1, 52:54:00:00:00:b1 }\nadd element inet dcvm egress_open { 52:54:00:00:00:b1 }\n' >"$t/isolation.nft"
+    [ -z "$(net_policy_drift)" ] && echo none-applied
+    live[egress_open]="52:54:00:00:00:a1, 52:54:00:00:00:b1"
+    echo "live-extra=$(net_policy_drift)"
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "applied limits=b1 egress=a1 mac=b1 " ]; then
-    log_test "PASS" "doctor names the VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf edited, an egress record changed, or a MAC the table doesn't know (#261, #262)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "applied limits=b1 egress=a1 mac=b1 live-missing=b1 none-applied live-extra=a1 " ]; then
+    log_test "PASS" "doctor names the VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf edited, an egress record changed, or a MAC the table doesn't know, also when only the loaded sets differ from the saved file (#261, #262)"
   else
-    log_test "FAIL" "doctor names the VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf edited, an egress record changed, or a MAC the table doesn't know (#261, #262)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor names the VMs whose lan/nfs or egress in the loaded table differ from their records now: limits.conf edited, an egress record changed, or a MAC the table doesn't know, also when only the loaded sets differ from the saved file (#261, #262)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -8708,11 +8785,11 @@ test_vm_isolation_ruleset_egress() {
   pol=$'52:54:00:00:00:a1 1 1 open\n52:54:00:00:00:b1 1 1 none\n52:54:00:00:00:c1 0 1 1.2.3.4/32,10.0.0.0/8\n52:54:00:00:00:d1 1 1 open\n52:54:00:00:00:d1 1 1 none\n52:54:00:00:00:e1 1 1 1.2.3.4/32;flush\n52:54:00:00:00:f1 1 1 open x\n52:54:00:00:00:f2 1 1 0.0.0.0/0\n52:54:00:00:00:f3 1 1 010.0.0.0/8\n52:54:00:00:00:f4 1 1\n'
   out=$(BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10 && vm_isolation_ruleset 52:54:00:aa:bb:cc "$pol" </dev/null)
   [ "$(grep '^add element inet dcvm egress_open ' <<<"$out")" = "add element inet dcvm egress_open { 52:54:00:00:00:a1 }" ] && r+="open-set "
-  [ "$(sed -n 's/^add rule inet dcvm from_vm //p' <<<"$out" | tr '\n' '|')" = "ct direction reply accept|ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject with icmpx type admin-prohibited|ether saddr @egress_open accept|ether saddr 52:54:00:00:00:c1 ip daddr { 1.2.3.4/32, 10.0.0.0/8 } accept|meta l4proto tcp counter reject with tcp reset|counter reject with icmpx type admin-prohibited|" ] && r+="order "
+  [ "$(sed -n 's/^add rule inet dcvm from_vm //p' <<<"$out" | tr '\n' '|')" = "ct direction reply accept|ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } meta l4proto tcp counter reject with tcp reset|ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject with icmpx type admin-prohibited|ether saddr @egress_open accept|ether saddr 52:54:00:00:00:c1 ip daddr { 1.2.3.4/32, 10.0.0.0/8 } accept|meta l4proto tcp counter reject with tcp reset|counter reject with icmpx type admin-prohibited|" ] && r+="order "
   ! grep -qE 'flush$|0\.0\.0\.0/0|010\.' <<<"$out" && ! grep '^add rule inet dcvm from_vm ' <<<"$out" | grep -q related && r+="junk-none "
   grep -q '^add set inet dcvm egress_open { type ether_addr; }$' <<<"$out" && grep -q '^flush set inet dcvm egress_open$' <<<"$out" && r+="declared "
   out=$(vm_isolation_ruleset 52:54:00:aa:bb:cc </dev/null)
-  ! grep -q '^add element' <<<"$out" && [ "$(grep -c '^add rule inet dcvm from_vm .*reject' <<<"$out")" = 3 ] && r+="unknown-closed "
+  ! grep -q '^add element' <<<"$out" && [ "$(grep -c '^add rule inet dcvm from_vm .*reject' <<<"$out")" = 4 ] && r+="unknown-closed "
   if [ "$r" = "open-set order junk-none declared unknown-closed " ]; then
     log_test "PASS" "egress in dcvm's nftables table: replies, then the lan rejects, then open VMs and one rule per CIDR VM, then rejects; none, junk, /0 and a MAC with two egress values get nothing (#262)"
   else
@@ -10982,6 +11059,7 @@ test_idempotent_create_delete() {
       virsh() { [ "$1" = list ]; }
       prune_builds() { :; }
       list_datacenter_vms() { :; }
+      refresh_vm_filters() { :; }
       main "$@"
     )
   }
@@ -13409,6 +13487,7 @@ test_common_functions() {
   test_download_hardening
   test_repo_fetch_https
   test_self_update_revert_and_lock
+  test_install_dcvm_tree_selinux
   test_build_lock
   test_installer_base_owner
   test_uninstall_survivors_and_pools
@@ -13479,6 +13558,7 @@ test_common_functions() {
   test_doctor_reaper_lines
   test_doctor_keeps_forwarded_reservations
   test_delete_all_libvirt_down
+  test_delete_refreshes_filters
   test_vnc_keeps_spice
   test_users_status_console_vnc
   test_agent_shell_parse

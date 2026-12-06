@@ -355,7 +355,9 @@ After an update, dcvm installs its services (the socket, timers and boot
 service) when they are missing or old, then runs a short `dcvm doctor
 --quiet` that lists anything else the new version needs from you (tools to
 install, VMs to pin). Only one update or `--revert` runs at a time, and
-`--revert` installs the services of the version it goes back to.
+`--revert` installs the services of the version it goes back to. On hosts
+with SELinux (Fedora), both put back the SELinux labels of the files they
+install (`restorecon`).
 `sudo dcvm doctor --fix` repairs the safe ones; see [dcvm doctor](doctor.md).
 
 To check for updates without installing:

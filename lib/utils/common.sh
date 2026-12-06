@@ -468,6 +468,12 @@ dcvm_tree_permissions() {
   find "$lib" -type f \( -name '*.sh' -o -name '*.py' \) -exec chmod 755 {} +
 }
 
+# A revert copies from /var/lib/dcvm (var_lib_t) and the stage gives lib_t; systemd's init_t can't execute var_lib_t.
+relabel_dcvm_tree() {
+  command_exists restorecon && selinuxenabled 2>/dev/null || return 0
+  restorecon -RF "$1" "$2"
+}
+
 install_dcvm_tree() {
   local stage="$1" bin="$2" lib="$3" old
   [ -f "$stage/dcvm" ] && [ -d "$stage/lib" ] || return 1
@@ -479,6 +485,7 @@ install_dcvm_tree() {
     return 1
   fi
   mv -f "$stage/dcvm" "$bin/dcvm" || return 1
+  relabel_dcvm_tree "$bin/dcvm" "$lib" || print_warning "Could not restore the SELinux labels of dcvm's files, so its services may fail to start: sudo restorecon -RF $bin/dcvm $lib"
   rm -rf "$old"
 }
 
@@ -1931,7 +1938,7 @@ nft_policy_pairs() {
 # The owner policy for VM-to-VM traffic, for users' VMs to the host, private networks and NFS (lan, nfs), and each VM's egress, in tables libvirt never rewrites; nwfilter keeps the address and ARP checks.
 vm_isolation_ruleset() {
   local b="${BRIDGE_NAME:-virbr-dc}" s="${NETWORK_SUBNET:-10.10.10}" table shared peers mac lan nfs eg rest open="" nfsok="" eopen="" cidrs=""
-  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' c
+  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' c priv='{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }'
   local -A closed=() nonfs=() known=() egress=()
   c="$o(\.$o){3}/([1-9]|[12][0-9]|3[0-2])"
   # grep, not awk: mawk 1.3.3 (Ubuntu 20.04) has no {n}; a row that is not a MAC must never reach nft.
@@ -1961,6 +1968,7 @@ vm_isolation_ruleset() {
   peers=$(awk '!seen[$4, $2]++ { n[$4]++; o[$4] = $2 } END { for (a in o) for (c in o) if (a != c && n[a] == 1 && n[c] == 1 && o[a] == o[c]) print a " . " c }' <<<"$table" | sort | paste -sd, -)
   # dnsmasq's DHCP replies are the host's own output; a VM's offer, even to its peer or a shared VM, could hand that VM another gateway.
   # refresh_vm_filters puts a port in cut while libvirt swaps its filter, so a reload must not empty it.
+  # TCP gets a reset: the kernel rate-limits ICMP errors and some guests' TCP ignores them, retrying for a second or more.
   # ct direction, not ct state: a flow the VM opened stays original, so a policy just closed stops its next packet; conntrack's loose pickup can't make a forged one a reply.
   cat <<EOF
 add table inet dcvm
@@ -1995,12 +2003,13 @@ add rule inet dcvm vm_to_vm ether saddr . ether daddr @peers accept
 add rule inet dcvm vm_to_vm ether daddr & 01:00:00:00:00:00 == 01:00:00:00:00:00 ip daddr { 224.0.0.0/4, 255.255.255.255, $s.255 } accept
 add rule inet dcvm vm_to_vm counter drop
 add rule inet dcvm from_vm ct direction reply accept
-add rule inet dcvm from_vm ether saddr != @host_open ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject with icmpx type admin-prohibited
+add rule inet dcvm from_vm ether saddr != @host_open ip daddr $priv meta l4proto tcp counter reject with tcp reset
+add rule inet dcvm from_vm ether saddr != @host_open ip daddr $priv counter reject with icmpx type admin-prohibited
 add rule inet dcvm from_vm ether saddr @egress_open accept
 $cidrs
 add rule inet dcvm from_vm meta l4proto tcp counter reject with tcp reset
 add rule inet dcvm from_vm counter reject with icmpx type admin-prohibited
-add rule inet dcvm to_host ether saddr != @nfs_ok tcp dport { 111, 2049 } counter reject with icmpx type admin-prohibited
+add rule inet dcvm to_host ether saddr != @nfs_ok tcp dport { 111, 2049 } counter reject with tcp reset
 add rule inet dcvm to_host ether saddr != @nfs_ok udp dport { 111, 2049 } counter reject with icmpx type admin-prohibited
 add rule inet dcvm to_host ct direction reply accept
 add rule inet dcvm to_host ct state related accept
@@ -2010,6 +2019,7 @@ add rule inet dcvm to_host ip daddr $s.1 tcp dport 53 accept
 add rule inet dcvm to_host ip daddr $s.1 icmp type echo-request accept
 add rule inet dcvm to_host ether saddr @nfs_ok ip daddr $s.1 tcp dport 2049 accept
 add rule inet dcvm to_host ether saddr @host_open accept
+add rule inet dcvm to_host meta l4proto tcp counter reject with tcp reset
 add rule inet dcvm to_host counter reject with icmpx type admin-prohibited
 add table bridge dcvm
 add set bridge dcvm cut { type ifname; }

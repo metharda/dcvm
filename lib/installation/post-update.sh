@@ -78,6 +78,8 @@ require_root
 keep_protected_vms "${1:-}"
 
 refresh_completion /usr/local/share/dcvm/dcvm-completion.sh /etc/bash_completion.d/dcvm
+# 0.9's self-update moves the new files in from its stage without relabelling them.
+relabel_dcvm_tree /usr/local/bin/dcvm "$(cd "$SCRIPT_DIR/.." && pwd)" || print_warning "Could not restore the SELinux labels of dcvm's files: sudo restorecon -RF /usr/local/bin/dcvm /usr/local/lib/dcvm"
 close_private_logs
 # Only the services must match the new files; everything else is the doctor's report to act on.
 dcvm_services_ok || install_dcvm_services
