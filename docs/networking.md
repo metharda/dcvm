@@ -63,7 +63,7 @@ configured by hand without `--ip` has no network; use DHCP in it instead.
 
 ## Isolation between owners
 
-Every VM's network card carries a libvirt network filter (dcvm's eight are
+Every VM's network card carries a libvirt network filter (dcvm's seven are
 all named `dcvm-*`; `virsh nwfilter-dumpxml dcvm-private` shows one. Don't
 run `virsh nwfilter-list` while VMs start: on libvirt 8.2 and later it can
 deadlock libvirt, see [Troubleshooting](operations.md#troubleshooting)). With it:
@@ -88,11 +88,14 @@ dcvm create web -f -p "$VM_PASSWORD" --shared
 `dcvm info <vm>` shows whether a VM is shared (`"shared"` in `--json`).
 Every change works out the filters of all VMs, one change at a time; changes
 that queue up behind a running one are applied together. `share` and
-`unshare` change only that VM's own filter and `dcvm-shared-arp`, the list of
-shared VMs' MACs, which libvirt swaps in without a gap. On some hosts (Arch
-Linux with libvirt 12.10) libvirt re-applies every VM's filter when that list
-changes, so a share or unshare takes about a minute with a few VMs. Connections that other users' VMs opened to a shared VM
-end when it is unshared. If the VM's own
+`unshare` change only dcvm's nftables tables, which hold the list of shared
+VMs' MACs, and that VM's own filter; they redefine no filter that other VMs
+use, so libvirt doesn't re-apply every VM's filter. Connections that other users' VMs opened to a shared VM
+end when it is unshared. A shared VM's broadcast ARP requests don't reach
+other owners' private VMs: it learns their MACs from their own requests, and
+unicast ARP between them passes. After a shared VM restarts or empties its
+neighbour table, its first reply to such a VM can wait about 5 seconds, until
+that VM checks the shared VM's MAC again by unicast ARP. If the VM's own
 filter can't be updated, `share` and `unshare` fail (exit 1) but keep the
 choice: the next update of the filters (anyone's `create`, `share` or
 `restore`, running the command again, or `sudo dcvm doctor --fix`) applies
@@ -170,8 +173,9 @@ sudo dcvm doctor --fix
 failed (dcvm says so), `sudo dcvm doctor --fix` repairs it.
 `virsh dumpxml <vm> | grep -A12 filterref` shows a VM's filter and its
 parameters: `DCVM_PEERS` (its owner's VMs' MACs, private VMs only), and
-`IP` or `CTRL_IP_LEARNING=dhcp`. The shared VMs' MACs are kept in one filter
-that every private VM uses: `virsh nwfilter-dumpxml dcvm-shared-arp`.
+`IP` or `CTRL_IP_LEARNING=dhcp`. The shared VMs' MACs are kept in dcvm's
+bridge table: `sudo nft list set bridge dcvm shared`; the counter in
+`sudo nft list chain bridge dcvm arp_vm` counts the unicast ARP it dropped.
 
 ## Host, LAN and NFS
 
