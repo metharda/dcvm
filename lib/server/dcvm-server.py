@@ -400,6 +400,7 @@ def check_reserves(limits, memory_mb):
         if free < keep_gb * 1024**3:
             raise Denied("the host is low on disk: %d GB free in %s, and it keeps %d GB (reserve_disk_gb in %s); ask an admin"
                          % (free // 1024**3, base, keep_gb, LIMITS), "quota-exceeded")
+    return max(0, total - keep_mb) if keep_mb is not None and memory_mb is not None else None
 
 
 # egress_normalize in common.sh gives the same text: the registry and the nft batch compare it as such.
@@ -1602,7 +1603,10 @@ def execute(ctx, conn, argv, req, fds):
             cpus, memory, disk = ctx["quota"]
             ctx["quota_limits"] = check_quota(ctx["uid"], ctx["user"], cpus, memory, disk)
             # Under the global lock, so two creates can't both take the last room the host keeps.
-            check_reserves(limits_for(ctx["user"]), memory)
+            room = check_reserves(limits_for(ctx["user"]), memory)
+            if room is not None:
+                # A restore's memory (and a prompt's answer) is known only to the module, so within_quota holds it to the reserve.
+                ctx.setdefault("env", {})["DCVM_MEMORY_CEILING_MB"] = str(room)
             entry = {"owner_uid": ctx["uid"], "owner": ctx["user"], "state": "creating",
                      "cpus": cpus, "memory_mb": memory, "disk_gb": disk, "created": int(time.time())}
             if ctx.get("expires_in"):

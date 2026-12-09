@@ -12375,7 +12375,7 @@ test_host_reserves() {
     log_test "SKIP" "limits.conf host reserves (python3 not installed)"
     return
   fi
-  local t out
+  local t out rc=0
   t=$(mktemp -d)
   mkdir -p "$t/h/vms" "$t/base/vms" "$t/base/backups/web-20260101_120000"
   printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
@@ -12394,7 +12394,8 @@ t = sys.argv[2]
 s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT, s.MEMINFO = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log", t + "/meminfo"
 defined = {"web", "rootvm"}
 s.domain_known = lambda vm: vm in defined
-s.run_module = lambda ctx, *_a: defined.add(ctx["vm"]) or 0
+ceiling = {}
+s.run_module = lambda ctx, *_a: ceiling.update({ctx["vm"]: (ctx.get("env") or {}).get("DCVM_MEMORY_CEILING_MB")}) or defined.add(ctx["vm"]) or 0
 free = [100 * 1024**3]
 class Fs:
     f_frsize = 4096
@@ -12425,6 +12426,9 @@ if run("user", "create", "ab1", "-f", "-m", "2048") == "ran 0" and \
         run("user", "create-iso", "ab3", "-f", "-m", "4096").startswith("quota-exceeded") and \
         s.limits_for("u")["reserve_memory_mb"] == 2048:
     ok.append("memory")
+if run("user", "backup", "restore", "web", "latest", "copy") == "ran 0" and ceiling["copy"] == "6144" and ceiling["ab1"] == "6144" and \
+        run("admin", "create", "ab0", "-f", "-m", "512") == "ran 0" and ceiling["ab0"] is None:
+    ok.append("restore-room")
 limits("reserve_memory_mb=6145\n")
 if run("user", "backup", "restore", "web", "latest", "copy").startswith("quota-exceeded") and run("admin", "create", "ab4", "-f", "-m", "8192") == "ran 0":
     ok.append("restore-admin")
@@ -12444,10 +12448,18 @@ if run("user", "create", "ab7", "-f", "-m", "8192") == "ran 0" and s.limits_for(
 print(" ".join(ok))
 PY
   )
-  if [ "$out" = "memory restore-admin disk disk-room unset" ]; then
-    log_test "PASS" "limits.conf reserve_memory_mb and reserve_disk_gb refuse users' creates, restores as new VMs and backups with quota-exceeded when the host would go below them; global only, never for admins, nothing checked when unset (#264)"
+  mkdir -p "$t/s/vms"
+  printf 'owner_uid=4242\nmemory_mb=4096\n' >"$t/s/vms/web"
+  printf 'owner_uid=0\nmemory_mb=2048\n' >"$t/s/vms/rootvm"
+  printf 'owner_uid=4242\nstate=creating\nmemory_mb=0\n' >"$t/s/vms/copy"
+  w() { (DCVM_STATE_DIR="$t/s" DCVM_CALLER_UID=4242 DCVM_QUOTA_LIMITS="64 65536 1000" DCVM_MEMORY_CEILING_MB="$1" && within_quota 1 "$2" 1 copy) >"$t/out" 2>&1; }
+  w 7168 1025 || rc=$?
+  [ "$rc" = 77 ] && grep -q "no memory left" "$t/out" && [ "$(DCVM_STATE_DIR="$t/s" registry_get copy memory_mb)" = 0 ] && out+=" ceiling"
+  w 7168 1024 && w "" 8192 && out+=" room"
+  if [ "$out" = "memory restore-room restore-admin disk disk-room unset ceiling room" ]; then
+    log_test "PASS" "limits.conf reserve_memory_mb and reserve_disk_gb refuse users' creates, restores as new VMs (counting the backup's memory) and backups with quota-exceeded when the host would go below them; global only, never for admins, nothing checked when unset (#264)"
   else
-    log_test "FAIL" "limits.conf reserve_memory_mb and reserve_disk_gb refuse users' creates, restores as new VMs and backups with quota-exceeded when the host would go below them; global only, never for admins, nothing checked when unset (#264)" "$(tr '\n' '|' <<<"$out" | cut -c1-400)"
+    log_test "FAIL" "limits.conf reserve_memory_mb and reserve_disk_gb refuse users' creates, restores as new VMs (counting the backup's memory) and backups with quota-exceeded when the host would go below them; global only, never for admins, nothing checked when unset (#264)" "$(tr '\n' '|' <<<"$out" | cut -c1-400)"
   fi
   rm -rf "$t"
 }
