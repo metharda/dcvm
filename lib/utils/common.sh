@@ -1787,9 +1787,6 @@ define_vm_filters() {
   <rule action='return' direction='in' priority='200'>
     <arp srcmacaddr='$DCVM_PEERS'/>
   </rule>
-  <rule action='return' direction='in' priority='250'>
-    <arp opcode='Request' dstmacaddr='ff:ff:ff:ff:ff:ff'/>
-  </rule>
   <rule action='return' direction='in' priority='300'>
     <arp dstmacaddr='$MAC'/>
   </rule>
@@ -1966,7 +1963,7 @@ nft_policy_pairs() {
 
 # The owner policy for VM-to-VM traffic, for users' VMs to the host, private networks and NFS (lan, nfs), and each VM's egress, in tables libvirt never rewrites; nwfilter keeps the address and ARP checks.
 vm_isolation_ruleset() {
-  local b="${BRIDGE_NAME:-virbr-dc}" s="${NETWORK_SUBNET:-10.10.10}" table shared peers mac lan nfs eg rest open="" nfsok="" eopen="" cidrs=""
+  local b="${BRIDGE_NAME:-virbr-dc}" s="${NETWORK_SUBNET:-10.10.10}" table shared peers vmmac mac lan nfs eg rest open="" nfsok="" eopen="" cidrs=""
   local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' c priv='{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }'
   local -A closed=() nonfs=() known=() egress=()
   c="$o(\.$o){3}/([1-9]|[12][0-9]|3[0-2])"
@@ -1995,10 +1992,19 @@ vm_isolation_ruleset() {
   done
   # ponytail: pairs grow n² per owner; a MAC→owner map if hosts carry hundreds of VMs
   peers=$(awk '!seen[$4, $2]++ { n[$4]++; o[$4] = $2 } END { for (a in o) for (c in o) if (a != c && n[a] == 1 && n[c] == 1 && o[a] == o[c]) print a " . " c }' <<<"$table" | sort | paste -sd, -)
+  # Keyed by the asking shared VM and only for other owners' private VMs: its requests to its owner's VMs stay broadcast, which their filters pass, so an entry gone stale can't keep it from them; an address two MACs claim and a MAC two owners carry stay out.
+  vmmac=$({
+    printf '%s\n' "$table"
+    grep -xE "([0-9a-f]{2}:){5}[0-9a-f]{2} $o(\.$o){3}" <<<"${3:-}" | sed 's/^/= /'
+  } | awk -v p="$s." 'NF == 4 { if (!seen[$4, $2]++) n[$4]++; o[$4] = $2; if ($3 == 1) sh[$4] = 1; next }
+    $1 == "=" && ($2 in n) && index($3, p) == 1 && substr($3, length(p) + 1) + 0 >= 2 && substr($3, length(p) + 1) + 0 <= 254 && !got[$2, $3]++ { c[$3]++; m[$3] = $2 }
+    END { for (ip in c) if (c[ip] == 1 && n[m[ip]] == 1 && !(m[ip] in sh)) for (a in sh) if (n[a] == 1 && o[a] != o[m[ip]]) print a " . " ip " : " m[ip] }' | sort | paste -sd, -)
   # dnsmasq's DHCP replies are the host's own output; a VM's offer, even to its peer or a shared VM, could hand that VM another gateway.
   # refresh_vm_filters puts a port in cut while libvirt swaps its filter, so a reload must not empty it.
   # TCP gets a reset: the kernel rate-limits ICMP errors and some guests' TCP ignores them, retrying for a second or more.
   # dcvm-private-arp lets unicast ARP to a VM's own MAC through so that a share redefines no filter in use: arp_vm judges it, returning so later rules still apply.
+  # A shared VM's broadcast request for another owner's VM goes as unicast to that VM alone, which its filter lets through for arp_vm; a pair missing from vm_mac ends the rule, leaving the broadcast to the filters, which pass it to the shared VM's owner's VMs only.
+  # pkttype other, as a real unicast between VMs carries: a promiscuous bridge passes it up, and the host's ARP then ignores it.
   # ct direction, not ct state: a flow the VM opened stays original, so a policy just closed stops its next packet; conntrack's loose pickup can't make a forged one a reply.
   cat <<EOF
 add table inet dcvm
@@ -2057,12 +2063,17 @@ add set bridge dcvm shared { type ether_addr; }
 add set bridge dcvm peers { type ether_addr . ether_addr; }
 add chain bridge dcvm forward { type filter hook forward priority -200; policy accept; }
 add chain bridge dcvm input { type filter hook input priority -200; policy accept; }
+add map bridge dcvm vm_mac { type ether_addr . ipv4_addr : ether_addr; }
+add chain bridge dcvm prerouting { type filter hook prerouting priority -250; policy accept; }
 add chain bridge dcvm arp_vm
+flush chain bridge dcvm prerouting
 flush chain bridge dcvm forward
 flush chain bridge dcvm input
 flush chain bridge dcvm arp_vm
 flush set bridge dcvm shared
 flush set bridge dcvm peers
+flush map bridge dcvm vm_mac
+add rule bridge dcvm prerouting meta ibrname "$b" ether saddr @shared ether daddr ff:ff:ff:ff:ff:ff ether type arp arp operation request ether daddr set ether saddr . arp daddr ip map @vm_mac meta pkttype set other
 add rule bridge dcvm forward iifname @cut drop
 add rule bridge dcvm forward oifname @cut drop
 add rule bridge dcvm input iifname @cut drop
@@ -2076,6 +2087,7 @@ add rule bridge dcvm arp_vm counter drop
 EOF
   [ -z "$shared" ] || printf 'add element %s dcvm shared { %s }\n' inet "$shared" bridge "$shared"
   [ -z "$peers" ] || printf 'add element %s dcvm peers { %s }\n' inet "$peers" bridge "$peers"
+  [ -z "$vmmac" ] || echo "add element bridge dcvm vm_mac { ${vmmac//,/, } }"
   [ -z "$open" ] || echo "add element inet dcvm host_open { $open }"
   [ -z "$nfsok" ] || echo "add element inet dcvm nfs_ok { $nfsok }"
   [ -z "$eopen" ] || echo "add element inet dcvm egress_open { $eopen }"
@@ -2327,7 +2339,7 @@ nic_links_up_on() {
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
   local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}" tableonly="" nftfail=""
-  local downs="" cut held upd traps leases tapre='<target[^>]* dev="([A-Za-z0-9_-]{1,15})"' policy="" uid egress
+  local downs="" cut held upd traps leases tapre='<target[^>]* dev="([A-Za-z0-9_-]{1,15})"' policy="" uid egress sip addrs=""
   local -A net_policy=()
   [ "$only" != --table-only ] || { tableonly=1 && only=""; }
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
@@ -2370,15 +2382,22 @@ refresh_vm_filters() {
     uid=$(vm_owner_uid "$name")
     [ -n "${net_policy[$uid]:-}" ] || net_policy[$uid]=$(owner_net_policy "$uid")
     egress=$(vm_egress_policy "$name")
+    sip=$(sed -n 's/^IP="\{0,1\}\([0-9.]*\)"\{0,1\}$/\1/p' "${DATACENTER_BASE:-/srv/datacenter}/config/network/$name.conf" 2>/dev/null | head -1)
+    valid_ipv4 "$sip" || sip=""
     for mac in $(vm_network_macs "$vm" "$net"); do
       table+="$vm $uid $([ "$(registry_get "$name" shared)" = 1 ] && echo 1 || echo 0) ${mac,,}"$'\n'
       policy+="${mac,,} ${net_policy[$uid]} $egress"$'\n'
+      # The static address is the first NIC's, as nic_filter_updates pins it.
+      [ -z "$sip" ] || addrs+="${mac,,} $sip"$'\n'
+      sip=""
     done
   done <<<"$vms"
   tmp=$(mktemp) || rc=1
+  # Read before the table is built: its map of VMs' addresses comes from the leases and the static addresses.
+  leases=$(virsh net-dhcp-leases "$net" 2>/dev/null) && leases=$(awk 'NR > 2 && $4 == "ipv4" { sub(/\/.*/, "", $5); print tolower($3), $5 }' <<<"$leases") || leases="?"
   # Before nwfilter changes anything: an unshare or owner change closes here first, and libvirt's rebuilds leave gaps.
   # A VM missing from the table could make another owner's copy of its MAC look unique.
-  [ "$rc" -ne 0 ] || { [ -z "$failed" ] && vm_isolation_ruleset "${gwmac,,}" "$policy" <<<"$table" | load_vm_isolation_table; } || nftfail=1
+  [ "$rc" -ne 0 ] || { [ -z "$failed" ] && vm_isolation_ruleset "${gwmac,,}" "$policy" "$leases"$'\n'"$addrs" <<<"$table" | load_vm_isolation_table; } || nftfail=1
   if [ -n "$tableonly" ]; then
     rm -f "$tmp"
     exec {lockfd}>&-
@@ -2387,7 +2406,6 @@ refresh_vm_filters() {
   fi
   # Only refresh, under this lock, cuts ports off: one a killed run left cut has no network until here.
   nft flush set bridge dcvm cut 2>/dev/null
-  leases=$(virsh net-dhcp-leases "$net" 2>/dev/null) && leases=$(awk 'NR > 2 && $4 == "ipv4" { sub(/\/.*/, "", $5); print tolower($3), $5 }' <<<"$leases") || leases="?"
   traps=$(trap -p INT TERM HUP)
   trap 'nic_links_up_on INT' INT
   trap 'nic_links_up_on TERM' TERM

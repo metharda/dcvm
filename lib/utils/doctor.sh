@@ -429,22 +429,21 @@ detached_taps() {
 nwfilters_outdated() {
   local limit xml
   limit=$(nwfilter_call_limit)
-  xml=$(LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-private-arp 2>/dev/null) &&
-    { ! grep -qE "dstmacaddr=['\"]\\\$MAC['\"]" <<<"$xml" || ! grep -qE "opcode=['\"]Request['\"]" <<<"$xml"; } && echo dcvm-private-arp
+  xml=$(LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-private-arp 2>/dev/null) && ! grep -qE "dstmacaddr=['\"]\\\$MAC['\"]" <<<"$xml" && echo dcvm-private-arp
   xml=$(LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-private 2>/dev/null) && grep -qE "<filterref filter=['\"]dcvm-shared-arp['\"]" <<<"$xml" && echo dcvm-private
   LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-shared-arp >/dev/null 2>&1 && echo dcvm-shared-arp
   return 0
 }
 
 # libvirt's filter rebuilds leave gaps that only dcvm's own tables close.
-# A release candidate's bridge table has no arp_vm, which judges the unicast ARP dcvm-private-arp lets through.
+# A release candidate's bridge table has no arp_vm, which judges the unicast ARP dcvm-private-arp lets through, nor the prerouting chain that sends a shared VM's ARP requests to the asked VM.
 vm_isolation_table_ok() {
   local fwd br
   fwd=$(nft list chain inet dcvm forward 2>/dev/null)
   br=$(nft list chain bridge dcvm forward 2>/dev/null)
   grep -qF "oifname \"$BRIDGE_NAME\" jump vm_to_vm" <<<"$fwd" && grep -qF "oifname != \"$BRIDGE_NAME\" jump from_vm" <<<"$fwd" &&
     nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && grep -qw drop <<<"$br" && grep -qF 'jump arp_vm' <<<"$br" &&
-    nft list chain bridge dcvm arp_vm 2>/dev/null | grep -qw drop && nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"$BRIDGE_NAME\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
+    nft list chain bridge dcvm arp_vm 2>/dev/null | grep -qw drop && nft list chain bridge dcvm prerouting 2>/dev/null | grep -qF 'map @vm_mac' && nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"$BRIDGE_NAME\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
 }
 
 # The sets as the kernel holds them, as one changed by hand differs from the saved file; nft prints /32 CIDRs without the suffix, so those rules come from the file.
