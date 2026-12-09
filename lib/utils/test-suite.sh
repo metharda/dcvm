@@ -9871,7 +9871,7 @@ ok = ("dcvm", "dcvm list --json", "dcvm help agents", "dcvm --help", "dcvm versi
       "dcvm exec a1 -- cat /etc/shadow", "dcvm create a1 -f --ttl 1h", "dcvm create a1 -o 4 -f", "dcvm create a1 --os=9 -f",
       "dcvm backup create a1", "dcvm backup list", "dcvm backup delete a1 latest", "dcvm backup restore a1 latest --yes",
       "dcvm restore a1 latest", "dcvm backup --help", "dcvm network ports add a1", "dcvm network -n ports remove a1",
-      "dcvm network ports show", "dcvm template list", "dcvm template status", "dcvm relay a1 22", "dcvm known-hosts a1 --forget",
+      "dcvm network ports show", "dcvm template list", "dcvm template status", "dcvm relay a1 22",
       "dcvm wait a1 --timeout 60", "dcvm egress a1 none")
 no = ("dcvm cp a1:/x .", "dcvm cp ./x a1:/y", "dcvm create-iso x --iso /etc/shadow", "dcvm create x -o /etc/shadow",
       "dcvm create x -o ./x.iso", "dcvm create x --os=/x.iso", "dcvm create x -o4", "dcvm create x -o", "dcvm console a1",
@@ -12862,6 +12862,136 @@ test_create_undo_and_name_lock() {
   rm -rf "$t"
 }
 
+dcvm_routed_commands() {
+  sed -n '/^route_command() {/,/^}/p' "$SCRIPT_DIR/../../dcvm" | sed -n 's/^  \([a-z-][a-z| -]*\))$/\1/p' | tr -d ' ' | tr '|' '\n'
+}
+
+# What dcvm runs itself for a non-root caller, without the socket.
+dcvm_local_commands() {
+  grep -m1 -E '^ +"" \| help ' "$SCRIPT_DIR/../../dcvm" | sed 's/) ;;$//' | tr -d ' "' | tr '|' '\n' | grep .
+}
+
+test_extensions_complete() {
+  local t doc="$SCRIPT_DIR/../../docs/compatibility.md" ext listed routed local_cmds cmds e bad=""
+  if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$doc" ]; then
+    log_test "SKIP" "version --json extensions, docs/compatibility.md and the server agree (python3 or docs/ missing)"
+    return
+  fi
+  t=$(mktemp -d)
+  ext=$(bash "$SCRIPT_DIR/../../dcvm" version --json 2>/dev/null | sed -n 's/.*"extensions":\[\([^]]*\)\].*/\1/p' | tr ',' '\n' | tr -d '"')
+  listed=$(awk '/^`extensions` names optional features/ { on = 1 } on && /^#/ { exit } on' "$doc" | sed -n 's/^- `\([a-z-]*\)`: .*/\1/p')
+  routed=$(dcvm_routed_commands)
+  local_cmds=$(dcvm_local_commands)
+  cmds=$(wave4_server "$t" <<<'print("\n".join(sorted(s.COMMANDS)))')
+  [ -n "$ext" ] && [ "$ext" = "$listed" ] || bad+="docs/compatibility.md lists [$(tr '\n' ' ' <<<"$listed")], version --json [$(tr '\n' ' ' <<<"$ext")]; "
+  [ "$(sort -u <<<"$ext")" = "$(sort <<<"$ext")" ] || bad+="an extension twice; "
+  for e in $ext; do
+    if grep -qx -- "$e" <<<"$routed"; then
+      # A command a user runs through the socket must be one the server knows.
+      grep -qx -- "$e" <<<"$local_cmds" || grep -qx -- "$e" <<<"$cmds" || bad+="$e is not in the server's COMMANDS; "
+    elif ! grep -q -- "--$e" "$SCRIPT_DIR/../server/dcvm-server.py" || ! NO_COLOR=1 bash "$SCRIPT_DIR/../../dcvm" help | grep -q -- "--$e"; then
+      bad+="$e is neither a command nor a flag of the server and dcvm help; "
+    fi
+  done
+  grep -qx relay <<<"$cmds" || bad+="the server's COMMANDS were not read: $cmds"
+  if [ -z "$bad" ]; then
+    log_test "PASS" "version --json names each extension once, as docs/compatibility.md does, and the server knows each one's command or flag (#265)"
+  else
+    log_test "FAIL" "version --json names each extension once, as docs/compatibility.md does, and the server knows each one's command or flag (#265)" "$bad"
+  fi
+  rm -rf "$t"
+}
+
+test_agent_shell_allowlist_in_commands() {
+  local t out
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "agent-shell's allowlist names only real commands (python3 not installed)"
+    return
+  fi
+  t=$(mktemp -d)
+  out=$(
+    wave4_server "$t" <<PY
+spec = importlib.util.spec_from_file_location("agent_shell", "$SCRIPT_DIR/../server/dcvm-agent-shell.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+routed, local = set("""$(dcvm_routed_commands)""".split()), set("""$(dcvm_local_commands)""".split())
+bad = [] if len(routed) > 10 and {"help", "ssh", "exec"} <= local else ["dcvm's dispatch was not read"]
+bad += [v for v in sorted(m.VERBS) if v not in routed or (v not in local and v not in s.COMMANDS)]
+bad += ["%s %s" % (v, sub) for v, subs in sorted(m.SUBS.items()) for sub in sorted(subs) if sub not in s.SUBCOMMANDS.get(v, ())]
+bad += ["network ports " + sub for sub in ("add", "remove", "show") if sub not in s.SUBCOMMANDS["network ports"]]
+print(bad or "ok")
+PY
+  )
+  if [ "$out" = ok ]; then
+    log_test "PASS" "every agent-shell verb and subcommand is one dcvm routes and the server knows (or dcvm runs itself) (#265)"
+  else
+    log_test "FAIL" "every agent-shell verb and subcommand is one dcvm routes and the server knows (or dcvm runs itself) (#265)" "$(tr '\n' '|' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs run in a subshell
+test_deleting_refuses_new_verbs() {
+  local t srv out r="" rc
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "relay, wait and egress on a VM whose delete was interrupted (python3 not installed)"
+    return
+  fi
+  t=$(mktemp -d)
+  srv=$(
+    wave4_server "$t" <<'PY'
+ran = []
+s.run_module = lambda ctx, conn, argv, *_a: ran.append(argv[0]) or 0
+s.domain_known = lambda vm: s.registry_read(vm) is not None
+s.ROLE_MAP[4242] = "user"
+def resolved(*_a):
+    raise s.Denied("the relay went on to the VM's address", "failed")
+s.relay_address = resolved
+s.registry_write("tomb", {"owner_uid": 4242, "owner": "u", "state": "deleting", "end_reason": "deleted", "created": 100,
+                          "cpus": 2, "memory_mb": 2048, "disk_gb": 30})
+def run(*argv):
+    ctx = user()
+    try:
+        final = s.decide_user(ctx, list(argv))
+        if final[0] == "relay":
+            r, w = os.pipe()
+            try:
+                s.relay(ctx, None, final, {"argv": list(argv)}, {"stdin": r, "stdout": w})
+            finally:
+                os.close(r)
+                os.close(w)
+        else:
+            s.execute(ctx, None, final, {"argv": list(argv)}, {})
+        return "allowed"
+    except s.Denied as e:
+        return e.code
+print(run("egress", "tomb", "none"), run("start", "tomb"), run("stop", "tomb", "--force"), run("share", "tomb"),
+      run("network", "ports", "add", "tomb"), run("relay", "tomb"), run("relay", "tomb", "80"),
+      run("wait", "tomb", "--timeout", "5"), run("egress", "tomb"), run("ttl", "tomb", "2h"), ran)
+PY
+  )
+  [ "$srv" = "denied denied denied denied denied not-found not-found allowed allowed allowed ['wait', 'egress', 'ttl']" ] && r+="server "
+  out=$(
+    eval "$(sed -n '/^no_such_vm()/,/^}/p; /^wait_ready()/,/^}/p; /^readiness_words()/p' "$SCRIPT_DIR/../core/access.sh")"
+    check_vm_exists() { :; }
+    is_vm_in_network() { :; }
+    vm_visible() { :; }
+    registry_get() { [ "$2" = state ] && echo deleting; }
+    sleep() { :; }
+    virsh() { [ "$1" != domuuid ] || echo u1; }
+    show_info() { echo '{"api":1,"name":"tomb","state":"running","readiness":{"running":true,"address":true,"ssh":true,"cloud_init":true,"ready":true}}'; }
+    json_run wait_ready tomb 5 --json
+  )
+  rc=$?
+  [ "$rc" = 1 ] && grep -q '"code":"not-found"' <<<"$out" && r+="wait "
+  if [ "$r" = "server wait " ]; then
+    log_test "PASS" "a VM whose delete was interrupted refuses egress changes (denied) and relay and wait (not-found) like start; egress and ttl still answer (#265)"
+  else
+    log_test "FAIL" "a VM whose delete was interrupted refuses egress changes (denied) and relay and wait (not-found) like start; egress and ttl still answer (#265)" "$r | $(tr '\n' '|' <<<"$srv" | cut -c1-300) | $(tr '\n' '|' <<<"$out" | cut -c1-200)"
+  fi
+  rm -rf "$t"
+}
+
 wave4_server() {
   python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" "$1" 2>&1 <<PY
 import importlib.util, os, sys
@@ -14053,6 +14183,9 @@ test_common_functions() {
   test_fix_lock_config_and_own_lock
   test_port_mappings_save_failure
   test_create_undo_and_name_lock
+  test_extensions_complete
+  test_agent_shell_allowlist_in_commands
+  test_deleting_refuses_new_verbs
 }
 
 test_cli_help() {

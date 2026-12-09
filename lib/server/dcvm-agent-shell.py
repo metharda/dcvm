@@ -20,7 +20,7 @@ LABEL = re.compile(r"[A-Za-z0-9._@-]{1,64}\Z")
 # None of these takes a host path; the list only grows in 1.x (docs/compatibility.md).
 VERBS = {"help", "-h", "--help", "version", "-v", "--version", "whoami", "list", "status", "info", "ttl", "start",
          "stop", "restart", "delete", "protect", "unprotect", "share", "unshare", "fix-lock", "exec", "ssh",
-         "create", "backup", "restore", "network", "template", "relay", "known-hosts", "wait", "egress"}
+         "create", "backup", "restore", "network", "template", "relay", "wait", "egress"}
 SUBS = {"backup": {"create", "list", "delete", "restore"}, "template": {"list", "status"}}
 SECRET_OPTS = {"-p": "DCVM_PASSWORD", "--password": "DCVM_PASSWORD", "-r": "DCVM_ROOT_PASSWORD",
                "--root-password": "DCVM_ROOT_PASSWORD", "--tailscale-authkey": "DCVM_TAILSCALE_AUTHKEY"}

@@ -86,6 +86,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - A VM whose delete was interrupted refuses every command of users and admins except `delete`, `info` and `ttl` (`denied`); `dcvm delete <vm>` or the reaper finishes the delete (#260)
 - `dcvm doctor --fix` removes the record of a VM gone from libvirt together with its folder, static IP and port forwards, and only when that folder holds no disk; a record whose folder still has a disk is reported and kept (#260)
 - `dcvm stop <vm>` and `stop --all` wait until the VM is shut off (up to 120 seconds) instead of returning while the guest is still shutting down, so a `start` right after them starts the VM again instead of finding it still running and leaving it off; a VM still running after 120 seconds exits 1 and names `dcvm stop <vm> --force`, Ctrl-C while waiting exits 130, and a shutdown request libvirt refuses exits 1 instead of 0
+- `dcvm help agents` covers the remote-agent setup (#265)
 
 ### Fixed
 
