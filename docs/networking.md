@@ -92,16 +92,18 @@ that queue up behind a running one are applied together. `share` and
 VMs' MACs, and that VM's own filter; they redefine no filter that other VMs
 use, so libvirt doesn't re-apply every VM's filter. Connections that other users' VMs opened to a shared VM
 end when it is unshared. A private VM's broadcast ARP requests reach only its
-owner's VMs, the shared VMs and the host. dcvm's bridge table sends a shared
-VM's broadcast ARP request, as unicast, only to the VM that holds the address
-it asks for, so that VM answers at once and other owners' VMs never see the
-request. dcvm takes each VM's address from its static IP or its DHCP lease
-whenever it updates the filters (`create`, `delete`, `share`, `unshare`,
-`restore`, an owner change, `sudo dcvm doctor --fix`). A VM that got its
-lease since then isn't known yet: when a shared VM that restarted or emptied
-its neighbour table first replies to another owner's VM it doesn't know, the
-reply can wait from about 5 seconds to about a minute, until that VM checks
-the shared VM's MAC again by unicast ARP. If the VM's own
+owner's VMs, the shared VMs and the host. A shared VM's broadcast ARP
+requests reach its owner's VMs and the host as broadcasts; a request for
+another owner's private VM goes, as unicast, only to the VM that holds the
+address asked for, so that VM answers at once and other owners' VMs never see
+the request. dcvm takes each VM's address from its static IP or its DHCP
+lease whenever it updates the filters (`create`, `delete`, `share`,
+`unshare`, `restore`, an owner change, `sudo dcvm doctor --fix`). A VM that
+got its lease since then isn't known yet, and one whose address went to
+another VM since then is asked in its place: when a shared VM that restarted
+or emptied its neighbour table first replies to another owner's VM it doesn't
+know, the reply can wait from about 5 seconds to about a minute, until that
+VM checks the shared VM's MAC again by unicast ARP. If the VM's own
 filter can't be updated, `share` and `unshare` fail (exit 1) but keep the
 choice: the next update of the filters (anyone's `create`, `share` or
 `restore`, running the command again, or `sudo dcvm doctor --fix`) applies
@@ -182,8 +184,8 @@ parameters: `DCVM_PEERS` (its owner's VMs' MACs, private VMs only), and
 `IP` or `CTRL_IP_LEARNING=dhcp`. The shared VMs' MACs are kept in dcvm's
 bridge table: `sudo nft list set bridge dcvm shared`; the counter in
 `sudo nft list chain bridge dcvm arp_vm` counts the unicast ARP it dropped;
-`sudo nft list map bridge dcvm vm_mac` lists the addresses it sends shared
-VMs' ARP requests to.
+`sudo nft list map bridge dcvm vm_mac` lists, for each shared VM, the other
+owners' VMs' addresses it sends that VM's ARP requests to.
 
 ## Host, LAN and NFS
 

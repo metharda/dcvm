@@ -446,10 +446,11 @@ new one is on) leave no gap. ARP is split between libvirt's filter and dcvm's ta
 drops broadcast ARP to a private VM from all but the host and its owner's
 VMs, and lets ARP addressed to the VM's own MAC through to `bridge dcvm`,
 which passes unicast ARP between VMs only within one owner and to or from a
-shared VM. `bridge dcvm` also turns a shared VM's broadcast ARP request into
-a unicast one to the VM that holds the address asked for (its static IP or
-DHCP lease when dcvm last updated the filters), so no other owner's private
-VM sees it. Without dcvm's tables (after `nft flush ruleset`, until the
+shared VM. `bridge dcvm` also turns a shared VM's broadcast ARP request for
+another owner's private VM into a unicast one to the VM that holds the
+address asked for (its static IP or DHCP lease when dcvm last updated the
+filters), so no other owner's private VM sees it; its requests for its own
+owner's VMs stay broadcasts, which their filters pass. Without dcvm's tables (after `nft flush ruleset`, until the
 drop-in loads them again) unicast ARP between owners passes; the sender must
 already know the other VM's MAC, and libvirt's filters still drop its IP
 traffic. dcvm loads both tables as one batch, before it
