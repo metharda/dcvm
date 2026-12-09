@@ -76,7 +76,8 @@ space there first: a `--full` export unpacks and flattens the whole disk. It
 refuses to overwrite an existing file, and writes the package under a new name
 that it renames into place once complete.
 
-A package holds the disk, the VM definition, the base record and the seed's
+A package holds the disk, the VM definition, the base record, the VM's
+[egress](usage.md#egress) when the backup was taken, and the seed's
 `meta-data` and `network-config` (only while the VM of that name still belongs
 to the backup's owner), without the seed's `user-data` (password
 hash, Tailscale key, MySQL password).
@@ -108,6 +109,12 @@ their own backups, and rotation keeps the last five per owner, so a later VM
 that reuses a name never touches the previous owner's backups. Backups from
 before 0.9.10 belong to root, and `dcvm owner` leaves a VM's existing backups
 with their owner. See [Users and agents](users.md#ownership).
+
+A backup also records the VM's egress (an `egress` file). A VM restored from
+it as a new VM, or imported, gets that egress; for a user, only within their
+`egress` in limits.conf (a wider one becomes that cap), and a backup made
+before 1.0 gives the cap. A restore over an existing VM keeps that VM's own
+egress.
 
 A user's backups count toward their `disk_gb` quota at their size on disk.
 `backup create` reserves the VM disk's allocated size while it runs and is

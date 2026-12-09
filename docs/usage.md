@@ -56,6 +56,8 @@ dcvm create vm1 --ttl 2h --wait --json    # deleted after 2 hours; returns once 
 - `--ttl 90m|2h|3d` deletes the VM when the time is up (at most 3650d;
   checked every 5 minutes by `dcvm-reaper.timer`), even if it is protected.
   `dcvm ttl` changes it later (see [Time to live](#time-to-live)).
+- `--egress open|none|<CIDRs>` limits where the VM may connect past this
+  host (see [Egress](#egress)).
 - `--wait` returns only once the VM answers on SSH. Ctrl-C stops the wait
   (exit 130); the VM stays. If the VM is shut off or has crashed, `--wait`
   fails at once with `"ready": false` (exit 1): start it first.
@@ -166,7 +168,7 @@ dcvm create-iso archvm --iso /path/to/archlinux.iso \
 - `--ip`: Static IP you set in the installer; refused if another VM has it
 - `-u, --username`: The login user the installed OS has, so `dcvm ssh`,
   `exec` and `cp` work
-- `--ttl`, `--wait`, `--json`, `-f`: as for `dcvm create`. `-f` answers
+- `--ttl`, `--egress`, `--wait`, `--json`, `-f`: as for `dcvm create`. `-f` answers
   every question with the defaults; `--wait` waits up to 30 minutes for SSH
 - `--copy-iso`: Copy ISO to VM directory (root; users' ISOs are always copied)
 
@@ -388,6 +390,39 @@ share their own VMs; `dcvm info` shows whether a VM is shared. Details:
 admin can also keep users' VMs off the host's services, private networks
 and the NFS share with `lan=no` and `nfs=no` in `/etc/dcvm/limits.conf`
 ([Host, LAN and NFS](networking.md#host-lan-and-nfs)).
+
+### Egress
+
+```bash
+dcvm create web -f --egress none                       # nothing past this host
+dcvm create ci -f --egress 1.1.1.1,140.82.112.0/20     # only these
+dcvm egress web                                        # show it
+dcvm egress web open                                   # change it, at once
+dcvm egress web 10.20.0.0/16 --json                    # {"api":1,"name":"web","egress":"10.20.0.0/16"}
+```
+
+A VM's egress decides where it may open connections past this host: `open`
+(anywhere, the default), `none`, or IPv4 addresses and CIDRs separated by
+commas (at most 32). DHCP, DNS through the host and ping to `10.10.10.1`
+always work, and so do replies: `dcvm ssh`, `exec`, `cp`, port forwards and
+the relay are unaffected. The host itself, private networks and the NFS
+share follow `lan` and `nfs` instead, and the user's own VMs [the isolation
+rules](networking.md#isolation-between-owners). A change applies to the
+VM's next packet, so it also cuts connections it already has open.
+`dcvm info` shows the egress too.
+
+A VM limited from its first boot can't install its packages, updates or
+`-k` packages from the internet (cloud-init goes on without them). Create it
+open, wait for its setup, then close it:
+
+```bash
+dcvm create web -f -k nginx --wait && dcvm wait web && dcvm egress web none
+```
+
+Users set the egress of their own VMs. An admin's `egress` in
+`/etc/dcvm/limits.conf` caps it and is the default for users' VMs (see
+[users.md](users.md#quotas)); `--tailscale-authkey` needs `open`. Details:
+[Egress](networking.md#egress).
 
 ## Network Management
 
