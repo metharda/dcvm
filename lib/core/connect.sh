@@ -46,10 +46,11 @@ resolve_vm() {
   # Installed, ../../dcvm is the library directory itself; the command sits in /usr/local/bin.
   [ -f "$entry" ] || entry=/usr/local/bin/dcvm
   info=$("$entry" info "$1" --json) || exit
-  read -r VM_IP VM_USER VM_ALIAS VM_STATE < <(python3 -I -S -c '
+  # No process substitution here: bash 5.0 leaves its subshell running, exec makes it ssh's child, and its SIGCHLD ends OpenSSH 8.2's banner wait.
+  read -r VM_IP VM_USER VM_ALIAS VM_STATE <<<"$(python3 -I -S -c '
 import json, sys
 i = json.loads(sys.stdin.read())
-print(i.get("ip") or "-", i.get("user") or "-", "dcvm-%s-%s" % (i.get("name"), i.get("created") or 0), (i.get("state") or "-").replace(" ", "_"))' <<<"$info")
+print(i.get("ip") or "-", i.get("user") or "-", "dcvm-%s-%s" % (i.get("name"), i.get("created") or 0), (i.get("state") or "-").replace(" ", "_"))' <<<"$info")"
   if [ "$VM_STATE" = shut_off ]; then
     print_error "$1 is shut off; start it first: dcvm start $1"
     exit 1
@@ -111,7 +112,7 @@ main() {
     fi
     resolve_vm "$vm"
     local opts
-    mapfile -t opts < <(ssh_opts)
+    mapfile -t opts <<<"$(ssh_opts)"
     if [ "$cmd" = exec ]; then
       exec ssh "${opts[@]}" -o BatchMode=yes -T "$VM_USER@$VM_IP" -- "$@"
     fi
@@ -140,7 +141,7 @@ main() {
       dst="$VM_USER@$VM_IP:${dst#*:}"
     fi
     [ -n "$vm" ] || die invalid-argument "One side must be <vm>:<path>"
-    mapfile -t opts < <(ssh_opts)
+    mapfile -t opts <<<"$(ssh_opts)"
     scp -r -q "${opts[@]}" -o BatchMode=yes -- "$src" "$dst" && return 0
     local rc=$?
     # scp's own statuses (255 for most errors) are not dcvm's; only a signal's 128+N passes through.

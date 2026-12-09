@@ -180,6 +180,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - `dcvm doctor` counts ISO uploads and record writes left by an interrupted command as leftovers, which `--fix` removes (#260)
 - `uninstall` also stops a reaper run in progress (#260)
 - `self-update --revert` on SELinux hosts (Fedora) left dcvm's files labelled `var_lib_t`, so datacenter-storage.service failed with 203/EXEC; `self-update` and `--revert` now restore the files' SELinux labels
+- `dcvm exec` and `dcvm ssh` no longer fail now and then with "kex_exchange_identification: Interrupted system call" on hosts with OpenSSH 8.2 or 8.3 (Ubuntu 20.04): a helper process could outlive the switch to ssh and interrupt its wait for the VM's banner
 
 ### Security
 

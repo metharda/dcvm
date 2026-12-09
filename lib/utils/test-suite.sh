@@ -10935,11 +10935,13 @@ test_info_and_connect_exit() {
   rm -f "$t/argv"
   (export FAKE_OK=1 && conn ssh t1 -oProxyCommand=evil) >/dev/null
   [ "$(grep -A2 -x 'u@10.0.0.5' "$t/argv" | tr '\n' ' ')" = "u@10.0.0.5 -- -oProxyCommand=evil " ] && echo ssh-ends-options >>"$t/out"
+  # A process substitution's subshell can outlive the exec and interrupt OpenSSH 8.2's banner wait with its SIGCHLD.
+  ! grep -q '< <(' "$SCRIPT_DIR/../core/connect.sh" && echo no-stray-child >>"$t/out"
   r=$(tr '\n' ' ' <"$t/out")
-  if [ "$r" = "missing-fails usage-fails exit-77 exec-ends-options ssh-ends-options " ]; then
-    log_test "PASS" "dcvm info fails for a missing VM; ssh/exec keep its exit code and pass nothing as an ssh option"
+  if [ "$r" = "missing-fails usage-fails exit-77 exec-ends-options ssh-ends-options no-stray-child " ]; then
+    log_test "PASS" "dcvm info fails for a missing VM; ssh/exec keep its exit code, pass nothing as an ssh option and leave ssh no child to signal it"
   else
-    log_test "FAIL" "dcvm info fails for a missing VM; ssh/exec keep its exit code and pass nothing as an ssh option" "$r"
+    log_test "FAIL" "dcvm info fails for a missing VM; ssh/exec keep its exit code, pass nothing as an ssh option and leave ssh no child to signal it" "$r"
   fi
   rm -rf "$t"
 }
