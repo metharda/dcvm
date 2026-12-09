@@ -6536,7 +6536,8 @@ test_doctor_vm_filters() {
       nwfilter-dumpxml)
         [ -z "${HUNG:-}" ] || return 124
         [[ " ${GONE-dcvm-shared-arp} " != *" $3 "* ]] || { echo "error: Network filter not found: no nwfilter with matching name '$3'" >&2 && return 1; }
-        [ "$3" != dcvm-private-arp ] || printf '%s\n' "${ARPXML-"    <arp dstmacaddr='\$MAC'/>"}"
+        [ "$3" != dcvm-private-arp ] || printf '%s\n' "${ARPXML-"    <arp opcode='Request' dstmacaddr='ff:ff:ff:ff:ff:ff'/>
+    <arp dstmacaddr='\$MAC'/>"}"
         [ "$3" != dcvm-private ] || printf '%s\n' "${PRIVXML-"  <filterref filter='dcvm-private-arp'/>"}"
         ;;
       esac
@@ -6593,6 +6594,7 @@ test_doctor_vm_filters() {
     GONE=dcvm-shared-arp vm_isolation | grep -q "VMs of different owners kept apart" && echo no-shared-arp-needed
     # An update's define that crashed libvirtd leaves a release candidate's filters under the same names.
     ARPXML="    <arp srcmacaddr='\$DCVM_PEERS'/>" vm_isolation | grep -q "filters from an earlier build left (dcvm-private-arp: .*--fix sets it up" && echo stale-private-arp
+    ARPXML="    <arp dstmacaddr='\$MAC'/>" vm_isolation | grep -q "filters from an earlier build left (dcvm-private-arp: " && echo private-arp-no-request
     PRIVXML="  <filterref filter='dcvm-shared-arp'/>" vm_isolation | grep -q "filters from an earlier build left (dcvm-private: " && echo private-refers-shared-arp
     GONE="" vm_isolation | grep -q "filters from an earlier build left (dcvm-shared-arp: " && echo shared-arp-left
     # virsh list still answers while the filter driver is stuck, and --fix would wait on it forever.
@@ -6631,7 +6633,7 @@ test_doctor_vm_filters() {
     TABLES="" FWD=${FWD/virbr-dc\" jump/virbr-old\" jump}
     vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo other-bridge
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "no-table no-nft refused-named fix-backend-not-bare table-ok table-ok-0.9.3 no-shared no-mac no-shared-arp-needed stale-private-arp private-refers-shared-arp shared-arp-left hung-named hung-modular idle-woken no-from-vm no-to-host no-arp-vm no-arp-jump nwfilter-nft other-bridge " ]; then
+  if [ "$(tr '\n' ' ' <<<"$r")" = "no-table no-nft refused-named fix-backend-not-bare table-ok table-ok-0.9.3 no-shared no-mac no-shared-arp-needed stale-private-arp private-arp-no-request private-refers-shared-arp shared-arp-left hung-named hung-modular idle-woken no-from-vm no-to-host no-arp-vm no-arp-jump nwfilter-nft other-bridge " ]; then
     log_test "PASS" "doctor's isolation check needs each of dcvm's filters, not a release candidate's left by a failed update (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it, not an idle virtnwfilterd that answers slowly once woken) and dcvm's nftables tables for its bridge (with the lan/nfs chains and unicast ARP's), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)"
   else
     log_test "FAIL" "doctor's isolation check needs each of dcvm's filters, not a release candidate's left by a failed update (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it, not an idle virtnwfilterd that answers slowly once woken) and dcvm's nftables tables for its bridge (with the lan/nfs chains and unicast ARP's), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)" "$(tr '\n' ' ' <<<"$r")"
@@ -6667,7 +6669,7 @@ test_doctor_libvirt_rules() {
       net-info) printf 'Active: yes\nAutostart: yes\n' ;;
       nwfilter-dumpxml)
         [ "$2" = -- ] && [ "$3" != dcvm-shared-arp ] || return 1
-        [ "$3" != dcvm-private-arp ] || echo "    <arp dstmacaddr='\$MAC'/>"
+        [ "$3" != dcvm-private-arp ] || printf '%s\n' "    <arp opcode='Request' dstmacaddr='ff:ff:ff:ff:ff:ff'/>" "    <arp dstmacaddr='\$MAC'/>"
         ;;
       list)
         # libvirt_back's call: by then libvirt has applied every VM's filter again.
@@ -7333,8 +7335,11 @@ if f["dcvm-private-arp"].get("chain").startswith("arp-") and a[-1][:2] == ("drop
         not [x for x in a if "DCVM_ARP" in x[3]]:
     ok.append("arp")
 # Unicast ARP to the VM's own MAC is left to dcvm's bridge table, so a share redefines no filter; broadcast ARP still meets the drop.
-if a[-2] == ("return", "in", None, '<arp dstmacaddr="$MAC" />') and len([x for x in a if "dstmacaddr" in x[3]]) == 1:
+if a[-2] == ("return", "in", None, '<arp dstmacaddr="$MAC" />') and len([x for x in a if "$MAC" in x[3]]) == 1:
     ok.append("unicast-arp")
+# A shared VM that lost its neighbour entries asks by broadcast; the private VM's reply still meets arp_vm unless the asker is shared.
+if [x for x in a if x[:2] == ("return", "in") and 'opcode="Request"' in x[3] and 'dstmacaddr="ff:ff:ff:ff:ff:ff"' in x[3]]:
+    ok.append("broadcast-request")
 # A frame flooded to every port (its FDB entry aged out) passes only to the VM it is for, before any chain accepts it.
 # libvirt refuses a MAC mask that isn't ones then zeros, as a netmask.
 m = rules("dcvm-mac")
@@ -7352,10 +7357,10 @@ if h[0][0] == "return" and "dstipaddr=\"$DHCPSERVER\"" in h[0][3] and h[1][0] ==
 print(" ".join(ok))
 PY
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "defined no-undefine seven tree private established related arp unicast-arp dst-mac hairpin " ]; then
-    log_test "PASS" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, broadcast ARP likewise and unicast ARP to their own MAC for dcvm's bridge table to judge, no filter of shared VMs' MACs, no hairpin through the host, quarantine drops all (#208, #234)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "defined no-undefine seven tree private established related arp unicast-arp broadcast-request dst-mac hairpin " ]; then
+    log_test "PASS" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, broadcast ARP likewise but requests from any VM, and unicast ARP to their own MAC, for dcvm's bridge table to judge the replies, no filter of shared VMs' MACs, no hairpin through the host, quarantine drops all (#208, #234)"
   else
-    log_test "FAIL" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, broadcast ARP likewise and unicast ARP to their own MAC for dcvm's bridge table to judge, no filter of shared VMs' MACs, no hairpin through the host, quarantine drops all (#208, #234)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, broadcast ARP likewise but requests from any VM, and unicast ARP to their own MAC, for dcvm's bridge table to judge the replies, no filter of shared VMs' MACs, no hairpin through the host, quarantine drops all (#208, #234)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }

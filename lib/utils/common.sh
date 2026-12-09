@@ -1787,6 +1787,9 @@ define_vm_filters() {
   <rule action='return' direction='in' priority='200'>
     <arp srcmacaddr='$DCVM_PEERS'/>
   </rule>
+  <rule action='return' direction='in' priority='250'>
+    <arp opcode='Request' dstmacaddr='ff:ff:ff:ff:ff:ff'/>
+  </rule>
   <rule action='return' direction='in' priority='300'>
     <arp dstmacaddr='$MAC'/>
   </rule>

@@ -429,7 +429,8 @@ detached_taps() {
 nwfilters_outdated() {
   local limit xml
   limit=$(nwfilter_call_limit)
-  xml=$(LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-private-arp 2>/dev/null) && ! grep -qE "dstmacaddr=['\"]\\\$MAC['\"]" <<<"$xml" && echo dcvm-private-arp
+  xml=$(LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-private-arp 2>/dev/null) &&
+    { ! grep -qE "dstmacaddr=['\"]\\\$MAC['\"]" <<<"$xml" || ! grep -qE "opcode=['\"]Request['\"]" <<<"$xml"; } && echo dcvm-private-arp
   xml=$(LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-private 2>/dev/null) && grep -qE "<filterref filter=['\"]dcvm-shared-arp['\"]" <<<"$xml" && echo dcvm-private
   LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-shared-arp >/dev/null 2>&1 && echo dcvm-shared-arp
   return 0
