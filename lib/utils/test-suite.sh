@@ -12471,7 +12471,7 @@ test_egress_normalize_parity() {
   fi
   local t v a b out sh="" within="" pairs
   t=$(mktemp -d)
-  printf '%s\n' open none 1.2.3.4 10.0.0.0/8,1.2.3.4 10.0.0.0/25,10.0.0.128/25 10.1.0.0/16,10.0.0.0/8 0.0.0.0/0 10.0.0.1/8 \
+  printf '%s\n' open none 1.2.3.4 10.0.0.0/8,1.2.3.4 10.0.0.0/25,10.0.0.128/25 10.1.0.0/16,10.0.0.0/8 0.0.0.0/0 0.0.0.0/1,128.0.0.0/1 10.0.0.1/8 \
     010.0.0.0/8 1.2.3.4/08 1.2.3.256 1.2.3.4/33 ::1 "" , 1.2.3.4, open,none " 1.2.3.4" OPEN 255.255.255.255/32 \
     "$(printf '10.0.%s.0/24,' $(seq 0 31) | sed 's/,$//')" "$(printf '10.0.%s.0/24,' $(seq 0 32) | sed 's/,$//')" >"$t/values"
   while IFS= read -r v; do
@@ -12492,11 +12492,11 @@ for v in open(sys.argv[2]).read().split("\n")[:-1]:
 print(" ".join("%s<%s=%s" % (a, b, "yes" if s.egress_within(a, b) else "no") for a, b in (p.split(" ") for p in sys.argv[3].split("\n"))) + " ")
 PY
   )
-  if [ "$out" = "$sh$within" ] && grep -qxF '[10.0.0.0/8,1.2.3.4]=1.2.3.4/32,10.0.0.0/8' <<<"$out" && grep -qxF '[0.0.0.0/0]=REFUSED' <<<"$out" &&
+  if [ "$out" = "$sh$within" ] && grep -qxF '[10.0.0.0/8,1.2.3.4]=1.2.3.4/32,10.0.0.0/8' <<<"$out" && grep -qxF '[0.0.0.0/0]=REFUSED' <<<"$out" && grep -qxF '[0.0.0.0/1,128.0.0.0/1]=REFUSED' <<<"$out" &&
     [[ "$within" == *"1.1.1.1/32,10.2.0.0/16<1.1.1.0/24,10.0.0.0/8=yes 1.1.1.1/32,8.8.8.8/32<1.1.1.0/24,10.0.0.0/8=no "* ]]; then
-    log_test "PASS" "the server and Bash normalize egress values alike (collapsed, sorted; /0, host bits, leading zeros, IPv6, 33 entries refused) and agree on what lies within a cap (#262)"
+    log_test "PASS" "the server and Bash normalize egress values alike (collapsed, sorted; /0 also when merged, host bits, leading zeros, IPv6, 33 entries refused) and agree on what lies within a cap (#262)"
   else
-    log_test "FAIL" "the server and Bash normalize egress values alike (collapsed, sorted; /0, host bits, leading zeros, IPv6, 33 entries refused) and agree on what lies within a cap (#262)" "$(diff <(echo "$sh$within") <(echo "$out") | tr '\n' '|' | cut -c1-400)"
+    log_test "FAIL" "the server and Bash normalize egress values alike (collapsed, sorted; /0 also when merged, host bits, leading zeros, IPv6, 33 entries refused) and agree on what lies within a cap (#262)" "$(diff <(echo "$sh$within") <(echo "$out") | tr '\n' '|' | cut -c1-400)"
   fi
   rm -rf "$t"
 }
@@ -12555,7 +12555,7 @@ if du("egress", "theirs") == "not-found" and du("egress", "theirs", "none") == "
         pc("xvm", "--egress", "1.2.3.0/16") == "invalid-argument" and pc("xvm", "--egress") == "invalid-argument":
     ok.append("refused")
 limits("egress=10.0.0.0/8\nuser.u.egress=none\nuser.bob.egress=junk\n")
-if s.limits_for("u")["egress"] == "none" and s.limits_for("bob")["egress"] == "10.0.0.0/8" and s.limits_for("alice")["egress"] == "10.0.0.0/8" and \
+if s.limits_for("u")["egress"] == "none" and s.limits_for("bob")["egress"] == "none" and s.limits_for("alice")["egress"] == "10.0.0.0/8" and \
         du("egress", "web", "open") == "quota-exceeded" and du("egress", "web", "1.2.3.4") == "quota-exceeded" and \
         du("egress", "web", "none") == "['egress', 'web', 'none'] mut" and pc("xvm", "-f") == "['xvm', '-f'] none" and \
         pc("xvm", "--egress", "open") == "quota-exceeded" and pc("xvm", "--egress", "none") == "['xvm', '--egress', 'none'] None":
@@ -12586,9 +12586,9 @@ print(" ".join(ok))
 PY
   )
   if [ "$out" = "open refused cap cidr-cap restore-cap expired-denied admin" ]; then
-    log_test "PASS" "server: users show and set the egress of their own VMs (another's is not-found), values checked and normalized, limits.conf egress caps --egress, dcvm egress and restores and is the default; an expired VM is denied; admins lock the VM (#262)"
+    log_test "PASS" "server: users show and set the egress of their own VMs (another's is not-found), values checked and normalized, limits.conf egress (an unreadable line counts as none) caps --egress, dcvm egress and restores and is the default; an expired VM is denied; admins lock the VM (#262)"
   else
-    log_test "FAIL" "server: users show and set the egress of their own VMs (another's is not-found), values checked and normalized, limits.conf egress caps --egress, dcvm egress and restores and is the default; an expired VM is denied; admins lock the VM (#262)" "$(tr '\n' '|' <<<"$out" | cut -c1-400)"
+    log_test "FAIL" "server: users show and set the egress of their own VMs (another's is not-found), values checked and normalized, limits.conf egress (an unreadable line counts as none) caps --egress, dcvm egress and restores and is the default; an expired VM is denied; admins lock the VM (#262)" "$(tr '\n' '|' <<<"$out" | cut -c1-400)"
   fi
   rm -rf "$t"
 }

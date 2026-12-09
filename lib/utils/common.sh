@@ -1919,9 +1919,10 @@ try:
     nets = [ipaddress.IPv4Network(i) for i in items]
 except ValueError:
     sys.exit(1)
+nets = list(ipaddress.collapse_addresses(nets))
 if any(n.prefixlen == 0 for n in nets):
     sys.exit(1)
-print(",".join(str(n) for n in ipaddress.collapse_addresses(nets)))
+print(",".join(str(n) for n in nets))
 ' "$1"
 }
 

@@ -270,9 +270,8 @@ def limits_for(user):
                     if not ttl_seconds(v) or name == "default_ttl" and ttl_seconds(v) > MAX_TTL_DAYS * 86400:
                         continue
                 elif name == "egress":
-                    v = egress_value(v)
-                    if v is None:
-                        continue
+                    # An admin's typo must not lift the cap: a line dcvm can't read counts as none.
+                    v = egress_value(v) or "none"
                 elif re.fullmatch(r"[0-9]+", v):
                     v = int(v)
                 else:
@@ -414,9 +413,11 @@ def egress_value(value):
         nets = [ipaddress.IPv4Network(i) for i in items]
     except ValueError:
         return None
+    # Checked after merging: 0.0.0.0/1 and 128.0.0.0/1 together are 0.0.0.0/0.
+    nets = list(ipaddress.collapse_addresses(nets))
     if any(n.prefixlen == 0 for n in nets):
         return None
-    return ",".join(str(n) for n in ipaddress.collapse_addresses(nets))
+    return ",".join(str(n) for n in nets)
 
 
 def egress_within(value, cap):
