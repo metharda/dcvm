@@ -102,8 +102,10 @@ lease whenever it updates the filters (`create`, `delete`, `share`,
 got its lease since then isn't known yet, and one whose address went to
 another VM since then is asked in its place: when a shared VM that restarted
 or emptied its neighbour table first replies to another owner's VM it doesn't
-know, the reply can wait from about 5 seconds to about a minute, until that
-VM checks the shared VM's MAC again by unicast ARP. If the VM's own
+know, the reply waits until that VM checks the shared VM's MAC again by
+unicast ARP: about a minute, and up to about two, long enough for a
+connection attempt to time out. `sudo dcvm doctor --fix` ends the wait at
+once. If the VM's own
 filter can't be updated, `share` and `unshare` fail (exit 1) but keep the
 choice: the next update of the filters (anyone's `create`, `share` or
 `restore`, running the command again, or `sudo dcvm doctor --fix`) applies
