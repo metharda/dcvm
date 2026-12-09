@@ -324,7 +324,7 @@ check_network() {
     virsh dumpxml --inactive -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || bare+="${bare:+, }$vm"
   done < <(virsh list --all --name 2>/dev/null)
   missing=$(isolation_missing) || hung=true
-  $hung || undefined=$(nwfilters_missing dcvm-private dcvm-shared dcvm-mac dcvm-shared-arp) || hung=true
+  $hung || undefined=$(nwfilters_missing dcvm-private dcvm-shared dcvm-mac) || hung=true
   nwfilter_on_nftables || gaps=$(libvirt_rule_gaps)
   ! ports_left_cut || cut=1
   # libvirt_probe asked the QEMU driver, which still answers; --fix would wait forever on the filter driver.
@@ -423,12 +423,14 @@ detached_taps() {
 }
 
 # libvirt's filter rebuilds leave gaps that only dcvm's own tables close.
+# A release candidate's bridge table has no arp_vm, which judges the unicast ARP dcvm-private-arp lets through.
 vm_isolation_table_ok() {
-  local fwd
+  local fwd br
   fwd=$(nft list chain inet dcvm forward 2>/dev/null)
+  br=$(nft list chain bridge dcvm forward 2>/dev/null)
   grep -qF "oifname \"$BRIDGE_NAME\" jump vm_to_vm" <<<"$fwd" && grep -qF "oifname != \"$BRIDGE_NAME\" jump from_vm" <<<"$fwd" &&
-    nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && nft list chain bridge dcvm forward 2>/dev/null | grep -qw drop &&
-    nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"$BRIDGE_NAME\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
+    nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && grep -qw drop <<<"$br" && grep -qF 'jump arp_vm' <<<"$br" &&
+    nft list chain bridge dcvm arp_vm 2>/dev/null | grep -qw drop && nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"$BRIDGE_NAME\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
 }
 
 # The sets as the kernel holds them, as one changed by hand differs from the saved file; nft prints /32 CIDRs without the suffix, so those rules come from the file.

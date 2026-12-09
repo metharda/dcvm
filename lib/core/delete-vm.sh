@@ -333,7 +333,7 @@ EOF
   esac
   local rc=$?
   [ "$JSON" = true ] && [ "$rc" = 0 ] && printf '{"api":%s,"name":"%s","deleted":%s}\n' "$DCVM_API" "${args[0]}" "${DELETED:-true}" >&3
-  # The deleted VMs' MACs stay in the policy sets and dcvm-shared-arp until the next refresh.
+  # The deleted VMs' MACs stay in dcvm's nftables sets until the next refresh.
   { [ "$rc" = 0 ] || [[ "${args[0]}" == -a || "${args[0]}" == --all ]]; } && [ "${DELETED:-true}" != false ] && { refresh_vm_filters >/dev/null 2>&1 || :; }
 
   prune_builds >/dev/null
