@@ -60,6 +60,7 @@ On their own VMs:
 | `protect`, `unprotect` | A protected VM refuses `delete` and `restore`; its TTL still deletes it |
 | `share`, `unshare` | A shared VM accepts connections from every user's VMs; by default only the owner's VMs reach it. `create --shared` too. Known limit: `share`, `unshare` and every create work out the network filter of every VM again, so on a busy host with many VMs they can take minutes; commands that arrive meanwhile are merged into one refresh and wait up to 15 minutes for it. Batching is planned for 1.1 |
 | `ttl` | `ttl <vm>` shows the expiry, `ttl <vm> 2h` renews it from now, `ttl <vm> off` removes it (refused under `max_ttl`); `--json` |
+| `egress` | `egress <vm>` shows where the VM may connect past the host, `egress <vm> none` (or `open`, or IPv4 CIDRs) changes it at once, within `egress` in limits.conf; `--json`. `create --egress` sets it at first |
 | `backup create`, `list`, `delete`, `restore`, `export` | Only their own backups. `delete <vm>` picks from a list (needs a terminal); `delete <vm> <id>` takes a backup ID or `latest` and doesn't ask; restoring over a VM without a terminal needs `--yes`. `export` writes to a file in the user's own folder and keeps the VM's `authorized_keys` (root never opens a user's disk) |
 | `network ports add`, `remove`, `show` | Forwards SSH and HTTP for one VM from dcvm's port ranges; `add` and `remove` take `--dry-run` |
 | `network vnc enable`, `disable`, `status` | VNC gets a random password, shown only to the VM's owner |
@@ -126,11 +127,22 @@ relays=8
 # optional: every VM of a user must expire within this time
 max_ttl=7d
 user.alice.max_ttl=30d
+
+# optional: the TTL of a user's VM created without --ttl
+default_ttl=2h
+
+# optional: the widest egress users' VMs may have, and their default
+egress=none
+user.alice.egress=1.1.1.1,10.20.0.0/16
+
+# optional, for all users together: what the host keeps for itself
+reserve_memory_mb=4096
+reserve_disk_gb=50
 ```
 
-The values above are the defaults when the file doesn't exist (`max_ttl` is
-unset by default: users may create VMs that never expire). A request that
-would go over a limit is refused before anything is created.
+The values above are the defaults when the file doesn't exist (`max_ttl` and
+`default_ttl` are unset by default: users may create VMs that never expire).
+A request that would go over a limit is refused before anything is created.
 
 `max_ttl` takes a duration like `--ttl` (`90m`, `2h`, `3d`). With it set, a
 user's `create` and `create-iso` need a `--ttl` of at most that,
@@ -139,6 +151,16 @@ A backup a user restores as a new VM (`backup restore <vm> <id> <new-name>`)
 expires after `max_ttl`; a restore over an existing VM keeps its expiry. It doesn't change VMs that already exist: one created without a TTL before
 `max_ttl` was set keeps none until its owner or an admin sets one. Admins and
 root are not limited.
+
+`default_ttl` (also a duration) is the TTL a user's VM gets when `create` or
+`create-iso` has no `--ttl`, and the one a backup restored as a new VM gets;
+with `max_ttl` set too, the shorter of the two applies. It is a safety net,
+not a cap: the user can still renew the VM, or remove its TTL with
+`dcvm ttl <vm> off` unless `max_ttl` is set. It isn't part of the create's
+spec, so changing it never makes a retried create differ
+([Retries](compatibility.md#retries)), and it changes no VM that exists.
+Keep in mind that a TTL deletes the VM even when it is protected. A host
+that runs agents might set `max_ttl=1d` and `default_ttl=2h`.
 
 `lan` and `nfs` (`yes` or `no`, both `yes` by default) decide whether a
 user's VMs may connect to the host and private networks, and use the NFS
@@ -160,6 +182,25 @@ user, running ones included, from the next refresh of the VMs' filters: after
 editing the file run `sudo dcvm doctor --fix` (until then `dcvm doctor`
 reports "VM network policy"). `create`, `restore`, `share`, `owner` and
 `user add`/`remove` refresh them too.
+
+`egress` (`open` by default) is the widest [egress](usage.md#egress) a
+user's VMs may have, and the one they get when `create` or `create-iso` has
+no `--egress`, or a backup is restored as a new VM (which keeps the
+backup's egress when it lies within). `--egress` or `dcvm egress` beyond it
+is refused with `quota-exceeded`: under `none` only `none`, under CIDRs only
+CIDRs inside them. Changing it changes no VM that exists (`dcvm egress <vm>
+none` closes one), and `dcvm owner` keeps a VM's egress, so an admin can hand
+over a VM with a wider one.
+
+`reserve_memory_mb` and `reserve_disk_gb` (unset by default) keep room on
+the host whatever the users' quotas add up to. A user's `create`,
+`create-iso` or restore as a new VM is refused with `quota-exceeded` when the
+memory of every VM on the host (from their records, root's and admins' VMs
+included) plus the new VM's would leave less than `reserve_memory_mb` of the
+host's memory (`MemTotal`); those and `backup create` are refused when the
+file system of `DATACENTER_BASE` has less than `reserve_disk_gb` free. They
+are global: a `user.<name>.` line for them is ignored. Root's and admins'
+commands are never refused by them.
 
 `disk_gb` covers a user's backups too: the VMs' disk sizes plus what their
 backups take on disk (compressed, rounded up to whole GB). `dcvm backup create`
@@ -222,7 +263,10 @@ dcvm delete vm1 --yes
   ([Usage](usage.md#through-dcvm-relay)).
 - On a host that runs agents, `lan=no` and `nfs=no` in
   `/etc/dcvm/limits.conf` keep their VMs off the host's services, your LAN
-  and the NFS share ([Quotas](#quotas)).
+  and the NFS share, and `max_ttl=1d` with `default_ttl=2h` makes their VMs
+  expire even when an agent forgets `--ttl` ([Quotas](#quotas)). `egress=none`
+  keeps their VMs off the internet too; an agent then opens one VM with
+  `dcvm egress` only when an admin allows it (`user.<name>.egress`).
 
 ## Remote agents over SSH
 

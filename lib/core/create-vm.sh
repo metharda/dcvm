@@ -43,6 +43,7 @@ FLAG_GRAPHICS=""
 ADDITIONAL_PACKAGES=""
 FLAG_TAILSCALE_AUTHKEY=""
 FLAG_TTL=""
+FLAG_EGRESS=""
 FLAG_WAIT=false
 FLAG_JSON=false
 FLAG_UEFI=false
@@ -84,6 +85,7 @@ Options:
   --graphics <none|vnc|spice>    Display (default: none; VNC for Kali and Debian 13, which refuse none)
   --uefi                         UEFI firmware instead of BIOS
   --ttl <90m|2h|3d>              Delete the VM after this long
+  --egress <open|none|CIDRs>     Where it may connect past this host: anywhere (default), nowhere, or these IPv4 networks
   --wait                         Return once SSH answers (up to 10 minutes, 30 for an ISO)
   --json                         Print the result as JSON on stdout
   -h, --help                     Show this help
@@ -181,6 +183,10 @@ parse_arguments() {
       ;;
     --ttl)
       FLAG_TTL="$2"
+      shift 2 || need_value "$1"
+      ;;
+    --egress)
+      FLAG_EGRESS="$2"
       shift 2 || need_value "$1"
       ;;
     --wait)
@@ -283,9 +289,11 @@ create_spec() {
   [ -z "$BASE_STATIC_IP" ] || ip=$(compute_incremental_ip "$BASE_STATIC_IP" "$1" "${#VM_NAMES[@]}" 2>/dev/null)
   [ "$FLAG_DISABLE_ROOT" = true ] && root=off
   [ "$FLAG_DISABLE_SSH_KEY" = true ] && [ "$FLAG_WITH_SSH_KEY" != true ] && ssh_key=off
-  printf 'os=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s packages=%s root=%s ssh_key=%s graphics=%s uefi=%s ttl=%s shared=%s' \
+  # egress only when given, so a VM made before it existed still matches its retry.
+  printf 'os=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s packages=%s root=%s ssh_key=%s graphics=%s uefi=%s ttl=%s shared=%s%s' \
     "${FLAG_OS:-$DEFAULT_OS}" "${FLAG_CPUS:-$DEFAULT_CPUS}" "${FLAG_MEMORY:-$DEFAULT_MEMORY}" "${FLAG_DISK_SIZE:-$DEFAULT_DISK_SIZE}" \
-    "$ip" "$FLAG_USERNAME" "${ADDITIONAL_PACKAGES//[[:space:]]/}" "$root" "$ssh_key" "$FLAG_GRAPHICS" "$FLAG_UEFI" "$FLAG_TTL" "$FLAG_SHARED"
+    "$ip" "$FLAG_USERNAME" "${ADDITIONAL_PACKAGES//[[:space:]]/}" "$root" "$ssh_key" "$FLAG_GRAPHICS" "$FLAG_UEFI" "$FLAG_TTL" "$FLAG_SHARED" \
+    "${FLAG_EGRESS:+ egress=$FLAG_EGRESS}"
 }
 
 # Length-prefixed, so no two different sets of secrets join to the same text; a digest, as openssl passwd reads only 256 bytes.
@@ -386,6 +394,7 @@ select_os() {
         ${FLAG_DISK_SIZE:+-d "$FLAG_DISK_SIZE"} \
         ${FLAG_STATIC_IP:+--ip "$FLAG_STATIC_IP"} \
         ${FLAG_TTL:+--ttl "$FLAG_TTL"} \
+        ${FLAG_EGRESS:+--egress "$FLAG_EGRESS"} \
         ${FLAG_USERNAME:+-u "$FLAG_USERNAME"} \
         ${FLAG_GRAPHICS:+--graphics "$FLAG_GRAPHICS"} \
         $([ "$FLAG_UEFI" = true ] && echo --uefi) \
@@ -1701,8 +1710,8 @@ report_vm() {
   if [ "$FLAG_JSON" = true ]; then
     [ -n "$vm_ip" ] || vm_ip=$(get_vm_ip "$VM_NAME")
     valid_vm_ip "$vm_ip" || vm_ip=""
-    printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":"%s","expires":%s,"ready":%s,"display_password":%s,"created":%s}\n' "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" \
-      "$([ -n "$vm_ip" ] && echo "\"$vm_ip\"" || echo null)" "$VM_USERNAME" "$(registry_get "$VM_NAME" expires | grep . || echo null)" "$ready" \
+    printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":"%s","expires":%s,"egress":%s,"ready":%s,"display_password":%s,"created":%s}\n' "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" \
+      "$([ -n "$vm_ip" ] && echo "\"$vm_ip\"" || echo null)" "$VM_USERNAME" "$(registry_get "$VM_NAME" expires | grep . || echo null)" "$(json_str "$(vm_egress_policy "$VM_NAME")")" "$ready" \
       "$([ -n "$VNC_PW" ] && echo "\"$VNC_PW\"" || echo null)" "$1" >&3
   elif [ "$1" = false ]; then
     return 0
@@ -1746,6 +1755,18 @@ main() {
   [ -n "${DCVM_SECRET_TAILSCALE_AUTHKEY:-}" ] && FLAG_TAILSCALE_AUTHKEY="$DCVM_SECRET_TAILSCALE_AUTHKEY"
   if [ -n "$FLAG_TTL" ] && ! TTL_SECONDS=$(ttl_seconds "$FLAG_TTL"); then
     die invalid-argument "--ttl must look like 90m, 2h or 3d (at most 3650d)"
+  fi
+  # Not in FLAG_TTL: the spec records only what the caller typed, so a changed default_ttl never makes a retry differ.
+  [ -n "$FLAG_TTL" ] || [ "$(caller_role)" != user ] || [ -z "${DCVM_DEFAULT_TTL:-}" ] || TTL_SECONDS=$(ttl_seconds "$DCVM_DEFAULT_TTL") || TTL_SECONDS=""
+  if [ -n "$FLAG_EGRESS" ] && ! FLAG_EGRESS=$(egress_normalize "$FLAG_EGRESS" 2>/dev/null); then
+    die invalid-argument "--egress must be open, none, or IPv4 addresses or CIDRs separated by commas (at most 32, no /0, no host bits)"
+  fi
+  # Without --egress a user's VM gets the limits.conf egress the service passes.
+  EGRESS=${FLAG_EGRESS:-open}
+  [ -n "$FLAG_EGRESS" ] || [ "$(caller_role)" != user ] || EGRESS=$(egress_normalize "${DCVM_EGRESS_CAP:-open}" 2>/dev/null) || EGRESS=none
+  # Tailscale reaches its coordination server and peers across the internet; a limited VM would never join.
+  if [ -n "$FLAG_TAILSCALE_AUTHKEY" ] && [ "$EGRESS" != open ]; then
+    die invalid-argument "--tailscale-authkey needs a VM whose egress is open (its egress is $EGRESS)"
   fi
   if [ "${DCVM_ORIGIN:-terminal}" = agent ] && [ ! -t 0 ] && [ "$FORCE_MODE" != true ]; then
     FORCE_MODE=true
@@ -1869,6 +1890,7 @@ main() {
       "shared=$([ "$FLAG_SHARED" = true ] && echo 1 || echo 0)" "spec=${SPECS[i]:-}" \
       "spec_secret=$([ -z "${SPECS[i]:-}" ] || generate_password_hash "$(create_secrets)")"
     registry_set "$VM_NAME" "setup_marker=1"
+    registry_set "$VM_NAME" "egress=$EGRESS"
     refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
     CREATING=false
     if [ "${VM_AUTOSTART_OK:-true}" = true ]; then

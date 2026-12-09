@@ -20,7 +20,7 @@ no_such_vm() {
 }
 
 show_info() {
-  local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created shared ready
+  local vm="$1" json="${2:-}" state ip cpus mem owner expires protected created shared ready egress
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
     no_such_vm "$vm"
   fi
@@ -36,12 +36,13 @@ show_info() {
   protected=$(registry_get "$vm" protected)
   created=$(registry_get "$vm" created)
   shared=$(registry_get "$vm" shared)
+  egress=$(vm_egress_policy "$vm")
   if [ "$json" = --json ]; then
-    printf '{"api":%s,"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s,"shared":%s,"readiness":%s}\n' \
+    printf '{"api":%s,"name":%s,"state":%s,"ip":%s,"user":%s,"owner":%s,"vcpus":%s,"memory_mb":%s,"protected":%s,"expires":%s,"created":%s,"shared":%s,"egress":%s,"readiness":%s}\n' \
       "$DCVM_API" "$(json_str "$vm")" "$(json_str "$state")" "$([ -n "$ip" ] && json_str "$ip" || echo null)" \
       "$(login=$(vm_login "$vm") && [ -n "$login" ] && json_str "$login" || echo null)" "$(json_str "${owner:-root}")" "${cpus:-null}" "${mem:-null}" \
       "$([ "$protected" = 1 ] && echo true || echo false)" "${expires:-null}" "${created:-null}" "$([ "$shared" = 1 ] && echo true || echo false)" \
-      "$(readiness_json "$ready")"
+      "$(json_str "$egress")" "$(readiness_json "$ready")"
     return 0
   fi
   echo ""
@@ -50,7 +51,7 @@ show_info() {
     "Protected" "$([ "$protected" = 1 ] && echo yes || echo no)" \
     "Shared" "$([ "$shared" = 1 ] && echo "yes, every user's VMs may connect to it" || echo "no, only its owner's VMs reach it")" \
     "Expires" "$([ -n "$expires" ] && date -d "@$expires" '+%Y-%m-%d %H:%M' || echo never)" \
-    "Ready" "$(readiness_text "$ready")"
+    "Egress" "$(egress_text "$egress")" "Ready" "$(readiness_text "$ready")"
   echo ""
 }
 
@@ -159,6 +160,36 @@ vm_ttl() {
     ui_done ok "$vm expires $(date -d "@$expires" '+%Y-%m-%d %H:%M')" "then the reaper deletes it, even if protected; renew with: dcvm ttl $vm <duration>"
   else
     ui_done ok "$vm no longer expires"
+  fi
+}
+
+vm_egress() {
+  local vm="$1" value="$2" json="$3" egress
+  if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
+    no_such_vm "$vm"
+  fi
+  if [ -n "$value" ]; then
+    egress=$(egress_normalize "$value" 2>/dev/null) ||
+      die invalid-argument "The egress must be open, none, or IPv4 addresses or CIDRs separated by commas (at most 32, no /0, no host bits)"
+    lock_vm_name "$vm" || return
+    [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
+    registry_set "$vm" "egress=$egress" || return 1
+    # The setting stays on failure: every refresh applies the registry, so a later one finishes the change.
+    if ! refresh_vm_filters "$vm" || [ -e "$DCVM_ISOLATION_NFT.failed" ]; then
+      print_error "$vm's egress is set to $egress, but dcvm's nftables table is not updated yet: that happens at the next filter refresh (run this again, or an admin runs dcvm doctor --fix)" failed
+      return 1
+    fi
+  else
+    egress=$(vm_egress_policy "$vm")
+  fi
+  if [ "$json" = --json ]; then
+    printf '{"api":%s,"name":%s,"egress":%s}\n' "$DCVM_API" "$(json_str "$vm")" "$(json_str "$egress")"
+  elif [ -z "$value" ]; then
+    echo ""
+    ui_kv "VM" "$vm" "Egress" "$(egress_text "$egress")"
+    echo ""
+  else
+    ui_done ok "$vm's egress is $egress" "$(egress_text "$egress"); running connections it no longer allows stop at their next packet"
   fi
 }
 
@@ -406,6 +437,7 @@ usage() {
   protect | unprotect) echo "Usage: dcvm protect <vm> | dcvm unprotect <vm>    A protected VM refuses delete and restore" ;;
   share | unshare) echo "Usage: dcvm share <vm> | dcvm unshare <vm>    Let every user's VMs connect to it, or only its owner's (the default)" ;;
   ttl) echo "Usage: dcvm ttl <vm> [<90m|2h|3d>|off] [--json]    Show the VM's expiry, renew it from now, or remove it; the reaper deletes the VM then, even if protected" ;;
+  egress) echo "Usage: dcvm egress <vm> [open|none|<CIDR>[,<CIDR>...]] [--json]    Show or set where the VM may connect past this host: anywhere (open, the default), nowhere (none), or only these IPv4 networks" ;;
   reap) echo "Usage: dcvm reap [-n|--dry-run]   Delete VMs whose TTL has passed, protected or not; finish interrupted deletes, release dead creates, remove port forwards of gone VMs (admins; the timer runs it every 5 minutes; -n only shows what it would do)" ;;
   user) echo "Usage: dcvm user add <user> [--admin] | remove <user> | list    Who may use dcvm without root (admins)" ;;
   owner) echo "Usage: dcvm owner <vm> <user>     Hand a VM to another user (admins)" ;;
@@ -472,6 +504,16 @@ main() {
       die invalid-argument "Usage: dcvm ttl <vm> [<90m|2h|3d>|off] [--json]"
     fi
     vm_ttl "${args[0]}" "${args[1]:-}" "$json"
+    ;;
+  egress)
+    local a args=() json=""
+    for a in "$@"; do
+      if [ "$a" = --json ]; then json=--json; else args+=("$a"); fi
+    done
+    if [ ${#args[@]} -lt 1 ] || [ ${#args[@]} -gt 2 ]; then
+      die invalid-argument "Usage: dcvm egress <vm> [open|none|<CIDR>[,<CIDR>...]] [--json]"
+    fi
+    vm_egress "${args[0]}" "${args[1]:-}" "$json"
     ;;
   reap)
     parse_dry_run "$@"

@@ -37,6 +37,9 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - The audit log gets one `vm-end` line for each VM that ends, with its owner and the reason: `deleted`, `ttl-expired`, `create-failed` or `orphan-swept` (#260)
 - `dcvm doctor` reports interrupted deletes and creates, VMs on the dcvm network without a record, and DHCP reservations for a MAC no VM has, which `--fix` removes once no port forward or static IP record names their address (#260)
 - limits.conf `lan=no` and `nfs=no` keep users' VMs off the host's services, private networks and the NFS share (#261)
+- limits.conf `default_ttl` gives users' VMs a TTL when create has no `--ttl` (#263)
+- limits.conf `reserve_memory_mb` and `reserve_disk_gb` keep room on the host (#264)
+- `--egress` and `dcvm egress` limit where a VM can connect (#262)
 
 ### Changed
 

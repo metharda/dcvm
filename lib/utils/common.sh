@@ -1682,11 +1682,11 @@ read_dcvm_secrets() {
 # and the charge recorded under the server's global lock, so concurrent requests can't overrun the limits.
 within_quota() {
   [ -n "${DCVM_QUOTA_LIMITS:-}" ] || return 0
-  local cpus="$1" mem="$2" disk="$3" vm="$4" c m d uc um ud oc om od lockfd rc=0 files
+  local cpus="$1" mem="$2" disk="$3" vm="$4" c m d uc um ud oc om od hm lockfd rc=0 files ceil="${DCVM_MEMORY_CEILING_MB:-}"
   local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   read -r c m d <<<"$DCVM_QUOTA_LIMITS"
-  if [[ ! "$cpus $mem $disk $c $m $d" =~ ^[0-9]+( [0-9]+){5}$ ]] || [ -z "$vm" ]; then
+  if [[ ! "$cpus $mem $disk $c $m $d" =~ ^[0-9]+( [0-9]+){5}$ ]] || [[ ! "$ceil" =~ ^[0-9]*$ ]] || [ -z "$vm" ]; then
     print_error "Could not check your quota"
     return 1
   fi
@@ -1698,7 +1698,7 @@ within_quota() {
   fi
   files=("$(dirname "$(registry_file x)")"/*)
   # getline skips a record removed meanwhile (and a .tmp is never opened): awk's own open would fail and print its name.
-  read -r uc um ud oc om od < <(awk -v uid="$(caller_uid)" -v vm="$vm" '
+  read -r uc um ud oc om od hm < <(awk -v uid="$(caller_uid)" -v vm="$vm" '
     BEGIN {
       for (i = 1; i < ARGC; i++) {
         n = ARGV[i]; sub(/.*\//, "", n)
@@ -1706,13 +1706,16 @@ within_quota() {
         while ((getline line < ARGV[i]) > 0) { k = index(line, "="); if (k) v[n, substr(line, 1, k - 1)] = substr(line, k + 1); seen[n] = 1 }
         close(ARGV[i])
       }
-      for (n in seen) if (n != vm && v[n, "owner_uid"] == uid) { c += v[n, "cpus"]; m += v[n, "memory_mb"]; d += v[n, "disk_gb"] }
-      print c + 0, m + 0, d + 0, v[vm, "cpus"] + 0, v[vm, "memory_mb"] + 0, v[vm, "disk_gb"] + 0
+      for (n in seen) if (n != vm) { h += v[n, "memory_mb"]; if (v[n, "owner_uid"] == uid) { c += v[n, "cpus"]; m += v[n, "memory_mb"]; d += v[n, "disk_gb"] } }
+      print c + 0, m + 0, d + 0, v[vm, "cpus"] + 0, v[vm, "memory_mb"] + 0, v[vm, "disk_gb"] + 0, h + 0
     }' "${files[@]}")
   # Usage that can't be read must refuse: empty values would count as nothing used.
-  if [[ ! "$uc $um $ud $oc $om $od" =~ ^[0-9]+( [0-9]+){5}$ ]]; then
+  if [[ ! "$uc $um $ud $oc $om $od $hm" =~ ^[0-9]+( [0-9]+){6}$ ]]; then
     print_error "Could not read your VMs' usage; try again"
     rc=1
+  elif [ -n "$ceil" ] && ((hm + mem > 10#$ceil)); then
+    print_error "The host has no memory left for this: its VMs have $hm MB + $mem MB > $((10#$ceil)) MB, as it keeps a reserve (reserve_memory_mb); ask an admin" quota-exceeded
+    rc=$(error_status quota-exceeded)
   elif ((uc + cpus > c || um + mem > m || ud + disk > d)); then
     print_error "Over your quota: this VM needs $cpus vCPU, $mem MB, $disk GB; you have $((c - uc)) vCPU, $((m - um)) MB, $((d - ud)) GB left" quota-exceeded
     rc=$(error_status quota-exceeded)
@@ -1927,6 +1930,27 @@ vm_egress_policy() {
   local e
   e=$(registry_get "$1" egress)
   egress_normalize "${e:-open}" 2>/dev/null || echo none
+}
+
+egress_text() {
+  case "$1" in
+  open) echo "open: it may connect anywhere" ;;
+  none) echo "none: nothing past this host" ;;
+  *) echo "past this host only to $1" ;;
+  esac
+}
+
+# The server's egress_within, on normalized values: open caps nothing, none fits any cap, and each CIDR must lie inside one of the cap's.
+egress_within() {
+  case "$2:$1" in
+  open:* | *:none) return 0 ;;
+  none:* | *:open) return 1 ;;
+  esac
+  python3 -I -S -c '
+import ipaddress, sys
+caps = [ipaddress.IPv4Network(c) for c in sys.argv[2].split(",")]
+sys.exit(0 if all(any(ipaddress.IPv4Network(v).subnet_of(c) for c in caps) for v in sys.argv[1].split(",")) else 1)
+' "$1" "$2" 2>/dev/null
 }
 
 # "<set or rule> <mac>" for each MAC in the lan/nfs/egress sets and CIDR rules of the ruleset on stdin, for doctor to compare.

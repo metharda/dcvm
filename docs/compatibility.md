@@ -72,8 +72,8 @@ or a dcvm admin.
 
 | Command | Flags | Who |
 | :------ | :---- | :-- |
-| `create <name>[,<name>...]` | `-f`/`--force`, `-p`/`--password <pw>`, `-u`/`--username <name>`, `-o`/`--os <1-9\|file.iso>`, `-m`/`--memory <MB>`, `-c`/`--cpus <N>`, `-d`/`--disk <size>`, `-k`/`--packages <list>`, `--ip <address>`, `--enable-root`, `-r`/`--root-password <pw>`, `--disable-root`, `--with-ssh-key`, `--without-ssh-key`, `--tailscale-authkey <key>`, `--graphics <none\|vnc\|spice>`, `--uefi`, `--ttl <90m\|2h\|3d>`, `--shared`, `--wait`, `--json` | user (one name) |
-| `create-iso <name>` | `--iso <file>` (or `-o`), `-m`/`--memory`, `-c`/`--cpus`, `-d`/`--disk`, `--os-variant <name>`, `--graphics <vnc\|spice\|none>`, `--boot <hd,cdrom\|cdrom,hd\|cdrom\|hd>`, `--uefi`, `--ip`, `-u`/`--username`, `--copy-iso`, `--ttl`, `--shared`, `--wait`, `--json`, `-f`/`--force` | user (no `--copy-iso`) |
+| `create <name>[,<name>...]` | `-f`/`--force`, `-p`/`--password <pw>`, `-u`/`--username <name>`, `-o`/`--os <1-9\|file.iso>`, `-m`/`--memory <MB>`, `-c`/`--cpus <N>`, `-d`/`--disk <size>`, `-k`/`--packages <list>`, `--ip <address>`, `--enable-root`, `-r`/`--root-password <pw>`, `--disable-root`, `--with-ssh-key`, `--without-ssh-key`, `--tailscale-authkey <key>`, `--graphics <none\|vnc\|spice>`, `--uefi`, `--ttl <90m\|2h\|3d>`, `--egress <open\|none\|CIDR[,...]>`, `--shared`, `--wait`, `--json` | user (one name) |
+| `create-iso <name>` | `--iso <file>` (or `-o`), `-m`/`--memory`, `-c`/`--cpus`, `-d`/`--disk`, `--os-variant <name>`, `--graphics <vnc\|spice\|none>`, `--boot <hd,cdrom\|cdrom,hd\|cdrom\|hd>`, `--uefi`, `--ip`, `-u`/`--username`, `--copy-iso`, `--ttl`, `--egress`, `--shared`, `--wait`, `--json`, `-f`/`--force` | user (no `--copy-iso`) |
 | `list` | `--json` | user |
 | `status` | | user |
 | `info <vm>` | `--json` | user |
@@ -83,6 +83,7 @@ or a dcvm admin.
 | `console [vm]` | | user |
 | `delete <vm>` | `-y`/`--yes`, `--json`; `--all` instead of a name (admins) | user (one VM) |
 | `ttl <vm> [<90m\|2h\|3d>\|off]` | `--json` | user |
+| `egress <vm> [open\|none\|<CIDR>[,...]]` | `--json` | user |
 | `protect <vm>`, `unprotect <vm>` | | user |
 | `share <vm>`, `unshare <vm>` | | user |
 | `ssh <vm> [-- <command>]`, `exec <vm> -- <command>`, `cp <src> <dst>` | `<vm>:<path>` names the VM side of `cp` | user |
@@ -95,6 +96,13 @@ Environment variables read by `create`: `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD`,
 2 Debian 12, 3 Debian 11, 4 Ubuntu 24.04 (default), 5 Ubuntu 22.04,
 6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44. A number keeps its OS
 in 1.x; new OSes get new numbers.
+
+An egress (`--egress`, `dcvm egress`, `egress` in limits.conf) is `open`,
+`none`, or IPv4 addresses and CIDRs separated by commas: at most 32, no
+leading zeros, no host bits (`10.0.0.1/8` is refused), no `/0`. dcvm stores
+and prints it collapsed and sorted (`10.0.0.0/8,1.2.3.4` is
+`1.2.3.4/32,10.0.0.0/8`). A `--tailscale-authkey` with an egress other than
+`open` is `invalid-argument`.
 
 ### Network
 
@@ -164,13 +172,14 @@ to stderr. Times are Unix seconds; a value dcvm doesn't know is `null`.
 | Command | Output | Fields |
 | :------ | :----- | :----- |
 | `version --json` | object | `api` (1), `version` (string, e.g. `"1.0.0"`), `extensions` (array of strings) |
-| `create --json` | one object per VM | `api`, `name`, `state`, `ip` (string or null), `user`, `expires` (int or null), `ready` (true/false after `--wait`, otherwise null), `display_password` (string or null), `created` (false when an existing VM was returned, see [Retries](#retries)) |
-| `create-iso --json`, `create -o file.iso --json` | object | `api`, `name`, `state`, `ip`, `user` (null without `-u`), `expires`, `ready`, `display` (e.g. `"vnc://127.0.0.1:1"`, or null), `display_password`, `created` |
+| `create --json` | one object per VM | `api`, `name`, `state`, `ip` (string or null), `user`, `expires` (int or null), `egress` (string), `ready` (true/false after `--wait`, otherwise null), `display_password` (string or null), `created` (false when an existing VM was returned, see [Retries](#retries)) |
+| `create-iso --json`, `create -o file.iso --json` | object | `api`, `name`, `state`, `ip`, `user` (null without `-u`), `expires`, `egress`, `ready`, `display` (e.g. `"vnc://127.0.0.1:1"`, or null), `display_password`, `created` |
 | `list --json` | array of objects | `api`, `name`, `owner`, `state`, `ip`, `vcpus` (int), `memory_mb` (int) |
-| `info <vm> --json` | object | `api`, `name`, `state`, `ip`, `user` (login user or null), `owner`, `vcpus`, `memory_mb`, `protected` (bool), `expires`, `created` (int or null), `shared` (bool), `readiness` (object, see below) |
+| `info <vm> --json` | object | `api`, `name`, `state`, `ip`, `user` (login user or null), `owner`, `vcpus`, `memory_mb`, `protected` (bool), `expires`, `created` (int or null), `shared` (bool), `egress` (string: `open`, `none` or the CIDRs), `readiness` (object, see below) |
 | `wait <vm> --json` | object | The `info --json` object, printed once when the wait ends |
 | `delete <vm> --json` | object | `api`, `name`, `deleted` (false when there was no such VM of yours) |
 | `ttl <vm> [...] --json` | object | `api`, `name`, `expires` (int, or null when the VM never expires) |
+| `egress <vm> [...] --json` | object | `api`, `name`, `egress` (the VM's egress, after a change the new one) |
 | `whoami --json` | object | `api`, `user`, `uid` (int), `role` (`root`, `admin` or `user`) |
 | any of the above, on failure | object | `api`, `error.code` (see below), `error.message` |
 
@@ -204,6 +213,7 @@ of comparing versions. Later 1.x releases add names; none is removed. 1.0 has:
 
 - `agent-shell`: `dcvm agent-shell`, the forced command for remote agents
 - `dry-run`: `--dry-run` on network commands and `reap`
+- `egress`: `--egress`, `dcvm egress` and `egress` in `info --json`
 - `relay`: `dcvm relay`
 - `ttl`: `--ttl` and `dcvm ttl`
 - `wait`: `dcvm wait` and `readiness` in `info --json`
@@ -267,7 +277,7 @@ exits 141.
 | `invalid-argument` | 2 | A flag, value, name or argument count is wrong; fix the command |
 | `not-found` | 1 | No such VM or backup of yours (another user's VM gets the same answer) |
 | `denied` | 77 | Your role may not do this, the VM is protected, its TTL has ended or its delete was interrupted, or you are not in the `dcvm` group |
-| `quota-exceeded` | 77 | Over a limit in `/etc/dcvm/limits.conf` (VMs, vCPUs, memory, disk, `max_ttl`), or no room left for an ISO |
+| `quota-exceeded` | 77 | Over a limit in `/etc/dcvm/limits.conf` (VMs, vCPUs, memory, disk, `max_ttl`, `egress`, the host's `reserve_memory_mb` or `reserve_disk_gb`), or no room left for an ISO |
 | `busy` | 75 | The VM is locked by another command, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or too many of your commands or relays (`relays` in limits.conf, 32 on the host) are running; retrying later is safe |
 | `exists` | 1 | The VM name is taken |
 | `exists-different` | 1 | Something with that name exists and differs from what was asked |
@@ -304,15 +314,18 @@ when it is made with `-f`, and compared as text:
 - Cloud images: `-o` (default 4), `-c` (default 2), `-m` (default 2048),
   `-d` (default 30G), the static IP (each VM's own in a multi-name create),
   `-u`, `-k` (spaces dropped, in the order given), root login (`--disable-root`),
-  the host SSH key (`--without-ssh-key`), `--graphics`, `--uefi`, `--ttl` and
-  `--shared`, as the command gives them. The password, root password and
+  the host SSH key (`--without-ssh-key`), `--graphics`, `--uefi`, `--ttl`,
+  `--shared` and `--egress` (normalized; only when given, so a VM made
+  without it still matches), as the command gives them. The password, root password and
   Tailscale key are compared too, but only through a salted SHA-512 crypt hash
   of their SHA-256 digest (`spec_secret=`); they are never stored or compared in clear.
 - ISOs: the ISO's size in bytes (not its path or contents), `-c` (2), `-m`
   (2048), `-d` (20G), `--ip`, `-u`, `--graphics` (vnc), `--boot` (hd,cdrom),
-  `--os-variant`, `--copy-iso`, `--uefi`, `--ttl` and `--shared`.
-- Not part of it: `-f`, `--wait`, `--json`, and anything changed after the
-  create (`dcvm ttl`, `dcvm share`, `dcvm owner`). Options are compared as
+  `--os-variant`, `--copy-iso`, `--uefi`, `--ttl`, `--shared` and `--egress`
+  (only when given).
+- Not part of it: `-f`, `--wait`, `--json`, the TTL a user's VM gets from
+  `default_ttl` or the egress it gets from limits.conf, and anything changed
+  after the create (`dcvm ttl`, `dcvm share`, `dcvm egress`, `dcvm owner`). Options are compared as
   given: `-u ubuntu` and no `-u` differ even where `ubuntu` is the default.
   A user's `-m` and `-c` are compared as numbers: `-m 0512` is `-m 512`.
 
@@ -355,10 +368,14 @@ gets exactly this answer too. Without `--json`, a missing VM is still a
 | `memory_mb` | 16384 | Memory over all of a user's VMs |
 | `disk_gb` | 200 | Disk over all of a user's VMs and backups |
 | `relays` | 8 | `dcvm relay` connections a user has open at once; the host allows 32 for users and admins together |
-| `max_ttl` | unset | Longest TTL a user's VM may have (`90m`, `2h`, `3d`); set, every VM needs one |
+| `max_ttl` | unset | Longest TTL a user's VM may have (`90m`, `2h`, `3d`); set, every VM needs one (`--ttl` or `default_ttl`) |
+| `default_ttl` | unset | TTL a user's VM gets when `create` or `create-iso` has no `--ttl`, and a backup restored as a new VM; the shorter of it and `max_ttl` |
+| `reserve_memory_mb` | unset | Global only. A user's create or restore as a new VM is refused when every VM's memory plus the new one would leave the host less than this |
+| `reserve_disk_gb` | unset | Global only. A user's create, restore as a new VM or `backup create` is refused while `DATACENTER_BASE` has less than this free |
 | `lan` | `yes` | `no`: a user's VMs can't open connections to the host (DHCP, DNS and ping to `10.10.10.1` still work) or to private, CGNAT, link-local, multicast and reserved addresses |
 | `nfs` | `yes` | `no`: a user's VMs can't reach the host's NFS ports (111, 2049), and their new VMs get no NFS mount |
-| `user.<name>.<key>` | | Any key above for one user; wins over the global line |
+| `egress` | `open` | The widest egress a user's VM may have, and the one it gets without `--egress` (also a backup restored as a new VM). `--egress` and `dcvm egress` must lie within it: `none` always does, CIDRs each inside one of its CIDRs, `open` only under `open`. VMs that exist keep theirs |
+| `user.<name>.<key>` | | Any key above but `reserve_memory_mb` and `reserve_disk_gb` for one user; wins over the global line |
 
 Environment settings: `DCVM_VERBOSE=1` and `NO_COLOR` for everyone;
 `SSH_PORT_START` (2221) and `HTTP_PORT_START` (8081) for `network ports setup`,
@@ -384,9 +401,9 @@ version that not every supported host has:
 | `$DATACENTER_BASE/storage/templates/builds/` | Immutable base builds `<image>-<sha256:12>.<ext>` and their `.sums` |
 | `$DATACENTER_BASE/config/network/<vm>.conf` | Static IP record (`IP=...`) |
 | `$DATACENTER_BASE/port-mappings.txt` | `VM_NAME VM_IP SSH_PORT HTTP_PORT`, one line per VM |
-| `$DATACENTER_BASE/backups/<vm>-YYYYMMDD_HHMMSS/` | One backup: `<vm>-disk-<date>.qcow2[.gz]`, `<vm>-config-<date>.xml`, the base build's record, `owner` (UID) |
-| `$DATACENTER_BASE/backups/exports/` | `backup export` archives (`<vm>-<id>.tar.gz` with `manifest.txt`) |
-| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`/`deleting`: a delete that was interrupted, which `delete` or the reaper finishes), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `shared` (`1` or `0`), `spec` and `spec_secret` (see [Retries](#retries)); other keys, such as `source`, `autostart`, `setup_marker` and `end_reason`, are internal |
+| `$DATACENTER_BASE/backups/<vm>-YYYYMMDD_HHMMSS/` | One backup: `<vm>-disk-<date>.qcow2[.gz]`, `<vm>-config-<date>.xml`, the base build's record, `owner` (UID), `login`, `egress` (the VM's egress when it was taken; backups made before 1.0 have none) |
+| `$DATACENTER_BASE/backups/exports/` | `backup export` archives (`<vm>-<id>.tar.gz` with `manifest.txt`, and `egress` from the backup) |
+| `/var/lib/dcvm/vms/<vm>` | The VM's record, `key=value`: `owner_uid`, `owner`, `state` (`creating`/`ready`/`deleting`: a delete that was interrupted, which `delete` or the reaper finishes), `created`, `expires`, `protected`, `user`, `cpus`, `memory_mb`, `disk_gb`, `shared` (`1` or `0`), `egress` (absent means `open`; a value dcvm can't read counts as `none`), `spec` and `spec_secret` (see [Retries](#retries)); other keys, such as `source`, `autostart`, `setup_marker` and `end_reason`, are internal |
 | `/var/lib/dcvm/backups/` | Versions `self-update` replaced, for `--revert` |
 | `/etc/dcvm/isolation.nft` | dcvm's nftables tables (`inet dcvm`, `bridge dcvm`) as last loaded, root's only (mode 0600); contents not stable |
 | `/etc/dcvm/isolation.nft.failed` | The last batch nft refused, root's only (mode 0600), removed once a batch loads; contents not stable |

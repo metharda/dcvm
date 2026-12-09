@@ -54,6 +54,7 @@ show_version() {
     local list extensions=(
       agent-shell
       dry-run
+      egress
       relay
       ttl
       wait
@@ -88,6 +89,7 @@ VMs:
   protect | unprotect <vm>      Refuse delete and restore until unprotected
   share | unshare <vm>          Let other users' VMs connect to a VM, or only yours (default)
   ttl <vm> [2h|off]             Show, renew from now or remove a VM's expiry (--json)
+  egress <vm> [open|none|CIDRs] Show or set where a VM may connect past this host (--json)
 
 Network:
   network                       Network, DHCP leases, static IPs and port forwards
@@ -181,7 +183,7 @@ route_command() {
   fix-lock)
     exec "$LIB_DIR/utils/fix-lock.sh" "$@"
     ;;
-  info | wait | whoami | protect | unprotect | share | unshare | ttl | reap | user | owner)
+  info | wait | whoami | protect | unprotect | share | unshare | ttl | egress | reap | user | owner)
     exec "$LIB_DIR/core/access.sh" "$command" "$@"
     ;;
   ssh | exec | cp | relay)
@@ -238,6 +240,7 @@ main() {
     wait) ;&
     list) ;&
     ttl) ;&
+    egress) ;&
     whoami) ;&
     version | -v | --version) json_run route_command "$command" "$@" ;;
     # Any other command would run and answer in text, which a --json caller can't read.

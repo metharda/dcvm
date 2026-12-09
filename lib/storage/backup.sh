@@ -676,6 +676,7 @@ export_backup() {
     return 1
   }
   [ -f "$(dirname "$config_backup")/login" ] && cp "$(dirname "$config_backup")/login" "$tmpdir/login"
+  [ -f "$(dirname "$config_backup")/egress" ] && cp "$(dirname "$config_backup")/egress" "$tmpdir/egress"
 
   local work_disk="$tmpdir/$(basename "$disk_backup")"
   local ssh_cleaned=false img
@@ -876,6 +877,8 @@ import_backup() {
   caller_uid >"$backup_folder/owner"
   local login
   [ -f "$workdir/login" ] && login=$(grep -Em1 '^[a-zA-Z_][a-zA-Z0-9_-]{0,31}$' "$workdir/login") && echo "$login" >"$backup_folder/login"
+  # The archive's word, checked: one it doesn't name or that isn't valid is none.
+  [ -f "$workdir/egress" ] && { egress_normalize "$(head -c 1024 "$workdir/egress" | head -1)" 2>/dev/null || echo none; } >"$backup_folder/egress"
   if [ -f "$workdir/base" ]; then
     grep -E '^(image=[A-Za-z0-9][A-Za-z0-9._+-]*|sha256=[0-9a-f]{64}|sha512=[0-9a-f]{128}|added=[0-9T:+-]+)$' "$workdir/base" >"$backup_folder/base"
     # The archive's build= is a path on the other host; prune_builds keeps the build this one names after image and sha256.
@@ -902,7 +905,18 @@ import_backup() {
   return "$rc"
 }
 
-# Writes a stopped VM's disk, base record, owner, login and config into a new <folder>.
+# A new VM from a backup keeps the backup's egress within the caller's limits.conf egress; a backup without one gets that, or open.
+restored_egress() {
+  local e="" cap=open
+  [ "$(caller_role)" != user ] || cap=$(egress_normalize "${DCVM_EGRESS_CAP:-open}" 2>/dev/null) || cap=none
+  [ "$1" = "$BACKUP_DIR" ] || [ ! -f "$1/egress" ] || e=$(egress_normalize "$(head -c 1024 "$1/egress" | head -1)" 2>/dev/null) || e=none
+  if [ -z "$e" ] || ! egress_within "$e" "$cap"; then
+    e=$cap
+  fi
+  echo "$e"
+}
+
+# Writes a stopped VM's disk, base record, owner, login, egress and config into a new <folder>.
 write_backup_files() {
   local vm_name="$1" vm_disk_path="$2" folder="$3" how=uncompressed disk config
   disk="$folder/${vm_name}-disk-$DATE.qcow2" config="$folder/${vm_name}-config-$DATE.xml"
@@ -923,8 +937,8 @@ write_backup_files() {
   ui_step ok "Saved disk" "$(get_file_size "$disk") (${how##*/}) in ${UI_RUN_SECS}s"
   log "INFO" "Disk backup completed for $vm_name: $(get_file_size "$disk")"
   if ! write_base_record "$vm_disk_path" "$folder" || ! vm_owner_uid "$vm_name" >"$folder/owner" ||
-    ! vm_login "$vm_name" >"$folder/login"; then
-    ui_step fail "Save backup" "could not write the base, owner or login record"
+    ! vm_login "$vm_name" >"$folder/login" || ! vm_egress_policy "$vm_name" >"$folder/egress"; then
+    ui_step fail "Save backup" "could not write the base, owner, login or egress record"
     return 1
   fi
   # --security-info keeps the VNC/SPICE password; without it a restore opens the console to every local user.
@@ -1540,6 +1554,8 @@ restore_vm() {
       registry_set "$vm_name" "cpus=${cpus:-1}" "memory_mb=$mem_mb" "disk_gb=$disk_gb" "user=$login"
       # The restored disk may predate the marker or have passed its first boot already; null beats a wait that never ends.
       registry_set "$vm_name" "setup_marker="
+      # An in-place restore keeps the VM's own egress.
+      [ "$vm_exists" = true ] || registry_set "$vm_name" "egress=$(restored_egress "$(dirname "$config_backup")")"
       [ -n "$static_ip_new" ] && save_static_ip "$vm_name" "$static_ip_new" && ui_step ok "Static IP" "$static_ip_new recorded and reserved"
       if [ "$reseeded" = true ]; then
         virsh attach-disk "$vm_name" "$DATACENTER_BASE/vms/$vm_name/cloud-init.iso" sdc --type cdrom --mode readonly --targetbus sata --config >/dev/null 2>&1 &&

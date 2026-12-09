@@ -24,7 +24,7 @@ See also: [Architecture](architecture.md) · [Operations](operations.md)
 | Keeping VMs off the LAN unless you forward a port | Isolating a user's own VMs from each other: they share a network on purpose |
 | Not leaking SSH access when a backup is exported to another host | Attacks from inside a guest against QEMU/KVM (libvirt's own sandboxing applies) |
 | Making the installer reviewable before it runs | Guests reaching services on the host itself or the host's LAN (only the host firewall limits that), unless `limits.conf` sets `lan=no` for users' VMs (since 1.0) |
-| Keeping VMs of different owners apart on the shared bridge, and every VM to its own addresses (since 1.0) | Limiting what VMs reach on the internet: outgoing traffic is open |
+| Keeping VMs of different owners apart on the shared bridge, and every VM to its own addresses (since 1.0) | Limiting what VMs reach on the internet by name (domains, TLS SNI): `--egress` limits it by IPv4 address only (since 1.0), and DNS through the host stays open |
 | Members of the `dcvm` group: no path to root, to other users' VMs, backups or secrets, or to host files they can't read (since 0.9.10) | Denial of service by a user within their quota |
 
 Root and `dcvm-admin` members administer the host. Members of `dcvm` are
@@ -286,7 +286,10 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
   dcvm admins can read. Disks and cloud-init seeds of every VM are readable by root only;
   seeds are created that way, never readable by others even for a moment.
 - **Limits.** Quotas cap each user's VMs, vCPUs, memory and disk
-  (`/etc/dcvm/limits.conf`).
+  (`/etc/dcvm/limits.conf`); `reserve_memory_mb` and `reserve_disk_gb` keep
+  room on the host whatever the quotas add up to. They are checked when a VM
+  is made, not enforced while it runs: a guest using its memory or disk
+  within its size is not stopped.
 - **Relay.** `dcvm relay` lets a user reach any port of their own VM without
   a host shell: the root service checks the owner (a VM shared with them, or
   another user's, answers like a missing one), takes the address only from
@@ -387,6 +390,17 @@ state, so a forged packet the kernel picks up as an established connection
 is still a VM's own and is rejected; only replies to the host's connections
 and port forwards pass. Users can't change it: `limits.conf` and `owner` are
 for admins. Details: [Host, LAN and NFS](networking.md#host-lan-and-nfs).
+
+**Egress (since 1.0).** A VM's egress (`open`, `none` or IPv4 CIDRs) limits
+where it may connect past the host, in the same table and by the same MAC.
+A user sets it only on their own VMs (another user's VM is `not-found`) and
+only within `egress` in `limits.conf` (`quota-exceeded`); the service checks
+the value and stores it normalized, and the table builder checks it again
+by pattern, so nothing a user types reaches nft as is. A record dcvm can't
+read is `none`. What stays open: DNS through the host (a guest can tunnel
+data through DNS queries), the host's own services (`lan` decides), and the
+owner's other VMs, which may have a wider egress. Details and limits:
+[Egress](networking.md#egress).
 
 **How.** dcvm defines eight filters (`virsh nwfilter-dumpxml <name>`): `dcvm-private`
 and `dcvm-shared` on top of libvirt's `clean-traffic`, plus `dcvm-base`,

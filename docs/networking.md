@@ -232,6 +232,61 @@ holds each VM's egress: the set `egress_open` for VMs open to the internet
 addresses, then a reject for everything else. `sudo nft list chain inet dcvm
 to_host` and `from_vm` show the counters of the rejects.
 
+## Egress
+
+Each VM has an egress: where it may open connections past this host.
+
+| Egress | The VM may connect to |
+| :----- | :-------------------- |
+| `open` (default) | Anywhere |
+| `none` | Nothing past this host |
+| `1.1.1.1,10.20.0.0/16` | These IPv4 addresses and networks only (at most 32) |
+
+Set it with `dcvm create --egress` (also `create-iso`) or later with
+`dcvm egress <vm> <value>` ([Usage](usage.md#egress)); a user's VMs are
+limited to `egress` in `/etc/dcvm/limits.conf` ([Quotas](users.md#quotas)).
+Always allowed: DHCP, DNS through `10.10.10.1` (dnsmasq), ping to
+`10.10.10.1`, replies to connections made to the VM (`dcvm ssh`, `exec`,
+`cp`, the relay, port forwards). The host's own addresses follow `lan`, and
+other VMs on the bridge follow [Isolation between
+owners](#isolation-between-owners). With `lan=no`, a user's CIDR in a
+private range is still refused: `lan` wins.
+
+A blocked TCP connection is reset at once and other traffic gets an ICMP
+"administratively prohibited", so `curl` and package managers fail fast. A
+change applies to the VM's next packet: `dcvm egress web none` cuts a
+download that is running. The setting is kept in the VM's record
+(`egress=`), loaded with the rest of dcvm's nftables table, so it survives a
+reboot and `systemctl restart nftables`; when nft refuses the table,
+`dcvm egress` exits 1, keeps the setting, and the next refresh or
+`sudo dcvm doctor --fix` applies it (`dcvm doctor` names such a VM under
+"VM network policy").
+
+**Limits.**
+- By address only: no domain names. A name's addresses change (CDNs);
+  filtering by name needs a proxy ([non-goals](non-goals.md)). An admin can
+  run one in a shared VM of root's and give users' VMs only its address.
+- DNS through the host stays open, so a guest can still pass data out
+  through DNS queries to a server it controls.
+- A user's VM can relay through another VM of the same owner that has a wider
+  egress (VMs of one owner reach each other); the cap covers all of a user's
+  VMs.
+- IPv6 is already dropped for every VM.
+- First boot needs the internet for package updates, `-k` packages, NTP and
+  the Arch keyring: create the VM open, `dcvm wait` for it, then limit it.
+  `--tailscale-authkey` needs `open`.
+- `self-update --revert` to a version before 1.0 drops every egress limit
+  (it warns how many VMs had one).
+
+**How.** The `from_vm` chain of dcvm's `inet dcvm` table (traffic the host
+forwards for VMs) accepts replies, rejects the private ranges for closed
+owners, accepts the MACs in the set `egress_open`, then one rule per VM with
+CIDRs (`ether saddr <mac> ip daddr { ... } accept`), and rejects the rest. A
+VM's MAC is pinned by its filter, so a guest can't take another VM's egress;
+a MAC that VMs with different egress carry gets `none`, and a MAC the table
+doesn't know gets nothing. `sudo nft list chain inet dcvm from_vm` shows the
+rules and their counters.
+
 ## VNC Management
 
 DCVM allows you to toggle VNC graphics for VMs. This is critical for saving resources (headless mode) or enabling remote desktop access.
