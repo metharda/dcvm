@@ -6586,7 +6586,7 @@ test_doctor_vm_filters() {
     V2V=$'table inet dcvm {\n\tchain vm_to_vm {\n\t\tip saddr 10.10.10.1 drop\n\t\tcounter packets 3 bytes 180 drop\n\t}\n}'
     BR=$'table bridge dcvm {\n\tchain forward {\n\t\ttype filter hook forward priority -200; policy accept;\n\t\tmeta ibrname "virbr-dc" meta obrname "virbr-dc" ether type != { ip, arp } counter packets 0 bytes 0 drop\n\t\tmeta ibrname "virbr-dc" meta obrname "virbr-dc" ether type arp ether daddr & 01:00:00:00:00:00 == 00:00:00:00:00:00 jump arp_vm\n\t}\n}'
     ARPVM=$'table bridge dcvm {\n\tchain arp_vm {\n\t\tether saddr @shared return\n\t\tcounter packets 2 bytes 84 drop\n\t}\n}'
-    PRE=$'table bridge dcvm {\n\tchain prerouting {\n\t\ttype filter hook prerouting priority -250; policy accept;\n\t\tmeta ibrname "virbr-dc" ether saddr @shared ether daddr ff:ff:ff:ff:ff:ff ether type arp arp operation request ether daddr set arp daddr ip map @vm_mac meta pkttype set other\n\t}\n}'
+    PRE=$'table bridge dcvm {\n\tchain prerouting {\n\t\ttype filter hook prerouting priority -250; policy accept;\n\t\tmeta ibrname "virbr-dc" ether saddr @shared ether daddr ff:ff:ff:ff:ff:ff ether type arp arp operation request ether daddr set ether saddr . arp daddr ip map @vm_mac meta pkttype set other\n\t}\n}'
     vm_isolation | grep -q "VMs of different owners kept apart" && ! vm_isolation | grep -q fail && echo table-ok
     FWD=${FWD/priority filter/priority 0} BR=${BR/ counter packets 0 bytes 0 drop/ counter drop}
     vm_isolation | grep -q "VMs of different owners kept apart" && echo table-ok-0.9.3
@@ -7547,24 +7547,26 @@ test_vm_isolation_ruleset() {
 
 test_vm_isolation_ruleset_arp_rewrite() {
   local out r="" table addrs
-  table=$'a1 1001 0 52:54:00:00:00:a1\na2 1001 0 52:54:00:00:00:a2\nb1 1002 1 52:54:00:00:00:b1\nc1 1003 0 52:54:00:00:00:cd\nd1 1004 0 52:54:00:00:00:cd\ne1 1005 0 52:54:00:00:00:e1\nf1 1006 0 52:54:00:00:00:f1\n'
+  table=$'a1 1001 0 52:54:00:00:00:a1\na2 1001 0 52:54:00:00:00:a2\na3 1001 1 52:54:00:00:00:a3\nb1 1002 1 52:54:00:00:00:b1\nb2 1002 0 52:54:00:00:00:b2\nc1 1003 0 52:54:00:00:00:cd\nd1 1004 0 52:54:00:00:00:cd\ne1 1005 0 52:54:00:00:00:e1\nf1 1006 0 52:54:00:00:00:f1\n'
   # One VM's lease and static address agree; the rest must stay out: a shared VM's, a MAC two owners carry, an address two MACs claim, a MAC no VM has, other subnets, the gateway, broadcast, junk.
-  addrs=$'52:54:00:00:00:a1 10.10.10.11\n52:54:00:00:00:a1 10.10.10.11\n52:54:00:00:00:a2 10.10.10.12\n52:54:00:00:00:b1 10.10.10.13\n52:54:00:00:00:cd 10.10.10.14\n52:54:00:00:00:e1 10.10.10.15\n52:54:00:00:00:f1 10.10.10.15\n52:54:00:00:00:f1 10.10.10.16\n52:54:00:00:00:99 10.10.10.17\n52:54:00:00:00:a2 192.168.1.5\n52:54:00:00:00:a2 10.10.100.20\n52:54:00:00:00:a2 10.10.10.1\n52:54:00:00:00:a2 10.10.10.255\n52:54:00:00:00:a1 10.10.10.18; flush ruleset\n?\n'
+  addrs=$'52:54:00:00:00:a1 10.10.10.11\n52:54:00:00:00:a1 10.10.10.11\n52:54:00:00:00:a2 10.10.10.12\n52:54:00:00:00:b1 10.10.10.13\n52:54:00:00:00:cd 10.10.10.14\n52:54:00:00:00:e1 10.10.10.15\n52:54:00:00:00:f1 10.10.10.15\n52:54:00:00:00:f1 10.10.10.16\n52:54:00:00:00:99 10.10.10.17\n52:54:00:00:00:b2 10.10.10.19\n52:54:00:00:00:a3 10.10.10.21\n52:54:00:00:00:a2 192.168.1.5\n52:54:00:00:00:a2 10.10.100.20\n52:54:00:00:00:a2 10.10.10.1\n52:54:00:00:00:a2 10.10.10.255\n52:54:00:00:00:a1 10.10.10.18; flush ruleset\n?\n'
   out=$(BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10 && vm_isolation_ruleset 52:54:00:aa:bb:cc "" "$addrs" <<<"$table")
-  [ "$(grep 'vm_mac {' <<<"$out" | grep -v '^add map')" = "add element bridge dcvm vm_mac { 10.10.10.11 : 52:54:00:00:00:a1, 10.10.10.12 : 52:54:00:00:00:a2, 10.10.10.16 : 52:54:00:00:00:f1 }" ] && r+="map "
+  [ "$(grep 'vm_mac {' <<<"$out" | grep -v '^add map')" = "add element bridge dcvm vm_mac { 52:54:00:00:00:a3 . 10.10.10.16 : 52:54:00:00:00:f1, 52:54:00:00:00:a3 . 10.10.10.19 : 52:54:00:00:00:b2, 52:54:00:00:00:b1 . 10.10.10.11 : 52:54:00:00:00:a1, 52:54:00:00:00:b1 . 10.10.10.12 : 52:54:00:00:00:a2, 52:54:00:00:00:b1 . 10.10.10.16 : 52:54:00:00:00:f1 }" ] && r+="map "
+  # A request to its owner's VM stays broadcast, which that VM's filter passes, so an entry gone stale can't cut a shared VM off from it.
+  ! grep -qE '00:a3 \. 10\.10\.10\.1[12] |00:b1 \. 10\.10\.10\.19 ' <<<"$out" && r+="own-owner-broadcast "
   ! grep -q 'flush ruleset' <<<"$out" && r+="junk-dropped "
   # Only a shared VM's broadcast request is rewritten; a private VM's stays broadcast, for its peers alone.
-  [ "$(grep '^add rule bridge dcvm prerouting ' <<<"$out")" = 'add rule bridge dcvm prerouting meta ibrname "virbr-dc" ether saddr @shared ether daddr ff:ff:ff:ff:ff:ff ether type arp arp operation request ether daddr set arp daddr ip map @vm_mac meta pkttype set other' ] && r+="rewrite "
+  [ "$(grep '^add rule bridge dcvm prerouting ' <<<"$out")" = 'add rule bridge dcvm prerouting meta ibrname "virbr-dc" ether saddr @shared ether daddr ff:ff:ff:ff:ff:ff ether type arp arp operation request ether daddr set ether saddr . arp daddr ip map @vm_mac meta pkttype set other' ] && r+="rewrite "
   # meta pkttype set is allowed in the bridge family's prerouting hook only.
-  grep -qxF 'add chain bridge dcvm prerouting { type filter hook prerouting priority -250; policy accept; }' <<<"$out" && grep -qxF 'add map bridge dcvm vm_mac { type ipv4_addr : ether_addr; }' <<<"$out" &&
+  grep -qxF 'add chain bridge dcvm prerouting { type filter hook prerouting priority -250; policy accept; }' <<<"$out" && grep -qxF 'add map bridge dcvm vm_mac { type ether_addr . ipv4_addr : ether_addr; }' <<<"$out" &&
     awk '/^add chain bridge dcvm prerouting / { c = NR } /^flush chain bridge dcvm prerouting$/ { f = NR } /^add rule bridge dcvm prerouting / { a = NR }
       /^add map bridge dcvm vm_mac / { m = NR } /^flush map bridge dcvm vm_mac$/ { g = NR } /^add element bridge dcvm vm_mac / { e = NR } END { exit !(c && c < f && f < a && m && m < g && g < e) }' <<<"$out" && r+="order "
   out=$(BRIDGE_NAME=virbr-dc NETWORK_SUBNET=10.10.10 && vm_isolation_ruleset 52:54:00:aa:bb:cc <<<"$table")
   ! grep -q '^add element bridge dcvm vm_mac' <<<"$out" && grep -qxF 'flush map bridge dcvm vm_mac' <<<"$out" && r+="empty-map "
-  if [ "$r" = "map junk-dropped rewrite order empty-map " ]; then
-    log_test "PASS" "dcvm's bridge table sends a shared VM's broadcast ARP request as unicast to the VM with that address (from leases and static addresses, never a shared VM's, an address two MACs claim or a MAC two owners carry), and leaves other broadcasts alone, so other owners' private VMs never see them (#208, #269)"
+  if [ "$r" = "map own-owner-broadcast junk-dropped rewrite order empty-map " ]; then
+    log_test "PASS" "dcvm's bridge table sends a shared VM's broadcast ARP request for another owner's private VM as unicast to the VM with that address (from leases and static addresses, never a shared VM's, an address two MACs claim or a MAC two owners carry), and leaves its requests to its owner's VMs and other broadcasts alone, so other owners' private VMs never see them (#208, #269)"
   else
-    log_test "FAIL" "dcvm's bridge table sends a shared VM's broadcast ARP request as unicast to the VM with that address (from leases and static addresses, never a shared VM's, an address two MACs claim or a MAC two owners carry), and leaves other broadcasts alone, so other owners' private VMs never see them (#208, #269)" "$r"
+    log_test "FAIL" "dcvm's bridge table sends a shared VM's broadcast ARP request for another owner's private VM as unicast to the VM with that address (from leases and static addresses, never a shared VM's, an address two MACs claim or a MAC two owners carry), and leaves its requests to its owner's VMs and other broadcasts alone, so other owners' private VMs never see them (#208, #269)" "$r"
   fi
 }
 
@@ -7642,7 +7644,7 @@ test_refresh_vm_filters() {
     grep -q '"IP" value="10.10.10.23"' "$t/upd-a1--live" && ! grep -q CTRL_IP_LEARNING "$t/upd-a1--live" && grep -q CTRL_IP_LEARNING "$t/upd-a1--config" &&
       [ "$(awk '$1 == "a1" { printf "%s ", $3 }' "$t/links")" = "down up " ] && echo a1-lease-no-relink
     # The leases are read before the tables are loaded: a shared VM's ARP requests go to the VM holding the address.
-    grep -qxF 'add element bridge dcvm vm_mac { 10.10.10.23 : 52:54:00:00:00:a1, 10.10.10.50 : 52:54:00:00:00:a2 }' "$t/nft" && echo map-lease-and-static
+    grep -qxF 'add element bridge dcvm vm_mac { 52:54:00:00:00:b1 . 10.10.10.23 : 52:54:00:00:00:a1, 52:54:00:00:00:b1 . 10.10.10.50 : 52:54:00:00:00:a2 }' "$t/nft" && echo map-lease-and-static
     rm -f "$t"/upd-*
     : >"$t/links"
     A1_PINNED=1 LEASE_FAIL=1 refresh_vm_filters >/dev/null 2>&1
@@ -7690,7 +7692,8 @@ test_refresh_vm_filters() {
     : >"$t/log"
     rm -f "$t/nft"
     cp "$t/state/run/locks/nic-filters.done" "$t/done.before"
-    LEASES=' 2026-12-03 10:00:00  52:54:00:00:00:a1  ipv4  10.10.10.23/24  a1  -' refresh_vm_filters --table-only && grep -qF '10.10.10.23 : 52:54:00:00:00:a1' "$t/nft" && ! grep -q '^virsh\|bridge dcvm cut' "$t/log" && cmp -s "$t/done.before" "$t/state/run/locks/nic-filters.done" && echo table-only
+    registry_set b1 shared=1
+    LEASES=' 2026-12-03 10:00:00  52:54:00:00:00:a1  ipv4  10.10.10.23/24  a1  -' refresh_vm_filters --table-only && grep -qF '52:54:00:00:00:b1 . 10.10.10.23 : 52:54:00:00:00:a1' "$t/nft" && ! grep -q '^virsh\|bridge dcvm cut' "$t/log" && cmp -s "$t/done.before" "$t/state/run/locks/nic-filters.done" && echo table-only
     NFT_RC=1 refresh_vm_filters --table-only 2>/dev/null || echo table-only-failed
     : >"$t/log"
     LIST_FAIL=1 refresh_vm_filters 2>/dev/null
