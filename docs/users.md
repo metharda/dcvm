@@ -132,6 +132,7 @@ user.alice.max_ttl=30d
 default_ttl=2h
 
 # optional: the widest egress users' VMs may have, and their default
+# (open, none or IPv4 CIDRs; a value dcvm can't read counts as none)
 egress=none
 user.alice.egress=1.1.1.1,10.20.0.0/16
 
