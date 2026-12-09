@@ -148,7 +148,8 @@ A request that would go over a limit is refused before anything is created.
 
 `max_ttl` takes a duration like `--ttl` (`90m`, `2h`, `3d`). With it set, a
 user's `create` and `create-iso` need a `--ttl` of at most that,
-`dcvm ttl <vm> <duration>` is capped at it, and `dcvm ttl <vm> off` is refused.
+a longer `dcvm ttl <vm> <duration>` is refused (`quota-exceeded`), and so is
+`dcvm ttl <vm> off`.
 A backup a user restores as a new VM (`backup restore <vm> <id> <new-name>`)
 expires after `max_ttl`; a restore over an existing VM keeps its expiry. It doesn't change VMs that already exist: one created without a TTL before
 `max_ttl` was set keeps none until its owner or an admin sets one. Admins and
@@ -235,8 +236,10 @@ dcvm delete vm1 --yes
 - A command killed half way leaves nothing either: the same timer finishes
   an interrupted delete after 5 minutes and frees the name, folder and
   quota of a create that never made its VM after 60 minutes. Until then
-  `delete`, `info` and `ttl` still work on a VM whose delete was interrupted
-  (`dcvm delete <vm>` finishes it); other commands get `denied`. A create
+  `delete`, `info`, `ttl` and `egress <vm>` with no value still work on a VM
+  whose delete was interrupted (`dcvm delete <vm>` finishes it), and `exec`,
+  `ssh` and `cp` still reach it while it runs; other commands get `denied`,
+  and `relay` and `wait` get `not-found`. A create
   of the same name gets `exists` until the reservation is freed.
 - `dcvm list --json`, `dcvm info <vm> --json` and `dcvm whoami --json` give
   state for scripts. Every JSON object has `"api": 1`; a failed `--json`
@@ -495,12 +498,13 @@ restore or import waits for a user's command on that VM.
 
 ## Audit log
 
-Every request through the socket adds one JSON line to
-`/var/log/dcvm/audit.log` (and the journal of `dcvm@*`): time, user, role,
-whether it came from a terminal or a script, the command, allowed or denied
-and why, the exit status and how long it took. Secrets are never in it. A
-relay adds a line when it connects (the VM's address and port) and, at its
-end, the bytes sent each way and why it ended.
+Every request through the socket adds JSON lines to
+`/var/log/dcvm/audit.log` (and the journal of `dcvm@*`): one when it starts
+and one when it ends, or a single `deny` line when it is refused. They hold
+the time, user, role, whether it came from a terminal or a script, the
+command, allowed or denied and why, the exit status and how long it took.
+Secrets are never in it. A relay's start line has the VM's address and port,
+and its end line the bytes sent each way and why it ended.
 
 Every VM that ends adds a line with `"event": "vm-end"`, whoever ended it
 (root's own commands and the reaper too): the VM, its owner, the reason
