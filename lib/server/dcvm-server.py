@@ -258,13 +258,14 @@ def limits_for(user):
         with open(LIMITS) as f:
             for line in f:
                 line = line.split("#", 1)[0].strip()
-                k, _, v = line.partition("=")
+                k, sep, v = line.partition("=")
                 k, v = k.strip(), v.strip()
                 prefix, _, name = k.rpartition(".")
                 # refresh_vm_filters reads these through user_limit in common.sh, which must give the same answer.
                 if name in ("lan", "nfs"):
-                    if v in ("yes", "no") and (k == name or prefix == "user." + user):
-                        (limits if k == name else mine)[name] = v
+                    # An admin's typo must not open what they meant to close: a value other than yes counts as no.
+                    if sep and (k == name or prefix == "user." + user):
+                        (limits if k == name else mine)[name] = "yes" if v == "yes" else "no"
                     continue
                 if name in ("max_ttl", "default_ttl"):
                     if not ttl_seconds(v) or name == "default_ttl" and ttl_seconds(v) > MAX_TTL_DAYS * 86400:

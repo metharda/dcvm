@@ -1866,7 +1866,7 @@ shared_arp_filter() {
 
 DCVM_LIMITS_CONF=/etc/dcvm/limits.conf
 
-# The server's limits_for for one key: a user's own valid line wins over the global one wherever either stands.
+# The server's limits_for for one key: a user's own line wins over the global one wherever either stands; a value other than yes or no counts as no.
 user_limit() {
   local re def
   case "$2" in
@@ -1881,7 +1881,7 @@ user_limit() {
     { sub(/#.*/, ""); i = index($0, "="); if (!i) next
       k = substr($0, 1, i - 1); v = substr($0, i + 1)
       gsub(/^[ \t\r\f\v]+|[ \t\r\f\v]+$/, "", k); gsub(/^[ \t\r\f\v]+|[ \t\r\f\v]+$/, "", v)
-      if (v !~ re) next
+      if (v !~ re) v = "no"
       if (k == g) gv = v; else if (u != "" && k == u) uv = v }
     END { print (uv != "" ? uv : gv != "" ? gv : def) }' "$DCVM_LIMITS_CONF"
 }

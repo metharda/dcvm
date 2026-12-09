@@ -8652,11 +8652,11 @@ PY
       for u in $users; do echo "$u $(user_limit "$u" lan) $(user_limit "$u" nfs)"; done
     done
   )
-  if [ "$py" = "$sh" ] && [ "$(head -7 <<<"$sh" | tr '\n' '|')" = "alice no no|bob yes yes|carol no no|dave yes no|x.y yes no|eve yes no|frank yes no|" ] &&
+  if [ "$py" = "$sh" ] && [ "$(head -7 <<<"$sh" | tr '\n' '|')" = "alice no no|bob yes no|carol no no|dave yes no|x.y yes no|eve no no|frank yes no|" ] &&
     [ "$(tail -7 <<<"$sh" | sort -u | awk '{ print $2, $3 }' | sort -u)" = "yes yes" ]; then
-    log_test "PASS" "user_limit reads lan and nfs from limits.conf as the server's limits_for does: a user's valid line wins anywhere, junk ignored, open without the file (#261)"
+    log_test "PASS" "user_limit reads lan and nfs from limits.conf as the server's limits_for does: a user's line wins anywhere, a value other than yes or no closes, open without the file (#261)"
   else
-    log_test "FAIL" "user_limit reads lan and nfs from limits.conf as the server's limits_for does: a user's valid line wins anywhere, junk ignored, open without the file (#261)" "py: $(tr '\n' '|' <<<"$py") sh: $(tr '\n' '|' <<<"$sh")"
+    log_test "FAIL" "user_limit reads lan and nfs from limits.conf as the server's limits_for does: a user's line wins anywhere, a value other than yes or no closes, open without the file (#261)" "py: $(tr '\n' '|' <<<"$py") sh: $(tr '\n' '|' <<<"$sh")"
   fi
   rm -rf "$t"
 }
