@@ -34,8 +34,10 @@ another machine" below.
   `exec`, `ssh`, `cp` and `relay` still reach a running VM until the reaper
   deletes it.
 - A delete that was killed half way leaves the VM marked as being deleted:
-  then only `delete` (which finishes it), `info` and `ttl` work on it, other
-  commands get `denied`, and `relay` and `wait` get `not-found`. The reaper
+  then only `delete` (which finishes it), `info`, `ttl` and `egress vm1`
+  (which only shows it) work on it, other commands get `denied`, and `relay`
+  and `wait` get `not-found`; `exec`, `ssh` and `cp` still reach it while it
+  runs. The reaper
   finishes it after 5 minutes.
 - `dcvm exec`, `dcvm ssh` and `dcvm cp` use your own SSH key (`~/.ssh`); dcvm
   creates one if you have none. `exec` joins its arguments into one remote
@@ -63,7 +65,7 @@ which count as ready once SSH answers) and `ready`.
 
     ssh -o ProxyCommand='dcvm relay vm1 %p' -o StrictHostKeyChecking=accept-new ubuntu@vm1 'uname -a'
     scp -o ProxyCommand='dcvm relay vm1 %p' ./app.tar.gz ubuntu@vm1:
-    printf 'GET / HTTP/1.0\r\n\r\n' | dcvm relay vm1 80     # any port of your VM
+    printf 'GET / HTTP/1.0\r\n\r\n' | dcvm relay vm1 80 | cat   # any port; stdout can't be a terminal
 
 `dcvm relay <vm> [port]` connects stdin and stdout to a port of your own VM
 (22 by default) through the dcvm service, for OpenSSH's `ProxyCommand`; it
@@ -199,8 +201,8 @@ may set, for all users or for you alone:
   over one is `quota-exceeded` (77).
 - `relays`: how many relays you may have open at once (8; the host allows
   32 in all); one more is `busy` (75).
-- `max_ttl`: every VM of yours needs a TTL of at most this, renewals are
-  capped at it and `dcvm ttl vm1 off` is refused.
+- `max_ttl`: every VM of yours needs a TTL of at most this; a longer `--ttl`
+  or renewal is `quota-exceeded` (77) and `dcvm ttl vm1 off` is refused.
 - `default_ttl`: a VM you create, or restore as a new VM, without `--ttl`
   gets this TTL anyway; `expires` in the JSON shows it.
 - `reserve_memory_mb`, `reserve_disk_gb`: a create, a restore as a new VM

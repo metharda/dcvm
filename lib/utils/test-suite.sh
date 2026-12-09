@@ -9880,7 +9880,7 @@ no = ("dcvm cp a1:/x .", "dcvm cp ./x a1:/y", "dcvm create-iso x --iso /etc/shad
       "dcvm network ports", "dcvm network dhcp show", "dcvm network vnc enable a1", "dcvm template download ubuntu", "dcvm template",
       "dcvm mirror list", "dcvm agent-shell --name admin-bot", "dcvm user add bob", "dcvm owner a1 bob", "dcvm doctor --fix",
       "dcvm self-update", "dcvm update", "dcvm uninstall", "dcvm storage", "dcvm storage-cleanup", "dcvm reap", "dcvm bogus",
-      "dcvm list;")
+      "dcvm list;", "dcvm known-hosts a1")
 bad = [c for c in ok if run(c)[0] != 0 or len(RAN) != 1] + [c for c in no if run(c)[0] != 77 or RAN]
 print("lists" if not bad else "lists? %s" % bad)
 m.os.getuid = lambda: 0
