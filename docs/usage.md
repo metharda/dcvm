@@ -359,8 +359,9 @@ dcvm command holds the VM:
   at least 30 minutes apart saw them.
 
 A VM whose delete was interrupted refuses every command of users and admins
-except `delete`, `info` and `ttl` (`denied`, exit 77); `dcvm delete <vm>`
-finishes it at once. Records without a domain, folders without a record and
+except `delete`, `info`, `ttl` and `egress <vm>` with no value (`denied`, exit
+77; `relay` and `wait` answer `not-found`); `dcvm exec`, `ssh` and `cp` still
+reach it while it runs. `dcvm delete <vm>` finishes it at once. Records without a domain, folders without a record and
 domains without a record are only reported, by `dcvm doctor`.
 
 Once a VM's TTL has ended, users and admins can still renew it (`dcvm ttl`),
@@ -371,8 +372,8 @@ the same `create` again. `dcvm exec`, `ssh` and `cp` still reach a running
 VM until the reaper deletes it. Root is not refused.
 
 Users can do this on their own VMs. When an admin sets `max_ttl` in
-`/etc/dcvm/limits.conf`, a user's renewal is capped at it and `off` is
-refused; `default_ttl` there gives a user's VM created without `--ttl` a TTL
+`/etc/dcvm/limits.conf`, a user's longer renewal is refused
+(`quota-exceeded`) and so is `off`; `default_ttl` there gives a user's VM created without `--ttl` a TTL
 anyway (see [users.md](users.md#quotas)).
 
 ### Sharing a VM
@@ -412,8 +413,10 @@ VM's next packet, so it also cuts connections it already has open.
 `dcvm info` shows the egress too.
 
 A VM limited from its first boot can't install its packages, updates or
-`-k` packages from the internet (cloud-init goes on without them). Create it
-open, wait for its setup, then close it:
+`-k` packages from the internet (cloud-init goes on without them), and its
+setup may never be marked done, so `dcvm wait` exits 1 at its timeout
+although SSH answers (`create --wait` waits for SSH only). Create it open,
+wait for its setup, then close it:
 
 ```bash
 dcvm create web -f -k nginx --wait && dcvm wait web && dcvm egress web none
@@ -599,7 +602,7 @@ ssh reach the VM without knowing its address:
 ```bash
 ssh -o ProxyCommand='dcvm relay web %p' ubuntu@web
 scp -o ProxyCommand='dcvm relay web %p' ./app.tar.gz ubuntu@web:
-printf 'GET / HTTP/1.0\r\n\r\n' | dcvm relay web 80    # any port of your VM
+printf 'GET / HTTP/1.0\r\n\r\n' | dcvm relay web 80 | cat   # any port; stdout can't be a terminal
 ```
 
 For a fixed setup, write one block per VM in `~/.ssh/config`, with the VM's

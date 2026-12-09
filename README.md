@@ -224,16 +224,22 @@ DCVM_REPO_SLUG=you/dcvm DCVM_REPO_BRANCH=my-branch \
   host ports 2221-2299 and 8081-8179, and is reapplied after a host reboot
   by `dcvm-boot.service` (`dcvm network ports apply` does it by hand).
 - VMs share one bridge. A user's own VMs reach each other; VMs of different
-  users don't, unless the owner shares one (`dcvm share`). Forwarded ports and
-  the optional NFS share are open to every VM.
+  users don't, unless the owner shares one (`dcvm share`). Forwarded ports are
+  open to every VM, and so are the host's services and the optional NFS share
+  unless limits.conf sets `lan=no` or `nfs=no` for users' VMs.
 - Cloud images are checked against the checksum files their publishers put
   next to them on the official server (SHA256SUMS, SHA512SUMS); signatures
   are not checked, and a download is refused when that server gives no
   checksum.
 
-Planned for 1.x, all additive: an ownership-checked SSH relay, host keys known
-before first boot (`dcvm known-hosts`), an MCP server for agents,
-`dcvm wait --ready`, per-VM resource limits and egress control.
+New in 1.0 for agents: `dcvm relay`, an ownership-checked relay for ssh's
+ProxyCommand; `dcvm wait` and `readiness` in `info --json`; per-VM egress
+control (`--egress`, `dcvm egress`); `dcvm agent-shell` for accounts that
+remote agents log in to; and in limits.conf `lan`, `nfs`, `egress`,
+`default_ttl`, `relays` and host reserves
+([Users and agents](docs/users.md#end-to-end-an-agent-on-another-machine)).
+Planned for 1.x, all additive: host keys known before first boot
+(`dcvm known-hosts`), an MCP server for agents, and per-VM resource limits.
 
 ## How it compares
 

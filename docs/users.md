@@ -12,6 +12,7 @@ before.
 - [Quotas](#quotas)
 - [Agents](#agents)
 - [Remote agents over SSH](#remote-agents-over-ssh)
+- [End to end: an agent on another machine](#end-to-end-an-agent-on-another-machine)
 - [How it works](#how-it-works)
 - [Audit log](#audit-log)
 - [Upgrading](#upgrading)
@@ -147,7 +148,8 @@ A request that would go over a limit is refused before anything is created.
 
 `max_ttl` takes a duration like `--ttl` (`90m`, `2h`, `3d`). With it set, a
 user's `create` and `create-iso` need a `--ttl` of at most that,
-`dcvm ttl <vm> <duration>` is capped at it, and `dcvm ttl <vm> off` is refused.
+a longer `dcvm ttl <vm> <duration>` is refused (`quota-exceeded`), and so is
+`dcvm ttl <vm> off`.
 A backup a user restores as a new VM (`backup restore <vm> <id> <new-name>`)
 expires after `max_ttl`; a restore over an existing VM keeps its expiry. It doesn't change VMs that already exist: one created without a TTL before
 `max_ttl` was set keeps none until its owner or an admin sets one. Admins and
@@ -234,8 +236,10 @@ dcvm delete vm1 --yes
 - A command killed half way leaves nothing either: the same timer finishes
   an interrupted delete after 5 minutes and frees the name, folder and
   quota of a create that never made its VM after 60 minutes. Until then
-  `delete`, `info` and `ttl` still work on a VM whose delete was interrupted
-  (`dcvm delete <vm>` finishes it); other commands get `denied`. A create
+  `delete`, `info`, `ttl` and `egress <vm>` with no value still work on a VM
+  whose delete was interrupted (`dcvm delete <vm>` finishes it), and `exec`,
+  `ssh` and `cp` still reach it while it runs; other commands get `denied`,
+  and `relay` and `wait` get `not-found`. A create
   of the same name gets `exists` until the reservation is freed.
 - `dcvm list --json`, `dcvm info <vm> --json` and `dcvm whoami --json` give
   state for scripts. Every JSON object has `"api": 1`; a failed `--json`
@@ -261,7 +265,8 @@ dcvm delete vm1 --yes
   ([Remote agents over SSH](#remote-agents-over-ssh)). For its own ssh,
   scp or rsync into a VM it can use the relay as a ProxyCommand:
   `ssh -o ProxyCommand='ssh -T agent@host dcvm relay vm1 %p' ubuntu@vm1`
-  ([Usage](usage.md#through-dcvm-relay)).
+  ([Usage](usage.md#through-dcvm-relay)), once its own key is in the VM
+  ([End to end](#end-to-end-an-agent-on-another-machine)).
 - On a host that runs agents, `lan=no` and `nfs=no` in
   `/etc/dcvm/limits.conf` keep their VMs off the host's services, your LAN
   and the NFS share, and `max_ttl=1d` with `default_ttl=2h` makes their VMs
@@ -351,7 +356,7 @@ What runs: `help`, `version`, `whoami`, `list`, `status`, `info`, `ttl`,
 `unshare`, `fix-lock`, `ssh`, `exec`, `create` (cloud images: `-o` with a
 number), `backup create`, `list`, `delete` and `restore` (also as `restore`),
 `network ports add`, `remove` and `show`, `template list` and `status`, and
-`relay`, `known-hosts`, `wait` and `egress`. None of these reads or writes
+`relay`, `wait` and `egress`. None of these reads or writes
 a host file the account names. Everything else is refused with `denied`
 (77): `cp`, `create-iso`, `create -o <file.iso>`, `console`, `backup
 export`, `import`, `ssh-setup` and `troubleshoot`, `--base`, the rest of
@@ -379,6 +384,81 @@ A stolen key works only from its `from=` addresses and until its
 `/etc/dcvm/limits.conf` such as `user.agent1.max_ttl=1d` keeps the agent's
 VMs short-lived. A dropped connection doesn't stop a running command; a
 `create -f` retry then returns the VM with `"created": false`.
+
+## End to end: an agent on another machine
+
+An admin sets limits and an `agent-shell` account; an agent on another
+machine then makes a VM with a TTL and an egress, waits for it, runs its
+tests, reaches it through the relay, and leaves it to the reaper.
+
+**On the host, as root.** Limits for every user and for `agent1` in
+`/etc/dcvm/limits.conf`:
+
+```ini
+# users' VMs: no host services, no LAN, no NFS share
+lan=no
+nfs=no
+# the host keeps 4 GB of memory and 50 GB of disk for itself
+reserve_memory_mb=4096
+reserve_disk_gb=50
+# agent1: 3 VMs, each gone within a day (2 hours when create has no --ttl), 4 relays
+user.agent1.vms=3
+user.agent1.max_ttl=1d
+user.agent1.default_ttl=2h
+user.agent1.relays=4
+# user.agent1.egress=none would keep its VMs off the internet entirely
+```
+
+The service reads the file on every request; when users' VMs already run,
+`sudo dcvm doctor --fix` applies `lan` and `nfs` to them. Then make the
+account as in [Remote agents over SSH](#remote-agents-over-ssh): `useradd`
+and `dcvm user add agent1`, the `Match User agent1` block with
+`ForceCommand /usr/local/bin/dcvm agent-shell`, the account's own `~/.ssh`
+and the agent's key in `authorized_keys` with `restrict`.
+
+**On the agent's machine:**
+
+```bash
+ssh agent1@host dcvm whoami --json      # "role":"user"
+ssh agent1@host "dcvm create ci1 --ttl 3h --egress open -k make,gcc -p 'pass word' --json"
+ssh agent1@host dcvm wait ci1 --timeout 900 --json    # exit 0 once first boot, make and gcc included, is done
+ssh agent1@host dcvm egress ci1 none --json           # {"api":1,"name":"ci1","egress":"none"}
+tar c project | ssh agent1@host "dcvm exec ci1 -- tar x"
+ssh agent1@host "dcvm exec ci1 -- 'cd project && make test'"; echo "tests: $?"
+```
+
+- `create` prints the VM at once, with `"expires"` 3 hours ahead and
+  `"egress":"open"` (with `lan=no` that is the internet, not your LAN). It
+  returns while the VM boots; `wait` returns once SSH answers and the `-k`
+  packages are installed, and exits 1 if that takes over 900 seconds.
+- `dcvm egress ci1 none` closes the VM off from the internet at once, before
+  the agent's code runs. DNS through the host still works, and so do `exec`,
+  the relay and port forwards.
+- `exec` exits with the tests' status; `tar` on stdin and stdout copies
+  files, since `dcvm cp` names host paths and agent-shell refuses it.
+
+For its own ssh, scp or rsync, the agent adds its key to the VM (the VM has
+the key of the host account, `agent1`) and uses the relay as ProxyCommand:
+
+```bash
+ssh agent1@host "dcvm exec ci1 -- 'cat >> .ssh/authorized_keys'" < ~/.ssh/id_ed25519.pub
+ssh -o ProxyCommand='ssh -T agent1@host dcvm relay ci1 %p' -o StrictHostKeyChecking=accept-new ubuntu@ci1
+scp -r -o ProxyCommand='ssh -T agent1@host dcvm relay ci1 %p' ubuntu@ci1:project/out ./out
+ssh agent1@host dcvm ttl ci1 2h         # need it longer? renew from now (at most 1d)
+```
+
+`accept-new` trusts the first host key `ci1` shows and refuses a changed
+one; a later VM named `ci1` has a new key, so remove the old line with
+`ssh-keygen -R ci1`. The agent doesn't have to delete the VM: when its TTL
+ends, `dcvm-reaper.timer` deletes it within 5 minutes, even if the agent
+crashed. After that `ssh agent1@host dcvm info ci1` exits 1 (`not-found`),
+and the [audit log](#audit-log) has its `vm-end` line:
+
+```bash
+sudo grep '"vm-end"' /var/log/dcvm/audit.log    # ..."vm":"ci1",..."owner":"agent1","reason":"ttl-expired"...
+```
+
+`ssh agent1@host dcvm delete ci1 --yes --json` ends it earlier.
 
 ## How it works
 
@@ -418,12 +498,13 @@ restore or import waits for a user's command on that VM.
 
 ## Audit log
 
-Every request through the socket adds one JSON line to
-`/var/log/dcvm/audit.log` (and the journal of `dcvm@*`): time, user, role,
-whether it came from a terminal or a script, the command, allowed or denied
-and why, the exit status and how long it took. Secrets are never in it. A
-relay adds a line when it connects (the VM's address and port) and, at its
-end, the bytes sent each way and why it ended.
+Every request through the socket adds JSON lines to
+`/var/log/dcvm/audit.log` (and the journal of `dcvm@*`): one when it starts
+and one when it ends, or a single `deny` line when it is refused. They hold
+the time, user, role, whether it came from a terminal or a script, the
+command, allowed or denied and why, the exit status and how long it took.
+Secrets are never in it. A relay's start line has the VM's address and port,
+and its end line the bytes sent each way and why it ended.
 
 Every VM that ends adds a line with `"event": "vm-end"`, whoever ended it
 (root's own commands and the reaper too): the VM, its owner, the reason
