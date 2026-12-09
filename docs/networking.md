@@ -91,11 +91,11 @@ that queue up behind a running one are applied together. `share` and
 `unshare` change only dcvm's nftables tables, which hold the list of shared
 VMs' MACs, and that VM's own filter; they redefine no filter that other VMs
 use, so libvirt doesn't re-apply every VM's filter. Connections that other users' VMs opened to a shared VM
-end when it is unshared. A shared VM's broadcast ARP requests don't reach
-other owners' private VMs: it learns their MACs from their own requests, and
-unicast ARP between them passes. After a shared VM restarts or empties its
-neighbour table, its first reply to such a VM can wait about 5 seconds, until
-that VM checks the shared VM's MAC again by unicast ARP. If the VM's own
+end when it is unshared. Every VM's broadcast ARP requests reach the
+other VMs, but dcvm's bridge table lets an ARP reply or a unicast ARP between
+VMs of different owners through only when one of them is shared, so a private
+VM can't learn another owner's private VM's MAC; IP between them is blocked
+as before. If the VM's own
 filter can't be updated, `share` and `unshare` fail (exit 1) but keep the
 choice: the next update of the filters (anyone's `create`, `share` or
 `restore`, running the command again, or `sudo dcvm doctor --fix`) applies
