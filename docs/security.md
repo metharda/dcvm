@@ -414,6 +414,10 @@ re-derives every VM's parameters and re-applies only the filters that
 changed. A share or unshare redefines no filter: libvirt re-applies every
 VM's filter when one they use changes, and libvirtd can crash doing so, so
 sharing changes dcvm's nftables tables and the shared VM's own filter only.
+An update that changes a filter's text tries again up to three times when
+libvirtd crashes; creating, restoring or importing a VM never does. If the
+update still fails, `dcvm doctor` reports the filters left from the earlier
+build under "VM isolation", and `sudo dcvm doctor --fix` defines them again.
 A new or restored VM starts on
 `dcvm-new`, which drops everything, until it has its own; if that step fails
 the VM has no network, and `dcvm doctor --fix` repairs it. A restored or
