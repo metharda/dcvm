@@ -1759,8 +1759,11 @@ ip_held_by_other_vm() {
 
 # Fixed UUIDs: libvirt refuses a filter redefined under its name with a new one.
 # ESTABLISHED is outbound only: ebiptables drops a VM's replies without it, and an inbound one kept sessions that slipped in.
+# dcvm-private-arp lets unicast ARP to the VM's own MAC through for dcvm's bridge table to judge, so a share redefines no filter in use.
+# --retry only from setup_vm_isolation: a user's create would crash libvirtd again on each retry.
 define_vm_filters() {
-  local t f rc=0
+  local t f rc=0 tries=0
+  [ "${1:-}" != --retry ] || tries=3
   t=$(mktemp -d) || return 1
   awk -v d="$t" '/^<filter /{ n++ } n { print > (d "/" n ".xml") }' <<'XML'
 <filter name='dcvm-new' chain='root'>
@@ -1783,6 +1786,9 @@ define_vm_filters() {
   </rule>
   <rule action='return' direction='in' priority='200'>
     <arp srcmacaddr='$DCVM_PEERS'/>
+  </rule>
+  <rule action='return' direction='in' priority='300'>
+    <arp dstmacaddr='$MAC'/>
   </rule>
   <rule action='drop' direction='in' priority='1000'/>
 </filter>
@@ -1811,7 +1817,6 @@ define_vm_filters() {
 <filter name='dcvm-private' chain='root'>
   <uuid>09556b8a-fa38-4ade-801c-f3b4aa028350</uuid>
   <filterref filter='dcvm-base'/>
-  <filterref filter='dcvm-shared-arp'/>
   <filterref filter='dcvm-private-arp'/>
   <rule action='accept' direction='out' priority='100'>
     <all/>
@@ -1837,31 +1842,27 @@ define_vm_filters() {
   <filterref filter='dcvm-base'/>
 </filter>
 XML
-  # Defined once, before dcvm-private refers to it: its rules are the shared VMs' MACs, which refresh_vm_filters keeps.
-  virsh nwfilter-dumpxml dcvm-shared-arp >/dev/null 2>&1 || shared_arp_filter </dev/null >"$t/0.xml"
   for f in "$t"/*.xml; do
-    virsh nwfilter-define "$f" >/dev/null 2>&1 || rc=1
+    nwfilter_retry "$tries" nwfilter-define "$f" || rc=1
   done
   rm -rf "$t"
   return $rc
 }
 
+# Changing or undefining a filter in use rebuilds every port, and libvirtd segfaults on a port whose learned address list once held two leases.
+nwfilter_retry() {
+  local n=0 tries=$1 err
+  shift
+  until err=$(LC_ALL=C virsh "$@" 2>&1 >/dev/null); do
+    [ "$n" -lt "$tries" ] && grep -qE 'End of file while reading data|Cannot recv data|Disconnected from|failed to connect to the hypervisor' <<<"$err" &&
+      wait_for_libvirt "$(nwfilter_call_limit)" || return 1
+    n=$((n + 1))
+  done
+}
+
 # Shared VMs' MACs from refresh_vm_filters' table on stdin, without one that VMs of two owners carry.
 shared_macs() {
   awk '!seen[$4, $2]++ { n[$4]++ } $3 == 1 { s[$4] = 1 } END { for (m in s) if (n[m] == 1) print m }' | grep -xE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | sort
-}
-
-# A share redefines this filter, which libvirt swaps in without a gap; update-device would tear every private VM's filter down first.
-shared_arp_filter() {
-  local m
-  echo "<filter name='dcvm-shared-arp' chain='arp-share' priority='-506'>"
-  echo "  <uuid>1e9503d9-18d3-4c9f-8494-8faa72cc446a</uuid>"
-  while read -r m; do
-    [ -z "$m" ] || printf "  <rule action='accept' direction='in' priority='100'>\n    <arp srcmacaddr='%s'/>\n  </rule>\n" "$m"
-  done
-  # ebtables-nft ends libvirt's chains with accept: without this, every ARP frame skipped dcvm-private-arp's drop.
-  echo "  <rule action='return' direction='in' priority='1000'/>"
-  echo "</filter>"
 }
 
 DCVM_LIMITS_CONF=/etc/dcvm/limits.conf
@@ -1994,6 +1995,7 @@ vm_isolation_ruleset() {
   # dnsmasq's DHCP replies are the host's own output; a VM's offer, even to its peer or a shared VM, could hand that VM another gateway.
   # refresh_vm_filters puts a port in cut while libvirt swaps its filter, so a reload must not empty it.
   # TCP gets a reset: the kernel rate-limits ICMP errors and some guests' TCP ignores them, retrying for a second or more.
+  # dcvm-private-arp lets unicast ARP to a VM's own MAC through so that a share redefines no filter in use: arp_vm judges it, returning so later rules still apply.
   # ct direction, not ct state: a flow the VM opened stays original, so a policy just closed stops its next packet; conntrack's loose pickup can't make a forged one a reply.
   cat <<EOF
 add table inet dcvm
@@ -2048,18 +2050,29 @@ add rule inet dcvm to_host meta l4proto tcp counter reject with tcp reset
 add rule inet dcvm to_host counter reject with icmpx type admin-prohibited
 add table bridge dcvm
 add set bridge dcvm cut { type ifname; }
+add set bridge dcvm shared { type ether_addr; }
+add set bridge dcvm peers { type ether_addr . ether_addr; }
 add chain bridge dcvm forward { type filter hook forward priority -200; policy accept; }
 add chain bridge dcvm input { type filter hook input priority -200; policy accept; }
+add chain bridge dcvm arp_vm
 flush chain bridge dcvm forward
 flush chain bridge dcvm input
+flush chain bridge dcvm arp_vm
+flush set bridge dcvm shared
+flush set bridge dcvm peers
 add rule bridge dcvm forward iifname @cut drop
 add rule bridge dcvm forward oifname @cut drop
 add rule bridge dcvm input iifname @cut drop
 add rule bridge dcvm forward meta ibrname "$b" meta obrname "$b" ether saddr $1 drop
 add rule bridge dcvm forward meta ibrname "$b" meta obrname "$b" ether type != { ip, arp } counter drop
+add rule bridge dcvm forward meta ibrname "$b" meta obrname "$b" ether type arp ether daddr & 01:00:00:00:00:00 == 00:00:00:00:00:00 jump arp_vm
+add rule bridge dcvm arp_vm ether saddr @shared return
+add rule bridge dcvm arp_vm ether daddr @shared return
+add rule bridge dcvm arp_vm ether saddr . ether daddr @peers return
+add rule bridge dcvm arp_vm counter drop
 EOF
-  [ -z "$shared" ] || echo "add element inet dcvm shared { $shared }"
-  [ -z "$peers" ] || echo "add element inet dcvm peers { $peers }"
+  [ -z "$shared" ] || printf 'add element %s dcvm shared { %s }\n' inet "$shared" bridge "$shared"
+  [ -z "$peers" ] || printf 'add element %s dcvm peers { %s }\n' inet "$peers" bridge "$peers"
   [ -z "$open" ] || echo "add element inet dcvm host_open { $open }"
   [ -z "$nfsok" ] || echo "add element inet dcvm nfs_ok { $nfsok }"
   [ -z "$eopen" ] || echo "add element inet dcvm egress_open { $eopen }"
@@ -2310,9 +2323,10 @@ nic_links_up_on() {
 # Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
 refresh_vm_filters() {
   local net="${NETWORK_NAME:-datacenter-net}" subnet="${NETWORK_SUBNET:-10.10.10}" locks gwmac vms vm mac ip
-  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}" want cur nftfail=""
+  local table="" names="" name xml out nic flag tmp lockfd relink relinked="" rc=0 failed="" seen run only="${1:-}" tableonly="" nftfail=""
   local downs="" cut held upd traps leases tapre='<target[^>]* dev="([A-Za-z0-9_-]{1,15})"' policy="" uid egress
   local -A net_policy=()
+  [ "$only" != --table-only ] || { tableonly=1 && only=""; }
   locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
   # The bridge's own MAC is what the host's frames carry; the network's <mac> covers a bridge that is down.
@@ -2359,17 +2373,18 @@ refresh_vm_filters() {
     done
   done <<<"$vms"
   tmp=$(mktemp) || rc=1
-  want=$(shared_macs <<<"$table")
   # Before nwfilter changes anything: an unshare or owner change closes here first, and libvirt's rebuilds leave gaps.
   # A VM missing from the table could make another owner's copy of its MAC look unique.
   [ "$rc" -ne 0 ] || { [ -z "$failed" ] && vm_isolation_ruleset "${gwmac,,}" "$policy" <<<"$table" | load_vm_isolation_table; } || nftfail=1
+  if [ -n "$tableonly" ]; then
+    rm -f "$tmp"
+    exec {lockfd}>&-
+    [ "$rc" -eq 0 ] && [ -z "$nftfail" ]
+    return
+  fi
   # Only refresh, under this lock, cuts ports off: one a killed run left cut has no network until here.
   nft flush set bridge dcvm cut 2>/dev/null
   leases=$(virsh net-dhcp-leases "$net" 2>/dev/null) && leases=$(awk 'NR > 2 && $4 == "ipv4" { sub(/\/.*/, "", $5); print tolower($3), $5 }' <<<"$leases") || leases="?"
-  if [ "$rc" -eq 0 ] && { ! cur=$(virsh nwfilter-dumpxml dcvm-shared-arp 2>/dev/null) ||
-    [ "$(sed -n "s/.*srcmacaddr=['\"]\([^'\"]*\)['\"].*/\1/p" <<<"$cur" | tr 'A-F' 'a-f' | sort)" != "$want" ]; }; then
-    shared_arp_filter <<<"$want" >"$tmp" && virsh nwfilter-define "$tmp" >/dev/null 2>&1 || rc=1
-  fi
   traps=$(trap -p INT TERM HUP)
   trap 'nic_links_up_on INT' INT
   trap 'nic_links_up_on TERM' TERM
@@ -2513,7 +2528,13 @@ setup_vm_isolation() {
     print_warning "VM isolation needs $missing: install it, then sudo dcvm doctor --fix (no VM was changed)"
     return 1
   fi
-  { bridge_filtering_on || enable_bridge_filtering; } && define_vm_filters && refresh_vm_filters
+  { bridge_filtering_on || enable_bridge_filtering; } || return 1
+  # A 1.0 release candidate's table has no arp_vm, which the new dcvm-private-arp relies on for unicast ARP.
+  ! nft list table bridge dcvm >/dev/null 2>&1 || refresh_vm_filters --table-only || :
+  define_vm_filters --retry || return 1
+  # A release candidate's filter for shared VMs' ARP, unused once dcvm-private is redefined; undefining it rebuilds every port, so never from a create.
+  nwfilter_retry 3 nwfilter-undefine dcvm-shared-arp || :
+  refresh_vm_filters
 }
 
 # Referencing filters first: libvirt keeps a filter another one uses.

@@ -368,7 +368,7 @@ that dcvm chooses from the VM's owner, and that keeps two promises:
 connect to that VM; `dcvm unshare <vm>` takes it back. A user can share only
 their own VMs. Sharing opens the VM, not its owner's other VMs: a shared VM
 can't open connections to other users' VMs, it only answers theirs (it can
-see them by ARP, so it can tell which addresses are in use). A shared VM also
+see their ARP requests, so it can tell which addresses are in use). A shared VM also
 receives every broadcast on the bridge, such as other VMs' DHCP requests,
 which carry their hostname (the VM name), MAC and the address they ask for.
 
@@ -402,17 +402,23 @@ data through DNS queries), the host's own services (`lan` decides), and the
 owner's other VMs, which may have a wider egress. Details and limits:
 [Egress](networking.md#egress).
 
-**How.** dcvm defines eight filters (`virsh nwfilter-dumpxml <name>`): `dcvm-private`
+**How.** dcvm defines seven filters (`virsh nwfilter-dumpxml <name>`): `dcvm-private`
 and `dcvm-shared` on top of libvirt's `clean-traffic`, plus `dcvm-base`,
-`dcvm-private-arp`, `dcvm-shared-arp` (the shared VMs' MACs), `dcvm-mac`
+`dcvm-private-arp`, `dcvm-mac`
 (frames for the VM's own MAC, broadcasts and multicasts only),
 `dcvm-hairpin` and `dcvm-new`. Each VM's NIC references `dcvm-private` or
 `dcvm-shared` with its own parameters: the MACs of its owner's VMs, the
 host's bridge MAC, the static IP or DHCP learning. Whenever that changes
 (create, restore, `owner`, `user remove`, `share`, `unshare`) dcvm
 re-derives every VM's parameters and re-applies only the filters that
-changed; a share or unshare redefines `dcvm-shared-arp`, which libvirt swaps
-in without a gap. A new or restored VM starts on
+changed. A share or unshare redefines no filter: libvirt re-applies every
+VM's filter when one they use changes, and libvirtd can crash doing so, so
+sharing changes dcvm's nftables tables and the shared VM's own filter only.
+An update that changes a filter's text tries again up to three times when
+libvirtd crashes; creating, restoring or importing a VM never does. If the
+update still fails, `dcvm doctor` reports the filters left from the earlier
+build under "VM isolation", and `sudo dcvm doctor --fix` defines them again.
+A new or restored VM starts on
 `dcvm-new`, which drops everything, until it has its own; if that step fails
 the VM has no network, and `dcvm doctor --fix` repairs it. A restored or
 imported VM never keeps a filter from its backup.
@@ -435,7 +441,14 @@ shared VM's), and `bridge dcvm` drops
 every other kind of Ethernet traffic between VMs, and frames between VMs
 that carry the host's MAC. libvirt never rewrites them, so the moments in
 which libvirt rebuilds a VM's filter (it takes the old one off before the
-new one is on) leave no gap. dcvm loads both tables as one batch, before it
+new one is on) leave no gap. ARP is split between libvirt's filter and dcvm's table: `dcvm-private-arp`
+drops broadcast ARP to a private VM from all but the host and its owner's
+VMs, and lets ARP addressed to the VM's own MAC through to `bridge dcvm`,
+which passes unicast ARP between VMs only within one owner and to or from a
+shared VM. Without dcvm's tables (after `nft flush ruleset`, until the
+drop-in loads them again) unicast ARP between owners passes; the sender must
+already know the other VM's MAC, and libvirt's filters still drop its IP
+traffic. dcvm loads both tables as one batch, before it
 changes any libvirt filter, from `/etc/dcvm/isolation.nft` (root's only: it
 shows which VMs share an owner). The udev rule loads that file again each
 time the bridge is created, before the bridge hands its traffic to iptables,

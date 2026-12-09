@@ -6535,7 +6535,9 @@ test_doctor_vm_filters() {
       net-info) printf 'Active: yes\nAutostart: yes\n' ;;
       nwfilter-dumpxml)
         [ -z "${HUNG:-}" ] || return 124
-        [[ " ${GONE:-} " != *" $3 "* ]] || { echo "error: Network filter not found: no nwfilter with matching name '$3'" >&2 && return 1; }
+        [[ " ${GONE-dcvm-shared-arp} " != *" $3 "* ]] || { echo "error: Network filter not found: no nwfilter with matching name '$3'" >&2 && return 1; }
+        [ "$3" != dcvm-private-arp ] || printf '%s\n' "${ARPXML-"    <arp dstmacaddr='\$MAC'/>"}"
+        [ "$3" != dcvm-private ] || printf '%s\n' "${PRIVXML-"  <filterref filter='dcvm-private-arp'/>"}"
         ;;
       esac
     }
@@ -6546,6 +6548,7 @@ test_doctor_vm_filters() {
       "list chain inet dcvm forward") printf '%s\n' "${FWD:-}" ;;
       "list chain inet dcvm vm_to_vm") printf '%s\n' "${V2V:-}" ;;
       "list chain bridge dcvm forward") printf '%s\n' "${BR:-}" ;;
+      "list chain bridge dcvm arp_vm") printf '%s\n' "${ARPVM:-}" ;;
       "list chain inet dcvm input") printf '%s\n' "${INPUT:-}" ;;
       "list chain inet dcvm to_host") printf '%s\n' "${TOHOST:-}" ;;
       "list tables") printf '%s\n' "${TABLES:-}" ;;
@@ -6580,12 +6583,18 @@ test_doctor_vm_filters() {
     INPUT=$'table inet dcvm {\n\tchain input {\n\t\ttype filter hook input priority filter; policy accept;\n\t\tiifname "virbr-dc" jump to_host\n\t}\n}'
     TOHOST=$'table inet dcvm {\n\tchain to_host {\n\t\tct direction reply accept\n\t\tcounter packets 0 bytes 0 reject with icmpx admin-prohibited\n\t}\n}'
     V2V=$'table inet dcvm {\n\tchain vm_to_vm {\n\t\tip saddr 10.10.10.1 drop\n\t\tcounter packets 3 bytes 180 drop\n\t}\n}'
-    BR=$'table bridge dcvm {\n\tchain forward {\n\t\ttype filter hook forward priority -200; policy accept;\n\t\tmeta ibrname "virbr-dc" meta obrname "virbr-dc" ether type != { ip, arp } counter packets 0 bytes 0 drop\n\t}\n}'
+    BR=$'table bridge dcvm {\n\tchain forward {\n\t\ttype filter hook forward priority -200; policy accept;\n\t\tmeta ibrname "virbr-dc" meta obrname "virbr-dc" ether type != { ip, arp } counter packets 0 bytes 0 drop\n\t\tmeta ibrname "virbr-dc" meta obrname "virbr-dc" ether type arp ether daddr & 01:00:00:00:00:00 == 00:00:00:00:00:00 jump arp_vm\n\t}\n}'
+    ARPVM=$'table bridge dcvm {\n\tchain arp_vm {\n\t\tether saddr @shared return\n\t\tcounter packets 2 bytes 84 drop\n\t}\n}'
     vm_isolation | grep -q "VMs of different owners kept apart" && ! vm_isolation | grep -q fail && echo table-ok
     FWD=${FWD/priority filter/priority 0} BR=${BR/ counter packets 0 bytes 0 drop/ counter drop}
     vm_isolation | grep -q "VMs of different owners kept apart" && echo table-ok-0.9.3
-    GONE=dcvm-shared vm_isolation | grep -q "or dcvm's filters missing: --fix sets it up" && echo no-shared
-    GONE='dcvm-mac dcvm-shared-arp' vm_isolation | grep -q "or dcvm's filters missing" && echo no-mac
+    GONE="dcvm-shared dcvm-shared-arp" vm_isolation | grep -q "or dcvm's filters missing: --fix sets it up" && echo no-shared
+    GONE="dcvm-mac dcvm-shared-arp" vm_isolation | grep -q "or dcvm's filters missing" && echo no-mac
+    GONE=dcvm-shared-arp vm_isolation | grep -q "VMs of different owners kept apart" && echo no-shared-arp-needed
+    # An update's define that crashed libvirtd leaves a release candidate's filters under the same names.
+    ARPXML="    <arp srcmacaddr='\$DCVM_PEERS'/>" vm_isolation | grep -q "filters from an earlier build left (dcvm-private-arp: .*--fix sets it up" && echo stale-private-arp
+    PRIVXML="  <filterref filter='dcvm-shared-arp'/>" vm_isolation | grep -q "filters from an earlier build left (dcvm-private: " && echo private-refers-shared-arp
+    GONE="" vm_isolation | grep -q "filters from an earlier build left (dcvm-shared-arp: " && echo shared-arp-left
     # virsh list still answers while the filter driver is stuck, and --fix would wait on it forever.
     (
       HUNG=1 FIX=true DNSMASQ_DIR=/nonexistent
@@ -6614,15 +6623,18 @@ test_doctor_vm_filters() {
     # A 0.9 table has no lan/nfs chains: its VMs reach the host and the LAN whatever limits.conf says.
     (FWD=${FWD/$'\n\t\tiifname "virbr-dc" oifname != "virbr-dc" jump from_vm'/} && vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo no-from-vm)
     (INPUT="" && vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo no-to-host)
+    # A release candidate's table: dcvm-private-arp lets unicast ARP between owners through, with nothing to judge it.
+    (ARPVM="" && vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo no-arp-vm)
+    (BR=${BR%$'\n\t\tmeta'*} && vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo no-arp-jump)
     TABLES=$'table inet dcvm\ntable bridge dcvm\ntable bridge libvirt_nwfilter_ethernet'
     vm_isolation | grep -q 'firewall_backend = "iptables" in /nonexistent/libvirt/nwfilter.conf' && echo nwfilter-nft
     TABLES="" FWD=${FWD/virbr-dc\" jump/virbr-old\" jump}
     vm_isolation | grep -q "nftables tables (inet dcvm, bridge dcvm) missing" && echo other-bridge
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "no-table no-nft refused-named fix-backend-not-bare table-ok table-ok-0.9.3 no-shared no-mac hung-named hung-modular idle-woken no-from-vm no-to-host nwfilter-nft other-bridge " ]; then
-    log_test "PASS" "doctor's isolation check needs each of dcvm's filters (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it, not an idle virtnwfilterd that answers slowly once woken) and dcvm's nftables tables for its bridge (with the lan/nfs chains), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "no-table no-nft refused-named fix-backend-not-bare table-ok table-ok-0.9.3 no-shared no-mac no-shared-arp-needed stale-private-arp private-refers-shared-arp shared-arp-left hung-named hung-modular idle-woken no-from-vm no-to-host no-arp-vm no-arp-jump nwfilter-nft other-bridge " ]; then
+    log_test "PASS" "doctor's isolation check needs each of dcvm's filters, not a release candidate's left by a failed update (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it, not an idle virtnwfilterd that answers slowly once woken) and dcvm's nftables tables for its bridge (with the lan/nfs chains and unicast ARP's), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)"
   else
-    log_test "FAIL" "doctor's isolation check needs each of dcvm's filters (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it, not an idle virtnwfilterd that answers slowly once woken) and dcvm's nftables tables for its bridge (with the lan/nfs chains), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "doctor's isolation check needs each of dcvm's filters, not a release candidate's left by a failed update (asked by name, as listing them can deadlock libvirt; a filter driver that does not answer is named and --fix leaves it, not an idle virtnwfilterd that answers slowly once woken) and dcvm's nftables tables for its bridge (with the lan/nfs chains and unicast ARP's), names nft's package and a batch nft refused, and reports libvirt filtering with nftables, also after --fix (#208, #261)" "$(tr '\n' ' ' <<<"$r")"
   fi
 }
 
@@ -6653,7 +6665,10 @@ test_doctor_libvirt_rules() {
     virsh() {
       case "$1" in
       net-info) printf 'Active: yes\nAutostart: yes\n' ;;
-      nwfilter-dumpxml) [ "$2" = -- ] ;;
+      nwfilter-dumpxml)
+        [ "$2" = -- ] && [ "$3" != dcvm-shared-arp ] || return 1
+        [ "$3" != dcvm-private-arp ] || echo "    <arp dstmacaddr='\$MAC'/>"
+        ;;
       list)
         # libvirt_back's call: by then libvirt has applied every VM's filter again.
         [ $# != 1 ] || [ ! -e "$t/restarted" ] || touch "$t/probed"
@@ -7279,12 +7294,12 @@ test_vm_filter_definitions() {
     defs="$t"
     # shellcheck disable=SC2317 # called by define_vm_filters
     virsh() {
-      [ "$1" != nwfilter-dumpxml ] || return 1
+      [ "$1" != nwfilter-undefine ] || { echo "undefine $2" >>"$defs/order" && return 0; }
       [ "$1" = nwfilter-define ] && n=$(sed -n "s/^<filter name='\([^']*\)'.*/\1/p" "$2") && cp "$2" "$defs/$n.xml" && echo "$n" >>"$defs/order"
     }
     define_vm_filters && echo defined
-    # libvirt can't instantiate dcvm-private while a filter it refers to is missing.
-    [ "$(grep -n -x -e dcvm-shared-arp -e dcvm-private "$t/order" | cut -d: -f2 | tr '\n' ' ')" = "dcvm-shared-arp dcvm-private " ] && echo shared-arp-first
+    # Undefining a filter rebuilds every port, which can crash libvirtd: only setup_vm_isolation does it, never a user's create.
+    ! grep -q undefine "$t/order" && echo no-undefine
     rm -f "$t/order"
     python3 -I -S - "$t" <<'PY'
 import os, sys, xml.etree.ElementTree as ET
@@ -7293,11 +7308,11 @@ f = {n[:-4]: ET.parse(os.path.join(d, n)).getroot() for n in os.listdir(d)}
 refs = lambda n: [r.get("filter") for r in f[n].findall("filterref")]
 rules = lambda n: [(r.get("action"), r.get("direction"), r.get("statematch"), ET.tostring(r[0]).decode().strip() if len(r) else "") for r in f[n].findall("rule")]
 ok = []
-if sorted(f) == ["dcvm-base", "dcvm-hairpin", "dcvm-mac", "dcvm-new", "dcvm-private", "dcvm-private-arp", "dcvm-shared", "dcvm-shared-arp"] and \
-        len({e.findtext("uuid") for e in f.values()}) == 8:
-    ok.append("eight")
+if sorted(f) == ["dcvm-base", "dcvm-hairpin", "dcvm-mac", "dcvm-new", "dcvm-private", "dcvm-private-arp", "dcvm-shared"] and \
+        len({e.findtext("uuid") for e in f.values()}) == 7:
+    ok.append("seven")
 if refs("dcvm-base") == ["clean-traffic", "dcvm-hairpin", "dcvm-mac"] and refs("dcvm-shared") == ["dcvm-base"] and \
-        refs("dcvm-private") == ["dcvm-base", "dcvm-shared-arp", "dcvm-private-arp"] and not f["dcvm-shared"].findall("rule"):
+        refs("dcvm-private") == ["dcvm-base", "dcvm-private-arp"] and not f["dcvm-shared"].findall("rule"):
     ok.append("tree")
 p = rules("dcvm-private")
 # nftables nwfilter (libvirt on Arch, Fedora) filters the host's own frames too: the host must open connections.
@@ -7317,11 +7332,9 @@ if f["dcvm-private-arp"].get("chain").startswith("arp-") and a[-1][:2] == ("drop
         '<arp srcmacaddr="$DCVM_PEERS" />' in [x[3] for x in a] and '<arp srcmacaddr="$DCVM_GW_MAC" />' in [x[3] for x in a] and \
         not [x for x in a if "DCVM_ARP" in x[3]]:
     ok.append("arp")
-# A share redefines only dcvm-shared-arp, whose chain runs before dcvm-private-arp's drop.
-sa = f["dcvm-shared-arp"]
-if sa.get("chain").startswith("arp-") and len(sa.get("chain")) <= 12 and \
-        int(sa.get("priority")) < int(f["dcvm-private-arp"].get("priority")) and rules("dcvm-shared-arp") == [("return", "in", None, "")]:
-    ok.append("shared-arp")
+# Unicast ARP to the VM's own MAC is left to dcvm's bridge table, so a share redefines no filter; broadcast ARP still meets the drop.
+if a[-2] == ("return", "in", None, '<arp dstmacaddr="$MAC" />') and len([x for x in a if "dstmacaddr" in x[3]]) == 1:
+    ok.append("unicast-arp")
 # A frame flooded to every port (its FDB entry aged out) passes only to the VM it is for, before any chain accepts it.
 # libvirt refuses a MAC mask that isn't ones then zeros, as a netmask.
 m = rules("dcvm-mac")
@@ -7339,17 +7352,55 @@ if h[0][0] == "return" and "dstipaddr=\"$DHCPSERVER\"" in h[0][3] and h[1][0] ==
 print(" ".join(ok))
 PY
   )
-  # The shared VMs' MACs that refresh_vm_filters put in dcvm-shared-arp stay.
-  r+=" $(
-    defs="$t"
-    # shellcheck disable=SC2317 # called by define_vm_filters
-    virsh() { [ "$1" = nwfilter-dumpxml ] || ! grep -q "name='dcvm-shared-arp'" "$2" || : >"$defs/redefined"; }
-    define_vm_filters && [ ! -e "$t/redefined" ] && echo arp-kept
-  )"
-  if [ "$(tr '\n' ' ' <<<"$r")" = "defined shared-arp-first eight tree private established related arp shared-arp dst-mac hairpin arp-kept " ]; then
-    log_test "PASS" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, ARP likewise plus shared VMs' from a filter of its own, no hairpin through the host, quarantine drops all (#208, #234)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "defined no-undefine seven tree private established related arp unicast-arp dst-mac hairpin " ]; then
+    log_test "PASS" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, broadcast ARP likewise and unicast ARP to their own MAC for dcvm's bridge table to judge, no filter of shared VMs' MACs, no hairpin through the host, quarantine drops all (#208, #234)"
   else
-    log_test "FAIL" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, ARP likewise plus shared VMs' from a filter of its own, no hairpin through the host, quarantine drops all (#208, #234)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "dcvm's nwfilters: clean-traffic and only frames for their own MAC for all, private VMs accept traffic only from their owner's MACs (related also from the host) or as replies to their own connections, broadcast ARP likewise and unicast ARP to their own MAC for dcvm's bridge table to judge, no filter of shared VMs' MACs, no hairpin through the host, quarantine drops all (#208, #234)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by define_vm_filters
+test_nwfilter_define_retry() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    # define_vm_filters has a local t of its own.
+    calls="$t/calls"
+    timeout() { shift && "$@"; }
+    sleep() { :; }
+    nwfilter_call_limit() { echo 5; }
+    # libvirtd segfaulted during the define: virsh lost its connection, and the restarted daemon answers from the second list on.
+    virsh() {
+      echo "$1 ${2##*/}" >>"$calls"
+      case "$1" in
+      list) [ "$(grep -c '^list' "$calls")" -ge "${UP_AT:-1}" ] ;;
+      nwfilter-define)
+        grep -q "name='${CRASH:-none}'" "$2" || return 0
+        [ -z "${ALWAYS:-}" ] && [ "$(grep -c '^nwfilter-define' "$calls")" -gt "${CRASHES:-0}" ] && return 0
+        printf '%s\n' "${ERR:-error: End of file while reading data: Input/output error}" >&2
+        return 1
+        ;;
+      nwfilter-undefine) return 0 ;;
+      esac
+    }
+    CRASH=dcvm-new CRASHES=1 UP_AT=2 define_vm_filters --retry && echo recovered
+    [ "$(grep -c '^list' "$t/calls")" = 2 ] && [ "$(grep -c '^nwfilter-define' "$t/calls")" = 8 ] && echo waited
+    : >"$t/calls"
+    CRASH=dcvm-new ALWAYS=1 define_vm_filters --retry || echo gave-up
+    [ "$(grep -c '^nwfilter-define' "$t/calls")" = 10 ] && echo three-retries
+    : >"$t/calls"
+    CRASH=dcvm-new ALWAYS=1 ERR="error: XML error: invalid rule" define_vm_filters --retry || echo refused
+    [ "$(grep -c '^nwfilter-define' "$t/calls")" = 7 ] && ! grep -q '^list' "$t/calls" && echo no-retry-on-refusal
+    # A user's create, custom-iso or restore: each retry would crash libvirtd again and drop every client.
+    : >"$t/calls"
+    CRASH=dcvm-new ALWAYS=1 define_vm_filters || echo create-failed
+    [ "$(grep -c '^nwfilter-define' "$t/calls")" = 7 ] && ! grep -q '^list' "$t/calls" && echo no-retry-on-create
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "recovered waited gave-up three-retries refused no-retry-on-refusal create-failed no-retry-on-create " ]; then
+    log_test "PASS" "a filter define that lost libvirtd (it can crash rebuilding every port) is retried at most 3 times once libvirt answers again, only when setting up VM isolation, not on a user's create; a define libvirt refuses is not retried"
+  else
+    log_test "FAIL" "a filter define that lost libvirtd (it can crash rebuilding every port) is retried at most 3 times once libvirt answers again, only when setting up VM isolation, not on a user's create; a define libvirt refuses is not retried" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -7474,12 +7525,19 @@ test_vm_isolation_ruleset() {
   ruleset_has 'add set bridge dcvm cut { type ifname; }' && ruleset_has 'add chain bridge dcvm input { type filter hook input priority -200; policy accept; }' &&
     ruleset_has 'add rule bridge dcvm forward iifname @cut drop' && ruleset_has 'add rule bridge dcvm forward oifname @cut drop' &&
     ruleset_has 'add rule bridge dcvm input iifname @cut drop' && ruleset_has 'flush chain bridge dcvm input' && ! ruleset_has 'flush set bridge dcvm cut' && r+="cut-kept "
+  # Unicast ARP between VMs passes libvirt's filters: only to or from a shared VM, or between one owner's VMs.
+  [ "$(grep '^add rule bridge dcvm arp_vm ' <<<"$out" | cut -d' ' -f6- | tr '\n' '|')" = "ether saddr @shared return|ether daddr @shared return|ether saddr . ether daddr @peers return|counter drop|" ] &&
+    [ "$(grep -c 'jump arp_vm$' <<<"$out")" = 1 ] && ruleset_has 'meta obrname "virbr-dc" ether type arp ether daddr & 01:00:00:00:00:00 == 00:00:00:00:00:00 jump arp_vm' &&
+    awk '/^add chain bridge dcvm arp_vm$/ { c = NR } /^flush chain bridge dcvm arp_vm$/ { f = NR } /ether type != \{ ip, arp \} counter drop$/ { d = NR } /jump arp_vm$/ { j = NR } END { exit !(c && c < f && f < d && d < j) }' <<<"$out" &&
+    [ "$(grep '^add element bridge dcvm shared' <<<"$out")" = "add element bridge dcvm shared { 52:54:00:00:00:b1 }" ] &&
+    [ "$(grep '^add element bridge dcvm peers' <<<"$out" | sed 's/ bridge / inet /')" = "$(grep '^add element inet dcvm peers' <<<"$out")" ] &&
+    ruleset_has 'flush set bridge dcvm shared' && ruleset_has 'flush set bridge dcvm peers' && r+="unicast-arp "
   out=$(vm_isolation_ruleset 52:54:00:aa:bb:cc <<<$'x 1001 0 52:54:00:00:00:01\ny 1002 0 52:54:00:00:00:02\n')
-  ! grep -q '^add element' <<<"$out" && grep -q '^flush set inet dcvm peers' <<<"$out" && r+="empty-sets "
-  if [ "$r" = "shared dup-in-neither pairs own-owner-only junk-dropped rules no-related-no-delete no-dhcp-offers cut-kept empty-sets " ]; then
-    log_test "PASS" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, no frames with the host's address or other Ethernet types between VMs, no DHCP offers between VMs before any accept, a set of cut-off ports a reload keeps, one atomic batch (#208)"
+  ! grep -q '^add element' <<<"$out" && grep -q '^flush set inet dcvm peers' <<<"$out" && grep -q '^flush set bridge dcvm peers' <<<"$out" && r+="empty-sets "
+  if [ "$r" = "shared dup-in-neither pairs own-owner-only junk-dropped rules no-related-no-delete no-dhcp-offers cut-kept unicast-arp empty-sets " ]; then
+    log_test "PASS" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, unicast ARP between VMs likewise, no frames with the host's address or other Ethernet types between VMs, no DHCP offers between VMs before any accept, a set of cut-off ports a reload keeps, one atomic batch (#208)"
   else
-    log_test "FAIL" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, no frames with the host's address or other Ethernet types between VMs, no DHCP offers between VMs before any accept, a set of cut-off ports a reload keeps, one atomic batch (#208)" "$r"
+    log_test "FAIL" "dcvm's nftables tables: shared VMs' MACs and same-owner MAC pairs (never a MAC two owners carry), replies only from shared VMs, unicast ARP between VMs likewise, no frames with the host's address or other Ethernet types between VMs, no DHCP offers between VMs before any accept, a set of cut-off ports a reload keeps, one atomic batch (#208)" "$r"
   fi
 }
 
@@ -7528,13 +7586,12 @@ test_refresh_vm_filters() {
         [ -z "${FAIL_UPDATE:-}" ]
         ;;
       domif-setlink) echo "$3 $4 $5" >>"$t/links" && echo "virsh $*" >>"$t/log" ;;
-      nwfilter-dumpxml) [ "$2" = dcvm-shared-arp ] && cat "$t/arp.xml" 2>/dev/null ;;
-      nwfilter-define) cp "$2" "$t/arp.xml" && echo "$2" >>"$t/defines" && echo "virsh $*" >>"$t/log" ;;
+      nwfilter-define | nwfilter-undefine) echo "virsh $*" >>"$t/defines" ;;
       esac
     }
     refresh_vm_filters && echo ok
-    # A share redefines one filter, which libvirt swaps in without a gap; unchanged, it is left alone.
-    grep -q "<arp srcmacaddr='52:54:00:00:00:b1'/>" "$t/arp.xml" && [ "$(grep -c srcmacaddr "$t/arp.xml")" = 1 ] && echo shared-arp
+    # Redefining a filter in use rebuilds every port, which can crash libvirtd: a share changes only dcvm's bridge table.
+    grep -qxF 'add element bridge dcvm shared { 52:54:00:00:00:b1 }' "$t/nft" && grep '^add element bridge dcvm peers ' "$t/nft" | grep -qF '52:54:00:00:00:a1 . 52:54:00:00:00:a2' && echo bridge-sets
     ls "$t" | grep '^upd-' | tr '\n' ' '
     echo
     grep -q '"DCVM_PEERS" value="52:54:00:00:00:a2"' "$t/upd-a1--live" && grep -q '"DCVM_GW_MAC" value="52:54:00:aa:bb:cc"' "$t/upd-a1--config" && echo a1-peers
@@ -7592,18 +7649,62 @@ test_refresh_vm_filters() {
     ! A1_OFF=1 refresh_vm_filters 2>/dev/null && [ "$(a3_cut)" = "flush cut live flush " ] && echo cut-undone-after-failure
     refresh_vm_filters || echo failed
     ls "$t/state/run/locks/nic-filters" >/dev/null && echo locked
-    [ "$(grep -c . "$t/defines")" = 1 ] && echo arp-unchanged
+    # An unshare closes in dcvm's tables before libvirt swaps the VM's filter.
+    unset FAIL_UPDATE
+    registry_set b1 shared=0
+    : >"$t/log"
+    refresh_vm_filters >/dev/null 2>&1
+    ! grep -q '^add element [a-z]* dcvm shared ' "$t/nft" && grep -q 'filter="dcvm-private"' "$t/upd-b1--config" &&
+      awk '/^nft -f / && !u { n = 1 } /^virsh update-device .*-- b1 / { u = 1 } END { exit !(n && u) }' "$t/log" && echo unshare-nft-first
+    [ ! -e "$t/defines" ] && echo no-filter-defined
+    # setup_vm_isolation's first pass: the tables only, no NIC touched, and the next full run is not merged into it.
+    : >"$t/log"
+    rm -f "$t/nft"
+    cp "$t/state/run/locks/nic-filters.done" "$t/done.before"
+    refresh_vm_filters --table-only && [ -s "$t/nft" ] && ! grep -q '^virsh\|bridge dcvm cut' "$t/log" && cmp -s "$t/done.before" "$t/state/run/locks/nic-filters.done" && echo table-only
+    NFT_RC=1 refresh_vm_filters --table-only 2>/dev/null || echo table-only-failed
     : >"$t/log"
     LIST_FAIL=1 refresh_vm_filters 2>/dev/null
     ! grep -q '^nft -f' "$t/log" && echo no-nft-partial-list
   )
   # b1 fails too in the second run, but it is "gone" (dominfo fails): only a1, a2 and a3 count.
-  if [ "$(tr '\n' ' ' <<<"$r")" = "ok shared-arp upd-a1--config upd-a1--live upd-a2--config upd-a3--config upd-a3--live upd-b1--config  a1-peers a2-static b1-shared a1-relinked nft-first nft-loaded nft-file a3-cut-around-update a3-link-without-table a1-lease-no-relink a1-pin-kept a1-expired-pin-learns nft-failed still-updated done-kept nft-file-kept nft-warned refused-kept held-link-kept refused-cleared up-after-term cut-undone-after-term cut-undone-after-failure failed locked arp-unchanged no-nft-partial-list " ]; then
-    log_test "PASS" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only), updates saved and running NICs of every dcvm VM under one lock with the port cut off in dcvm's bridge table while libvirt swaps a running NIC's filter (the link down without the table; a link already down stays down; a failed or interrupted run undoes both), pins a running DHCP guest's first filter to its lease and keeps that pin while the lease lasts (it asks DHCP again only without a lease), and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)"
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok bridge-sets upd-a1--config upd-a1--live upd-a2--config upd-a3--config upd-a3--live upd-b1--config  a1-peers a2-static b1-shared a1-relinked nft-first nft-loaded nft-file a3-cut-around-update a3-link-without-table a1-lease-no-relink a1-pin-kept a1-expired-pin-learns nft-failed still-updated done-kept nft-file-kept nft-warned refused-kept held-link-kept refused-cleared up-after-term cut-undone-after-term cut-undone-after-failure failed locked unshare-nft-first no-filter-defined table-only table-only-failed no-nft-partial-list " ]; then
+    log_test "PASS" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only; sharing changes only them, never a filter libvirt would rebuild every port for), updates saved and running NICs of every dcvm VM under one lock with the port cut off in dcvm's bridge table while libvirt swaps a running NIC's filter (the link down without the table; a link already down stays down; a failed or interrupted run undoes both), pins a running DHCP guest's first filter to its lease and keeps that pin while the lease lasts (it asks DHCP again only without a lease), and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)"
   else
-    log_test "FAIL" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only), updates saved and running NICs of every dcvm VM under one lock with the port cut off in dcvm's bridge table while libvirt swaps a running NIC's filter (the link down without the table; a link already down stays down; a failed or interrupted run undoes both), pins a running DHCP guest's first filter to its lease and keeps that pin while the lease lasts (it asks DHCP again only without a lease), and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)" "$(tr '\n' ' ' <<<"$r")"
+    log_test "FAIL" "refresh_vm_filters loads dcvm's nftables tables first (from a full VM list only; sharing changes only them, never a filter libvirt would rebuild every port for), updates saved and running NICs of every dcvm VM under one lock with the port cut off in dcvm's bridge table while libvirt swaps a running NIC's filter (the link down without the table; a link already down stays down; a failed or interrupted run undoes both), pins a running DHCP guest's first filter to its lease and keeps that pin while the lease lasts (it asks DHCP again only without a lease), and fails when libvirt or nft refuses, keeping the refused batch root-only (#208)" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # stubs are called by setup_vm_isolation
+test_isolation_table_before_filters() {
+  local r
+  r=$(
+    use_iptables_backend() { :; }
+    isolation_missing() { :; }
+    bridge_filtering_on() { echo bridge; }
+    define_vm_filters() {
+      echo "define $*"
+      [ -z "${DEFINE_FAIL:-}" ]
+    }
+    nwfilter_retry() { echo "retry $*"; }
+    refresh_vm_filters() {
+      echo "refresh${1:+ $1}"
+      [ -z "${1:-}" ] || [ -z "${TABLE_FAIL:-}" ]
+    }
+    nft() { [ "$*" = "list table bridge dcvm" ] && [ -n "${TABLE:-}" ]; }
+    TABLE=1 setup_vm_isolation | paste -sd, -
+    setup_vm_isolation | paste -sd, -
+    TABLE=1 TABLE_FAIL=1 setup_vm_isolation | paste -sd, -
+    # A release candidate's dcvm-private may still refer to dcvm-shared-arp.
+    TABLE=1 DEFINE_FAIL=1 setup_vm_isolation | paste -sd, -
+  )
+  # A changed dcvm-private-arp lets unicast ARP through for arp_vm to judge, which a release candidate's table lacks.
+  if [ "$(tr '\n' ' ' <<<"$r")" = "bridge,refresh --table-only,define --retry,retry 3 nwfilter-undefine dcvm-shared-arp,refresh bridge,define --retry,retry 3 nwfilter-undefine dcvm-shared-arp,refresh bridge,refresh --table-only,define --retry,retry 3 nwfilter-undefine dcvm-shared-arp,refresh bridge,refresh --table-only,define --retry " ]; then
+    log_test "PASS" "setting up VM isolation over an existing table loads dcvm's new tables before it changes a filter, and undefines a release candidate's dcvm-shared-arp only once every filter is defined (#208)"
+  else
+    log_test "FAIL" "setting up VM isolation over an existing table loads dcvm's new tables before it changes a filter, and undefines a release candidate's dcvm-shared-arp only once every filter is defined (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
 }
 
 # shellcheck disable=SC2034,SC2317 # stubs are called by refresh_vm_filters
@@ -7969,7 +8070,7 @@ test_nwfilter_never_listed() {
     out=$(GONE=clean-traffic isolation_missing) && [ "$out" = libvirt-daemon-config-nwfilter ] && echo -n "package-named "
     out=$(HUNG=clean-traffic isolation_missing)
     [ $? = 1 ] && [ -z "$out" ] && echo -n "hung-status "
-    out=$(GONE='dcvm-mac dcvm-shared-arp' nwfilters_missing dcvm-private dcvm-shared dcvm-mac dcvm-shared-arp) && [ "$(echo $out)" = "dcvm-mac dcvm-shared-arp" ] && echo -n "names-missing "
+    out=$(GONE='dcvm-mac dcvm-hairpin' nwfilters_missing dcvm-private dcvm-shared dcvm-mac dcvm-hairpin) && [ "$(echo $out)" = "dcvm-mac dcvm-hairpin" ] && echo -n "names-missing "
     HUNG=dcvm-shared nwfilters_missing dcvm-private dcvm-shared dcvm-mac >/dev/null || echo -n "hung-stops "
     [ "$(sort -u "$t/timeout")" = "30 C" ] && echo -n "bounded "
     # Modular daemons: an idle virtnwfilterd, or one started less than 10 minutes ago, answers only once it applied every VM's filter again.
@@ -14107,9 +14208,11 @@ test_common_functions() {
   test_owner_records_follow_accounts
   test_virsh_options_before_dashes
   test_vm_filter_definitions
+  test_nwfilter_define_retry
   test_nic_filter_updates
   test_vm_isolation_ruleset
   test_refresh_vm_filters
+  test_isolation_table_before_filters
   test_refresh_vm_filters_own_vm_and_merge
   test_forward_ip_reservation
   test_bridge_netfilter_hook

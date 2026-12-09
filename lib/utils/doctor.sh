@@ -318,13 +318,14 @@ check_network() {
     report warn "DHCP leases" "$(plural "$stale" "stale lease") (MAC of no VM): --fix releases them"
   fi
 
-  local undefined="" bare="" missing gaps=0 cut="" tables="" hung=false unit=libvirtd
+  local undefined="" outdated="" bare="" missing gaps=0 cut="" tables="" hung=false unit=libvirtd
   while read -r vm; do
     [ -n "$vm" ] && [ -n "$(vm_network_macs "$vm" "$NETWORK_NAME")" ] || continue
     virsh dumpxml --inactive -- "$vm" 2>/dev/null | grep -qE "<filterref filter=['\"]dcvm-(private|shared)['\"]" || bare+="${bare:+, }$vm"
   done < <(virsh list --all --name 2>/dev/null)
   missing=$(isolation_missing) || hung=true
-  $hung || undefined=$(nwfilters_missing dcvm-private dcvm-shared dcvm-mac dcvm-shared-arp) || hung=true
+  $hung || undefined=$(nwfilters_missing dcvm-private dcvm-shared dcvm-mac) || hung=true
+  $hung || outdated=$(nwfilters_outdated)
   nwfilter_on_nftables || gaps=$(libvirt_rule_gaps)
   ! ports_left_cut || cut=1
   # libvirt_probe asked the QEMU driver, which still answers; --fix would wait forever on the filter driver.
@@ -336,7 +337,7 @@ check_network() {
   elif $FIX && fix_vm_isolation; then
     # Always re-derived with --fix: a filter can be there with parameters from before a change.
     report fixed "VM isolation" "VMs of different owners kept apart, no address spoofing${bare:+ (filters added to $bare)}"
-  elif [ -z "$bare" ] && [ "$gaps" = 0 ] && [ -z "$cut" ] && bridge_filtering_on && [ -z "$undefined" ] && vm_isolation_table_ok && ! nwfilter_on_nftables && ! libvirt_net_rules_missing; then
+  elif [ -z "$bare" ] && [ "$gaps" = 0 ] && [ -z "$cut" ] && bridge_filtering_on && [ -z "$undefined" ] && [ -z "$outdated" ] && vm_isolation_table_ok && ! nwfilter_on_nftables && ! libvirt_net_rules_missing; then
     report ok "VM isolation" "VMs of different owners kept apart, no address spoofing"
   elif nwfilter_on_nftables && nwfilter_pinned; then
     report fail "VM isolation" "libvirt still filters VMs with nftables, though $DCVM_NWFILTER_CONF says iptables: --fix restarts libvirt and deletes the tables it leaves behind ($(nwfilter_nft_tables | awk '{ printf "%snft delete table %s %s", (NR > 1 ? "; " : ""), $1, $2 }'))"
@@ -345,6 +346,8 @@ check_network() {
     report fail "VM isolation" "libvirt filters VMs with nftables, which dcvm's filters are not made for: set firewall_backend = \"iptables\" in $DCVM_NWFILTER_CONF and restart libvirt, then dcvm doctor --fix deletes the tables it leaves behind ($(nwfilter_nft_tables | awk '{ printf "%snft delete table %s %s", (NR > 1 ? "; " : ""), $1, $2 }'))"
   elif [ -n "$bare" ]; then
     report fail "VM isolation" "no owner filter on $bare: other users' VMs can reach them: --fix sets it up"
+  elif [ -n "$outdated" ]; then
+    report fail "VM isolation" "dcvm's filters from an earlier build left (${outdated//$'\n'/, }: libvirt failed while an update redefined them), so shares do not apply as set: --fix sets it up"
   elif [ "$gaps" != 0 ]; then
     ! command_exists nft || vm_isolation_table_ok || tables="dcvm's nftables tables (inet dcvm, bridge dcvm)"
     report fail "VM isolation" "libvirt's filter rules are missing on $(plural "$gaps" VM)${tables:+, and $tables too} (nftables.service or nft flush ruleset removed them): --fix ${tables:+loads the tables and }restarts libvirt"
@@ -422,13 +425,25 @@ detached_taps() {
   done < <(virsh list --uuid 2>/dev/null)
 }
 
+# Names only, as nwfilters_missing checks, pass a release candidate's filters left by a define that crashed libvirtd during an update.
+nwfilters_outdated() {
+  local limit xml
+  limit=$(nwfilter_call_limit)
+  xml=$(LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-private-arp 2>/dev/null) && ! grep -qE "dstmacaddr=['\"]\\\$MAC['\"]" <<<"$xml" && echo dcvm-private-arp
+  xml=$(LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-private 2>/dev/null) && grep -qE "<filterref filter=['\"]dcvm-shared-arp['\"]" <<<"$xml" && echo dcvm-private
+  LC_ALL=C timeout "$limit" virsh nwfilter-dumpxml -- dcvm-shared-arp >/dev/null 2>&1 && echo dcvm-shared-arp
+  return 0
+}
+
 # libvirt's filter rebuilds leave gaps that only dcvm's own tables close.
+# A release candidate's bridge table has no arp_vm, which judges the unicast ARP dcvm-private-arp lets through.
 vm_isolation_table_ok() {
-  local fwd
+  local fwd br
   fwd=$(nft list chain inet dcvm forward 2>/dev/null)
+  br=$(nft list chain bridge dcvm forward 2>/dev/null)
   grep -qF "oifname \"$BRIDGE_NAME\" jump vm_to_vm" <<<"$fwd" && grep -qF "oifname != \"$BRIDGE_NAME\" jump from_vm" <<<"$fwd" &&
-    nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && nft list chain bridge dcvm forward 2>/dev/null | grep -qw drop &&
-    nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"$BRIDGE_NAME\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
+    nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && grep -qw drop <<<"$br" && grep -qF 'jump arp_vm' <<<"$br" &&
+    nft list chain bridge dcvm arp_vm 2>/dev/null | grep -qw drop && nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"$BRIDGE_NAME\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
 }
 
 # The sets as the kernel holds them, as one changed by hand differs from the saved file; nft prints /32 CIDRs without the suffix, so those rules come from the file.
