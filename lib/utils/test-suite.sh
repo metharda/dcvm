@@ -12452,6 +12452,279 @@ PY
   rm -rf "$t"
 }
 
+test_egress_normalize_parity() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "egress values read alike by the server and Bash (python3 not installed)"
+    return
+  fi
+  local t v a b out sh="" within="" pairs
+  t=$(mktemp -d)
+  printf '%s\n' open none 1.2.3.4 10.0.0.0/8,1.2.3.4 10.0.0.0/25,10.0.0.128/25 10.1.0.0/16,10.0.0.0/8 0.0.0.0/0 10.0.0.1/8 \
+    010.0.0.0/8 1.2.3.4/08 1.2.3.256 1.2.3.4/33 ::1 "" , 1.2.3.4, open,none " 1.2.3.4" OPEN 255.255.255.255/32 \
+    "$(printf '10.0.%s.0/24,' $(seq 0 31) | sed 's/,$//')" "$(printf '10.0.%s.0/24,' $(seq 0 32) | sed 's/,$//')" >"$t/values"
+  while IFS= read -r v; do
+    sh+="[$v]=$(egress_normalize "$v" 2>/dev/null || echo REFUSED)"$'\n'
+  done <"$t/values"
+  pairs=$'none open\nopen open\nopen none\nnone none\n1.2.3.4/32 none\n10.1.0.0/16 10.0.0.0/8\n10.0.0.0/8 10.1.0.0/16\n1.1.1.1/32,10.2.0.0/16 1.1.1.0/24,10.0.0.0/8\n1.1.1.1/32,8.8.8.8/32 1.1.1.0/24,10.0.0.0/8\nopen 10.0.0.0/8'
+  while read -r a b; do
+    within+="$a<$b=$(egress_within "$a" "$b" && echo yes || echo no) "
+  done <<<"$pairs"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server/dcvm-server.py" "$t/values" "$pairs" 2>&1 <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("srv", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+for v in open(sys.argv[2]).read().split("\n")[:-1]:
+    print("[%s]=%s" % (v, s.egress_value(v) or "REFUSED"))
+print(" ".join("%s<%s=%s" % (a, b, "yes" if s.egress_within(a, b) else "no") for a, b in (p.split(" ") for p in sys.argv[3].split("\n"))) + " ")
+PY
+  )
+  if [ "$out" = "$sh$within" ] && grep -qxF '[10.0.0.0/8,1.2.3.4]=1.2.3.4/32,10.0.0.0/8' <<<"$out" && grep -qxF '[0.0.0.0/0]=REFUSED' <<<"$out" &&
+    [[ "$within" == *"1.1.1.1/32,10.2.0.0/16<1.1.1.0/24,10.0.0.0/8=yes 1.1.1.1/32,8.8.8.8/32<1.1.1.0/24,10.0.0.0/8=no "* ]]; then
+    log_test "PASS" "the server and Bash normalize egress values alike (collapsed, sorted; /0, host bits, leading zeros, IPv6, 33 entries refused) and agree on what lies within a cap (#262)"
+  else
+    log_test "FAIL" "the server and Bash normalize egress values alike (collapsed, sorted; /0, host bits, leading zeros, IPv6, 33 entries refused) and agree on what lies within a cap (#262)" "$(diff <(echo "$sh$within") <(echo "$out") | tr '\n' '|' | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+test_egress_server_policy() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "server: egress policy (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  echo 4242 >"$t/base/backups/web-20260101_120000/owner"
+  printf 'owner_uid=4242\nowner=u\n' >"$t/h/vms/web"
+  printf 'owner_uid=4242\nowner=u\nexpires=1\n' >"$t/h/vms/old"
+  printf 'owner_uid=9999\nowner=x\n' >"$t/h/vms/theirs"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+s.vm_exists = lambda vm: vm in ("web", "old", "theirs")
+s.domain_known = lambda vm: vm in ("web", "old", "theirs")
+ran = []
+s.run_module = lambda ctx, _c, argv, *_a: ran.append(argv) or 0
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def du(*argv):
+    ctx = user()
+    try:
+        return "%s %s" % (s.decide_user(ctx, list(argv)), "mut" if ctx.get("mutating") and ctx.get("vm") == argv[1] else "ro")
+    except s.Denied as e:
+        return e.code
+def pc(*a):
+    ctx = user()
+    try:
+        return "%s %s" % (s.parse_create(ctx, list(a), False), (ctx.get("env") or {}).get("DCVM_EGRESS_CAP"))
+    except s.Denied as e:
+        return e.code
+def limits(text):
+    with open(s.LIMITS, "w") as f:
+        f.write(text)
+ok = []
+if du("egress", "web") == "['egress', 'web'] ro" and du("egress", "web", "--json") == "['egress', 'web', '--json'] ro" and \
+        du("egress", "web", "10.0.0.0/8,1.2.3.4", "--json") == "['egress', 'web', '1.2.3.4/32,10.0.0.0/8', '--json'] mut" and \
+        du("egress", "web", "open") == "['egress', 'web', 'open'] mut" and pc("xvm", "-f", "--egress=1.2.3.4") == "['xvm', '-f', '--egress', '1.2.3.4/32'] None" and \
+        pc("xvm", "-f") == "['xvm', '-f'] None":
+    ok.append("open")
+if du("egress", "theirs") == "not-found" and du("egress", "theirs", "none") == "not-found" and du("egress", "ghost", "--json") == "not-found" and \
+        all(du(*a) == "invalid-argument" for a in (["egress"], ["egress", "web", "0.0.0.0/0"], ["egress", "web", "010.0.0.0/8"], ["egress", "web", "::1"],
+                                                   ["egress", "web", "none", "x"], ["egress", "web", "--force"], ["egress", "a;id"],
+                                                   ["egress", "web", "1.2.3.4;flush ruleset"])) and \
+        pc("xvm", "--egress", "1.2.3.0/16") == "invalid-argument" and pc("xvm", "--egress") == "invalid-argument":
+    ok.append("refused")
+limits("egress=10.0.0.0/8\nuser.u.egress=none\nuser.bob.egress=junk\n")
+if s.limits_for("u")["egress"] == "none" and s.limits_for("bob")["egress"] == "10.0.0.0/8" and s.limits_for("alice")["egress"] == "10.0.0.0/8" and \
+        du("egress", "web", "open") == "quota-exceeded" and du("egress", "web", "1.2.3.4") == "quota-exceeded" and \
+        du("egress", "web", "none") == "['egress', 'web', 'none'] mut" and pc("xvm", "-f") == "['xvm', '-f'] none" and \
+        pc("xvm", "--egress", "open") == "quota-exceeded" and pc("xvm", "--egress", "none") == "['xvm', '--egress', 'none'] None":
+    ok.append("cap")
+limits("egress=10.0.0.0/8\n")
+if du("egress", "web", "10.1.0.0/16") == "['egress', 'web', '10.1.0.0/16'] mut" and du("egress", "web", "10.0.0.0/7") == "quota-exceeded" and \
+        pc("xvm", "--egress", "10.2.0.0/16,10.3.0.0/16") == "['xvm', '--egress', '10.2.0.0/15'] None":
+    ok.append("cidr-cap")
+ctx = user()
+argv = ["backup", "restore", "web", "latest", "copy"]
+if s.decide_user(ctx, argv) and ctx["env"].get("DCVM_EGRESS_CAP") == "10.0.0.0/8":
+    ok.append("restore-cap")
+ctx = user()
+try:
+    s.execute(ctx, None, s.decide_user(ctx, ["egress", "old", "none"]), {"argv": ["egress", "old", "none"]}, {})
+    expired = "ran"
+except s.Denied as e:
+    expired = e.code
+ctx = user()
+argv = s.decide_user(ctx, ["egress", "web", "none"])
+s.execute(ctx, None, argv, {"argv": ["egress", "web", "none"]}, {})
+if expired == "denied" and ran == [["egress", "web", "none"]]:
+    ok.append("expired-denied")
+if s.admin_vms(["egress", "web", "none", "--json"]) == ["web"] and s.admin_vms(["egress", "web", "--json"]) == [] and \
+        "egress" in s.COMMANDS and "egress" in s.USAGE and "--egress" in s.VALUE_OPTS and s.first_name(["--egress", "none", "vm1"]) == "vm1":
+    ok.append("admin")
+print(" ".join(ok))
+PY
+  )
+  if [ "$out" = "open refused cap cidr-cap restore-cap expired-denied admin" ]; then
+    log_test "PASS" "server: users show and set the egress of their own VMs (another's is not-found), values checked and normalized, limits.conf egress caps --egress, dcvm egress and restores and is the default; an expired VM is denied; admins lock the VM (#262)"
+  else
+    log_test "FAIL" "server: users show and set the egress of their own VMs (another's is not-found), values checked and normalized, limits.conf egress caps --egress, dcvm egress and restores and is the default; an expired VM is denied; admins lock the VM (#262)" "$(tr '\n' '|' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs
+test_egress_command() {
+  local t r="" out first
+  t=$(mktemp -d)
+  out=$(
+    # The calls share one shell, which keeps holding the lock a set took.
+    DCVM_STATE_DIR="$t" DCVM_ISOLATION_NFT="$t/isolation.nft" DCVM_VM_LOCKS=web
+    unset DCVM_CALLER_ROLE
+    eval "$(sed -n '/^no_such_vm()/,/^}/p; /^vm_egress()/,/^}/p' "$SCRIPT_DIR/../core/access.sh")"
+    check_vm_exists() { [ "$1" != ghost ]; }
+    is_vm_in_network() { :; }
+    virsh() { :; }
+    refresh_vm_filters() { echo "refresh $1 $(registry_get "$1" egress)" >>"$t/calls" && [ -z "${REFRESH_FAILS:-}" ]; }
+    vm_egress web "" --json
+    vm_egress web "10.0.0.0/8,1.2.3.4" --json
+    registry_get web owner
+    vm_egress web none 2>&1 | grep -c "web's egress is none"
+    vm_egress web "" --json
+    (vm_egress web 0.0.0.0/0 >/dev/null 2>&1) || echo "bad $?"
+    (REFRESH_FAILS=1 vm_egress web open >/dev/null 2>&1) || echo "refresh-failed $? $(registry_get web egress)"
+    : >"$t/isolation.nft.failed"
+    (vm_egress web none >/dev/null 2>&1) || echo "nft-refused $? $(registry_get web egress)"
+    (vm_egress ghost none >/dev/null 2>&1) || echo "ghost $?"
+  )
+  [ "$(sed -n 1,3p <<<"$out" | tr '\n' ' ')" = '{"api":1,"name":"web","egress":"open"} {"api":1,"name":"web","egress":"1.2.3.4/32,10.0.0.0/8"} root ' ] && r+="set "
+  [ "$(sed -n 4,5p <<<"$out" | tr '\n' ' ')" = '1 {"api":1,"name":"web","egress":"none"} ' ] && r+="show "
+  [ "$(sed -n 6,9p <<<"$out" | tr '\n' '|')" = "bad 2|refresh-failed 1 open|nft-refused 1 none|ghost 1|" ] && r+="refused "
+  [ "$(head -3 "$t/calls" 2>/dev/null | tr '\n' '|')" = "refresh web 1.2.3.4/32,10.0.0.0/8|refresh web none|refresh web open|" ] && r+="refresh "
+  first=$out
+  out=$(
+    dm() { (eval "$(sed -n '/^command_name()/,/^}/p; /^main()/,/^}/p' "$SCRIPT_DIR/../../dcvm")" && route_command() { echo "ran $*"; } && main "$@") 2>/dev/null; }
+    dm egress web none --json
+    "$SCRIPT_DIR/../../dcvm" version --json 2>/dev/null
+    grep -c '^  info | wait | .* | egress | .*)$' "$SCRIPT_DIR/../../dcvm"
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    _dcvm_vm_list() { echo web; }
+    COMP_WORDS=(dcvm egress web n) COMP_CWORD=3
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+    _dcvm_commands
+  )
+  [ "$(sed -n 1p <<<"$out")" = "ran egress web none --json" ] && sed -n 2p <<<"$out" | grep -q '"extensions":\[.*"egress"' && [ "$(sed -n 3p <<<"$out")" = 1 ] &&
+    [ "$(sed -n 4p <<<"$out")" = none ] && tail -1 <<<"$out" | tr ' ' '\n' | grep -qx egress && r+="routed "
+  if [ "$r" = "set show refused refresh routed " ]; then
+    log_test "PASS" "dcvm egress shows and sets a VM's egress (normalized, --json), applies it through the filter refresh, and exits 1 keeping the setting when that or nft fails; routed, an extension and completed (#262)"
+  else
+    log_test "FAIL" "dcvm egress shows and sets a VM's egress (normalized, --json), applies it through the filter refresh, and exits 1 keeping the setting when that or nft fails; routed, an extension and completed (#262)" "$r; $(tr '\n' '|' <<<"$first|$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2317 # globals read by the create code; stubs
+test_create_spec_unchanged() {
+  local r="" out block iso_block
+  block=$(awk '/FLAG_EGRESS=\$\(egress_normalize/ { f = 1 } f { print } f && /tailscale-authkey needs/ { t = 1 } t && /^  fi$/ { exit }' "$SCRIPT_DIR/../core/create-vm.sh")
+  iso_block=$(awk '/EGRESS_FLAG=\$\(egress_normalize/ { f = 1 } f { print } f && /EGRESS=none$/ { exit }' "$SCRIPT_DIR/../core/custom-iso.sh")
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    DEFAULT_OS=4 DEFAULT_CPUS=2 DEFAULT_MEMORY=2048 DEFAULT_DISK_SIZE=30G VM_NAMES=(x)
+    create_spec 0
+    echo
+    FLAG_EGRESS=1.2.3.4/32,10.0.0.0/8 create_spec 0
+    echo
+    source "$SCRIPT_DIR/../core/custom-iso.sh" >/dev/null 2>&1
+    DCVM_ISO_BYTES=5 iso_spec
+    echo
+    EGRESS_FLAG=none DCVM_ISO_BYTES=5 iso_spec
+    echo
+  )
+  [ "$(sed -n 1p <<<"$out")" = "os=4 cpus=2 memory_mb=2048 disk=30G ip= user= packages= root=on ssh_key=on graphics= uefi=false ttl= shared=false" ] &&
+    [ "$(sed -n 2p <<<"$out")" = "os=4 cpus=2 memory_mb=2048 disk=30G ip= user= packages= root=on ssh_key=on graphics= uefi=false ttl= shared=false egress=1.2.3.4/32,10.0.0.0/8" ] &&
+    [[ "$(sed -n 3p <<<"$out")" == iso=5*" shared=false" ]] && [[ "$(sed -n 4p <<<"$out")" == iso=5*" shared=false egress=none" ]] && r+="spec "
+  out=$(
+    eg() { (FLAG_EGRESS=$1 DCVM_CALLER_ROLE=$2 DCVM_EGRESS_CAP=$3 FLAG_TAILSCALE_AUTHKEY=$4 && eval "$block" && echo "$EGRESS") 2>/dev/null || echo "exit $?"; }
+    eg "" user none
+    eg "" user ""
+    eg "10.0.0.0/8,1.2.3.4" user none
+    eg "" root none
+    eg "" user "junk"
+    eg "0.0.0.0/0" root ""
+    eg "" user none tskey-abc
+    eg "" admin "" tskey-abc
+    eg() { (EGRESS_FLAG=$1 DCVM_CALLER_ROLE=$2 DCVM_EGRESS_CAP=$3 && eval "$iso_block" && echo "$EGRESS") 2>/dev/null || echo "exit $?"; }
+    eg "" user 10.0.0.0/8
+    eg "1.2.3.4" admin none
+    eg "x" user ""
+  )
+  [ "$(tr '\n' '|' <<<"$out")" = "none|open|1.2.3.4/32,10.0.0.0/8|open|none|exit 2|exit 2|open|10.0.0.0/8|1.2.3.4/32|exit 2|" ] && r+="egress "
+  # Recorded before the refresh that loads the VM's rules: until then the VM sits on dcvm-new, which drops everything.
+  awk '/registry_set "\$VM_NAME" "egress=\$EGRESS"/ { e = NR } /refresh_vm_filters "\$VM_NAME"/ && e && !d { d = NR } END { exit !(e && d > e) }' "$SCRIPT_DIR/../core/create-vm.sh" &&
+    awk '/registry_set "\$VM_NAME" "egress=\$EGRESS"/ { e = NR } /refresh_vm_filters "\$VM_NAME"/ && e && !d { d = NR } END { exit !(e && d > e) }' "$SCRIPT_DIR/../core/custom-iso.sh" && r+="recorded "
+  if [ "$r" = "spec egress recorded " ]; then
+    log_test "PASS" "create and create-iso specs gain egress= only when --egress is given, so older VMs still match their retry; a user's VM without --egress gets the limits.conf egress, root's and admins' open; a bad --egress or a Tailscale key with a limited egress exits 2 (#262)"
+  else
+    log_test "FAIL" "create and create-iso specs gain egress= only when --egress is given, so older VMs still match their retry; a user's VM without --egress gets the limits.conf egress, root's and admins' open; a bad --egress or a Tailscale key with a limited egress exits 2 (#262)" "$r; $(tr '\n' '|' <<<"$out" | cut -c1-300)"
+  fi
+}
+
+# shellcheck disable=SC2034,SC2317 # globals read by the backup code; stubs
+test_backup_egress_clamp() {
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/state/vms" "$t/backups/a-1" "$t/backups/b-1" "$t/backups/c-1" "$t/backups/d-1" "$t/pkg" "$t/imp"
+  echo 1.2.3.4/32 >"$t/backups/a-1/egress"
+  echo open >"$t/backups/b-1/egress"
+  echo junk >"$t/backups/d-1/egress"
+  out=$(
+    eval "$(sed -n '/^restored_egress()/,/^}/p; /^write_backup_files()/,/^}/p' "$SCRIPT_DIR/../storage/backup.sh")"
+    BACKUP_DIR="$t/backups"
+    re() { DCVM_CALLER_ROLE=$1 DCVM_EGRESS_CAP=$2 restored_egress "$t/backups/$3"; }
+    echo "$(re user "" a-1) $(re user "" c-1) $(re user none a-1) $(re user none c-1) $(re user 1.2.3.0/24 a-1) $(re user 10.0.0.0/8 a-1)"
+    echo "$(re user 10.0.0.0/8 b-1) $(re user 10.0.0.0/8 c-1) $(re user "" d-1) $(re admin none a-1) $(re root "" c-1) $(re user none "")"
+    DCVM_STATE_DIR="$t/state" COMPRESSION_ENABLED=false DATE=20260101_120000
+    registry_set web egress=none
+    ui_run() { "${@:2}"; }
+    ui_step() { :; }
+    log() { :; }
+    get_file_size() { :; }
+    write_base_record() { :; }
+    vm_login() { echo u; }
+    virsh() { echo '<domain/>'; }
+    : >"$t/disk"
+    write_backup_files web "$t/disk" "$t/backups/web-new" >/dev/null && cat "$t/backups/web-new/egress"
+    line=$(grep -F '"$workdir/egress" ]' "$SCRIPT_DIR/../storage/backup.sh")
+    for v in "10.0.0.0/8,1.2.3.4" "junk" ""; do
+      rm -rf "$t/imp" "$t/pkg" && mkdir "$t/imp" "$t/pkg"
+      [ -z "$v" ] || echo "$v" >"$t/pkg/egress"
+      (workdir="$t/pkg" backup_folder="$t/imp" && eval "$line")
+      cat "$t/imp/egress" 2>/dev/null || echo absent
+    done
+  )
+  [ "$(sed -n 1p <<<"$out")" = "1.2.3.4/32 open none none 1.2.3.4/32 10.0.0.0/8" ] && r+="clamp "
+  [ "$(sed -n 2p <<<"$out")" = "10.0.0.0/8 10.0.0.0/8 none 1.2.3.4/32 open none" ] && r+="defaults "
+  [ "$(sed -n 3p <<<"$out")" = none ] && r+="recorded "
+  [ "$(sed -n 4,6p <<<"$out" | tr '\n' ' ')" = "1.2.3.4/32,10.0.0.0/8 none absent " ] && r+="import "
+  grep -q '\[ "\$vm_exists" = true \] || registry_set "\$vm_name" "egress=\$(restored_egress' "$SCRIPT_DIR/../storage/backup.sh" && r+="new-only "
+  if [ "$r" = "clamp defaults recorded import new-only " ]; then
+    log_test "PASS" "backups record the VM's egress; a VM restored as new gets it within the user's limits.conf egress (or that cap without a record, open for root and admins), an in-place restore keeps its own, and an imported archive's value is checked (junk is none) (#262)"
+  else
+    log_test "FAIL" "backups record the VM's egress; a VM restored as new gets it within the user's limits.conf egress (or that cap without a record, open for root and admins), an in-place restore keeps its own, and an imported archive's value is checked (junk is none) (#262)" "$r; $(tr '\n' '|' <<<"$out" | cut -c1-300)"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC1091 # stubs; globals are read by fix-lock.sh
 test_fix_lock_config_and_own_lock() {
   local t r="" out d
@@ -13760,6 +14033,11 @@ test_common_functions() {
   test_quota_reads_and_export_target
   test_default_ttl
   test_host_reserves
+  test_egress_normalize_parity
+  test_egress_server_policy
+  test_egress_command
+  test_create_spec_unchanged
+  test_backup_egress_clamp
   test_fix_lock_config_and_own_lock
   test_port_mappings_save_failure
   test_create_undo_and_name_lock

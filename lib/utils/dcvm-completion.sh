@@ -22,6 +22,7 @@ _dcvm_commands() {
     share
     unshare
     ttl
+    egress
     network
     backup
     restore
@@ -153,6 +154,11 @@ _dcvm_completion() {
   ttl)
     [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "$(_dcvm_vm_list)" -- "$cur"))
     [[ ${COMP_CWORD} -eq 3 ]] && COMPREPLY=($(compgen -W "1h 1d off --json" -- "$cur"))
+    ;;
+
+  egress)
+    [[ ${COMP_CWORD} -eq 2 ]] && COMPREPLY=($(compgen -W "$(_dcvm_vm_list)" -- "$cur"))
+    [[ ${COMP_CWORD} -eq 3 ]] && COMPREPLY=($(compgen -W "open none --json" -- "$cur"))
     ;;
 
   wait)

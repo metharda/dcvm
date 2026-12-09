@@ -64,11 +64,22 @@ remove_vm_filters() {
   return $rc
 }
 
+# Versions before 1.0 have no egress chain: these VMs may connect anywhere again.
+warn_egress_lost() {
+  local f n=0
+  for f in "${DCVM_STATE_DIR:-/var/lib/dcvm}"/vms/*; do
+    [ -f "$f" ] && [[ "${f##*/}" != *.* ]] || continue
+    [ "$(vm_egress_policy "${f##*/}")" = open ] || n=$((n + 1))
+  done
+  [ "$n" -eq 0 ] || print_warning "$(plural "$n" VM) had an egress limit, which the older version drops: they may connect anywhere again"
+}
+
 require_root
 
 remove_units || exit 1
 if [ -f /etc/dcvm-install.conf ]; then
   load_dcvm_config
+  warn_egress_lost
   if ! remove_isolation_tables; then
     print_error "Could not delete dcvm's nftables tables: nft delete table inet dcvm; nft delete table bridge dcvm"
     exit 1

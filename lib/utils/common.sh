@@ -1929,6 +1929,27 @@ vm_egress_policy() {
   egress_normalize "${e:-open}" 2>/dev/null || echo none
 }
 
+egress_text() {
+  case "$1" in
+  open) echo "open: it may connect anywhere" ;;
+  none) echo "none: nothing past this host" ;;
+  *) echo "past this host only to $1" ;;
+  esac
+}
+
+# The server's egress_within, on normalized values: open caps nothing, none fits any cap, and each CIDR must lie inside one of the cap's.
+egress_within() {
+  case "$2:$1" in
+  open:* | *:none) return 0 ;;
+  none:* | *:open) return 1 ;;
+  esac
+  python3 -I -S -c '
+import ipaddress, sys
+caps = [ipaddress.IPv4Network(c) for c in sys.argv[2].split(",")]
+sys.exit(0 if all(any(ipaddress.IPv4Network(v).subnet_of(c) for c in caps) for v in sys.argv[1].split(",")) else 1)
+' "$1" "$2" 2>/dev/null
+}
+
 # "<set or rule> <mac>" for each MAC in the lan/nfs/egress sets and CIDR rules of the ruleset on stdin, for doctor to compare.
 nft_policy_pairs() {
   awk '/^add element inet dcvm (host_open|nfs_ok|egress_open) \{/ { s = $5; sub(/^[^{]*\{ */, ""); sub(/ *\}$/, ""); n = split($0, m, / *, */); for (i = 1; i <= n; i++) print s, m[i] }

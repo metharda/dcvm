@@ -6,7 +6,7 @@ SSH and delete it, without root. Your account must be in the `dcvm` group
 
 ## Test something in a fresh VM
 
-    dcvm create vm1 -o 4 --ttl 2h --wait --json     # stdout: {"api","name","state","ip","user","expires","ready","display_password","created"}
+    dcvm create vm1 -o 4 --ttl 2h --wait --json     # stdout: {"api","name","state","ip","user","expires","egress","ready","display_password","created"}
     dcvm cp ./project vm1:/home/ubuntu/project
     dcvm exec vm1 -- 'cd project && make test'      # exits with the command's status
     dcvm delete vm1 --yes
@@ -73,14 +73,14 @@ to 30 minutes for SSH. The JSON adds `"display"` (e.g. `vnc://127.0.0.1:1`) and
 ## Read state as JSON
 
     dcvm list --json          # [{"api","name","owner","state","ip","vcpus","memory_mb"}]
-    dcvm info vm1 --json      # adds "user", "protected", "expires", "created", "shared", "readiness"
+    dcvm info vm1 --json      # adds "user", "protected", "expires", "created", "shared", "egress", "readiness"
     dcvm whoami --json
     dcvm version --json       # {"api","version","extensions"}: check "extensions" for a feature
 
 Every JSON object has `"api": 1`. A `--json` command that fails prints
 `{"api":1,"error":{"code":"not-found","message":"..."}}` on stdout instead.
-Only `create`, `create-iso`, `list`, `info`, `wait`, `delete`, `ttl`, `whoami`
-and `version` print JSON; any other command refuses `--json` (exit 2,
+Only `create`, `create-iso`, `list`, `info`, `wait`, `delete`, `ttl`, `egress`,
+`whoami` and `version` print JSON; any other command refuses `--json` (exit 2,
 `invalid-argument`) and runs nothing.
 
 ## Other commands you may use on your own VMs
@@ -93,7 +93,7 @@ VMs may connect to it; by default only your own VMs reach each other), network p
 other machines, not from this host itself, since the forwarding rules only
 see connections arriving from outside; here use `dcvm exec`/`ssh` or the
 VM's IP), network vnc enable|disable|status (VNC with a
-password), fix-lock. `backup list` prints backup IDs for people only; its
+password), egress, fix-lock. `backup list` prints backup IDs for people only; its
 STABLE ID (`YYYYMMDD_HHMMSS`) doesn't change when other backups are deleted.
 A `--json` form comes in 1.1.
 
@@ -132,7 +132,18 @@ VM you create or restore without `--ttl` may get a TTL anyway (`default_ttl`):
 also be refused with `quota-exceeded` when the host keeps memory or disk free
 for itself (`reserve_memory_mb`, `reserve_disk_gb`). An admin may also have closed your VMs off from the host's services and private
 networks (`lan=no`: DHCP, DNS and ping to 10.10.10.1 still work) and from the
-NFS share (`nfs=no`). You see and change only your own VMs and backups. `delete`, and `backup restore` over
+NFS share (`nfs=no`).
+
+Where a VM may connect past the host is its egress: `open` (anywhere, the
+default), `none` (nothing past the host; DHCP, DNS and ping to 10.10.10.1
+still work) or IPv4 networks such as `1.1.1.1,10.20.0.0/16`. Set it with
+`create --egress` or later with `dcvm egress vm1 none` (`--json` gives
+`{"name","egress"}`; it applies at once, also to running connections). An
+admin may cap it (`egress` in limits.conf): without `--egress` your VMs get
+the cap, and wider values are refused with `quota-exceeded`. A limited VM
+can't install packages from the internet: create it `--egress open --wait`,
+`dcvm wait` for its setup, then `dcvm egress vm1 none`. `--tailscale-authkey`
+needs `open`. You see and change only your own VMs and backups. `delete`, and `backup restore` over
 an existing VM, need `--yes` without a terminal; without it they exit 2
 (`invalid-argument`) and change nothing. Admins (`dcvm-admin`) can do
 everything.

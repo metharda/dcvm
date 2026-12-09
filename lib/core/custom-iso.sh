@@ -19,6 +19,7 @@ UEFI=false
 JSON=false
 WAIT=false
 SHARED=false
+EGRESS_FLAG=""
 
 show_usage() {
   ui_help <<EOF
@@ -41,6 +42,7 @@ Options:
   -u, --username <name>        Login user the installed OS has, for dcvm ssh/exec/cp
   --copy-iso                   Copy the ISO next to the VM's disk (root only; a user's ISO is always copied)
   --ttl <90m|2h|3d>            Delete the VM after this long
+  --egress <open|none|CIDRs>   Where it may connect past this host: anywhere (default), nowhere, or these IPv4 networks
   --wait                       Return once SSH answers (up to 30 minutes)
   --json                       Print the result as JSON on stdout
   -f, --force                  No questions: 2048 MB, 2 vCPUs, 20G disk unless given
@@ -131,6 +133,10 @@ parse_args() {
       ;;
     --ttl)
       TTL="$2"
+      shift 2 || need_value "$1"
+      ;;
+    --egress)
+      EGRESS_FLAG="$2"
       shift 2 || need_value "$1"
       ;;
     -k | --packages | --enable-root | --disable-root | --with-ssh-key | --without-ssh-key | -p | --password | -r | --root-password | --tailscale-authkey)
@@ -253,9 +259,11 @@ interactive_prompt_static_ip() {
 # The ISO by size, not contents: the service passes only the size when it doesn't stage the file again.
 iso_spec() {
   local disk=${DISK_SIZE:-20G}
-  printf 'iso=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s graphics=%s boot=%s os_variant=%s copy_iso=%s uefi=%s ttl=%s shared=%s' \
+  # egress only when given, so a VM made before it existed still matches its retry.
+  printf 'iso=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s graphics=%s boot=%s os_variant=%s copy_iso=%s uefi=%s ttl=%s shared=%s%s' \
     "${DCVM_ISO_BYTES:-$(stat -Lc %s -- "$ISO_PATH" 2>/dev/null)}" "${CPUS:-2}" "${MEMORY:-2048}" "${disk^^}" \
-    "$STATIC_IP" "$LOGIN_USER" "${GRAPHICS:-vnc}" "${BOOT_ORDER:-hd,cdrom}" "$OS_VARIANT" "${COPY_ISO:-false}" "$UEFI" "${TTL:-}" "$SHARED"
+    "$STATIC_IP" "$LOGIN_USER" "${GRAPHICS:-vnc}" "${BOOT_ORDER:-hd,cdrom}" "$OS_VARIANT" "${COPY_ISO:-false}" "$UEFI" "${TTL:-}" "$SHARED" \
+    "${EGRESS_FLAG:+ egress=$EGRESS_FLAG}"
 }
 
 answer_if_exists() {
@@ -500,6 +508,7 @@ run_virt_install() {
   virsh autostart "$VM_NAME" >/dev/null 2>&1 || true
   register_vm "$VM_NAME" "source=iso" "user=$LOGIN_USER" "cpus=$CPUS" "memory_mb=$MEMORY" "disk_gb=$(size_gb "$DISK_SIZE")" \
     "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" "shared=$([ "$SHARED" = true ] && echo 1 || echo 0)" "spec=${ISO_SPEC:-}"
+  registry_set "$VM_NAME" "egress=$EGRESS"
   refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
   ui_step ok "VM" "defined and booting the ISO"
   [ -n "${VNC_PW:-}" ] && ui_step ok "${GRAPHICS^^}" "password $VNC_PW (dcvm network vnc status $VM_NAME shows it again)"
@@ -562,9 +571,9 @@ print_result() {
   [ -n "$ip" ] || ip=$(get_vm_ip "$VM_NAME")
   valid_vm_ip "$ip" || ip=""
   [ "$GRAPHICS" = none ] || display=$(virsh domdisplay "$VM_NAME" 2>/dev/null | head -1)
-  printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":%s,"expires":%s,"ready":%s,"display":%s,"display_password":%s,"created":%s}\n' \
+  printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":%s,"expires":%s,"egress":%s,"ready":%s,"display":%s,"display_password":%s,"created":%s}\n' \
     "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" "$([ -n "$ip" ] && echo "\"$ip\"" || echo null)" \
-    "$([ -n "$LOGIN_USER" ] && echo "\"$LOGIN_USER\"" || echo null)" "$(registry_get "$VM_NAME" expires | grep . || echo null)" \
+    "$([ -n "$LOGIN_USER" ] && echo "\"$LOGIN_USER\"" || echo null)" "$(registry_get "$VM_NAME" expires | grep . || echo null)" "$(json_str "$(vm_egress_policy "$VM_NAME")")" \
     "$ready" "$([ -n "$display" ] && echo "\"$display\"" || echo null)" "$([ -n "${VNC_PW:-}" ] && echo "\"$VNC_PW\"" || echo null)" "${VM_CREATED:-true}" >&3
   [ "$ready" != false ]
 }
@@ -591,6 +600,12 @@ main() {
   fi
   # Not in TTL: the spec records only what the caller typed, so a changed default_ttl never makes a retry differ.
   [ -n "${TTL:-}" ] || [ "$(caller_role)" != user ] || [ -z "${DCVM_DEFAULT_TTL:-}" ] || TTL_SECONDS=$(ttl_seconds "$DCVM_DEFAULT_TTL") || TTL_SECONDS=""
+  if [ -n "${EGRESS_FLAG:-}" ] && ! EGRESS_FLAG=$(egress_normalize "$EGRESS_FLAG" 2>/dev/null); then
+    die invalid-argument "--egress must be open, none, or IPv4 addresses or CIDRs separated by commas (at most 32, no /0, no host bits)"
+  fi
+  # Without --egress a user's VM gets the limits.conf egress the service passes.
+  EGRESS=${EGRESS_FLAG:-open}
+  [ -n "${EGRESS_FLAG:-}" ] || [ "$(caller_role)" != user ] || EGRESS=$(egress_normalize "${DCVM_EGRESS_CAP:-open}" 2>/dev/null) || EGRESS=none
   [ "${DCVM_ORIGIN:-terminal}" = agent ] && [ ! -t 0 ] && FORCE_MODE=true
   [ "$JSON" = true ] && exec 3>&1 1>&2
 

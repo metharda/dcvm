@@ -3,6 +3,7 @@
 import errno
 import fcntl
 import grp
+import ipaddress
 import json
 import os
 import pwd
@@ -56,6 +57,7 @@ DEFAULT_LIMITS = {
     "default_ttl": None,
     "lan": "yes",
     "nfs": "yes",
+    "egress": "open",
     "reserve_memory_mb": None,
     "reserve_disk_gb": None,
 }
@@ -72,6 +74,7 @@ PACKAGES = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+-]*(,[A-Za-z0-9][A-Za-z0-9@._+
 # No leading zeros: iptables reads 050 as octal.
 OCTET = r"(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 IPV4 = re.compile(r"^(%s\.){3}%s\Z" % (OCTET, OCTET))
+EGRESS_CIDR = re.compile(r"^%s(\.%s){3}(/(3[0-2]|[12]?[0-9]))?\Z" % (OCTET, OCTET))
 TTL = re.compile(r"^([1-9][0-9]{0,4})([mhd])\Z")
 MAX_TTL_DAYS = 3650
 OS_VARIANT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -266,6 +269,10 @@ def limits_for(user):
                 if name in ("max_ttl", "default_ttl"):
                     if not ttl_seconds(v) or name == "default_ttl" and ttl_seconds(v) > MAX_TTL_DAYS * 86400:
                         continue
+                elif name == "egress":
+                    v = egress_value(v)
+                    if v is None:
+                        continue
                 elif re.fullmatch(r"[0-9]+", v):
                     v = int(v)
                 else:
@@ -395,6 +402,42 @@ def check_reserves(limits, memory_mb):
                          % (free // 1024**3, base, keep_gb, LIMITS), "quota-exceeded")
 
 
+# egress_normalize in common.sh gives the same text: the registry and the nft batch compare it as such.
+def egress_value(value):
+    if value in ("open", "none"):
+        return value
+    items = value.split(",")
+    if not 1 <= len(items) <= 32 or not all(EGRESS_CIDR.match(i) for i in items):
+        return None
+    try:
+        nets = [ipaddress.IPv4Network(i) for i in items]
+    except ValueError:
+        return None
+    if any(n.prefixlen == 0 for n in nets):
+        return None
+    return ",".join(str(n) for n in ipaddress.collapse_addresses(nets))
+
+
+def egress_within(value, cap):
+    if cap == "open" or value == "none":
+        return True
+    if value == "open" or cap == "none":
+        return False
+    caps = [ipaddress.IPv4Network(c) for c in cap.split(",")]
+    return all(any(ipaddress.IPv4Network(v).subnet_of(c) for c in caps) for v in value.split(","))
+
+
+def check_egress(ctx, value, what):
+    v = egress_value(value)
+    if v is None:
+        raise Denied("%s must be open, none, or IPv4 addresses or CIDRs separated by commas (at most 32, no /0, no host bits)" % what,
+                     "invalid-argument")
+    cap = limits_for(ctx["user"])["egress"]
+    if not egress_within(v, cap):
+        raise Denied("%s %s is more than your VMs may reach: %s (egress in %s)" % (what, v, cap, LIMITS), "quota-exceeded")
+    return v
+
+
 def take_value(args, i, opt):
     a = args[i]
     if a.startswith(opt + "="):
@@ -422,7 +465,7 @@ def new_vm_name(vm):
 
 
 VALUE_OPTS = {"-m", "--memory", "-c", "--cpus", "-d", "--disk", "-u", "--username", "-k", "--packages", "--ip", "--graphics",
-              "--ttl", "-o", "--os", "--iso", "--boot", "--os-variant"}
+              "--ttl", "-o", "--os", "--iso", "--boot", "--os-variant", "--egress"}
 
 
 def first_name(args):
@@ -446,7 +489,7 @@ CLOUD_INIT_ONLY = {"-k", "--packages", "--enable-root", "--disable-root", "--wit
 def parse_create(ctx, args, iso_mode):
     out, vm, i = [], None, 0
     cpus, memory, disk = 2, 2048, 20 if iso_mode else 30
-    disk_given = os_given = ttl_given = False
+    disk_given = os_given = ttl_given = egress_given = False
     while i < len(args):
         a = args[i]
         opt = a.split("=", 1)[0]
@@ -501,6 +544,10 @@ def parse_create(ctx, args, iso_mode):
             check_ttl(ctx, v, "--ttl")
             ttl_given = True
             out += ["--ttl", v]
+        elif opt == "--egress":
+            v, i = take_value(args, i, opt)
+            out += ["--egress", check_egress(ctx, v, "--egress")]
+            egress_given = True
         elif opt in ("-o", "--os") and not iso_mode:
             if os_given:
                 raise Denied("give -o once", "invalid-argument")
@@ -537,6 +584,9 @@ def parse_create(ctx, args, iso_mode):
     if vm is None:
         raise Denied("VM name required", "invalid-argument")
     limits = limits_for(ctx["user"])
+    if not egress_given and limits["egress"] != "open":
+        # Not in argv either, so the spec stays what the caller typed.
+        ctx.setdefault("env", {})["DCVM_EGRESS_CAP"] = limits["egress"]
     if not ttl_given and limits["default_ttl"]:
         # Not in argv: the spec records only what the caller typed, so a changed default never makes a retry differ.
         ctx.setdefault("env", {})["DCVM_DEFAULT_TTL"] = default_ttl(limits)
@@ -613,6 +663,7 @@ def decide_user(ctx, argv):
         "wait",
         "delete",
         "ttl",
+        "egress",
         "whoami",
     ):
         name = cmd
@@ -689,6 +740,13 @@ def decide_user(ctx, argv):
                 raise Denied("your VMs must keep a TTL of at most %s (max_ttl in %s): dcvm ttl %s %s" % (cap, LIMITS, plain[0], cap), "quota-exceeded")
             ctx.update(vm=plain[0], mutating=True)
         return [cmd] + plain + json_flag
+    if cmd == "egress" and len(plain) in (1, 2) and not any(a.startswith("-") for a in plain):
+        value = check_egress(ctx, plain[1], "the egress") if len(plain) == 2 else None
+        own_vm(ctx, plain[0])
+        if value is None:
+            return [cmd] + plain + json_flag
+        ctx.update(vm=plain[0], mutating=True)
+        return [cmd, plain[0], value] + json_flag
     if cmd in ("protect", "unprotect", "share", "unshare") and len(plain) == 1:
         own_vm(ctx, plain[0])
         ctx.update(vm=plain[0], mutating=True)
@@ -752,6 +810,7 @@ COMMANDS = {
     "share",
     "unshare",
     "ttl",
+    "egress",
     "reap",
     "user",
     "owner",
@@ -781,6 +840,7 @@ USAGE = {
     "share": "dcvm share <vm>",
     "unshare": "dcvm unshare <vm>",
     "ttl": "dcvm ttl <vm> [<90m|2h|3d>|off] [--json]",
+    "egress": "dcvm egress <vm> [open|none|<CIDR>[,<CIDR>...]] [--json]",
     "relay": "dcvm relay <vm> [port]",
     "fix-lock": "dcvm fix-lock <vm> [--verbose]",
     "network ports add": "dcvm network ports add <vm> [--dry-run]",
@@ -872,6 +932,10 @@ def decide_backup(ctx, args):
             ttl = default_ttl(limits_for(ctx["user"]))
             # A restored VM has no --ttl of its own: it gets the caller's default_ttl, or lives as long as max_ttl allows.
             ctx.update(vm=target, new_vm=True, quota=(0, 0, 0), expires_in=ttl_seconds(ttl) if ttl else None)
+            cap = limits_for(ctx["user"])["egress"]
+            if cap != "open":
+                # The module clamps the backup's egress to it, and gives it to a backup made before 1.0.
+                ctx.setdefault("env", {})["DCVM_EGRESS_CAP"] = cap
         else:
             own_vm(ctx, rest[0])
             if ctx["origin"] != "terminal" and not yes:
@@ -1448,7 +1512,7 @@ def admin_vms(argv):
         names = argv[1].split(",")
     elif pos[:1] in (["delete"], ["owner"], ["protect"], ["unprotect"], ["share"], ["unshare"], ["start"], ["stop"], ["restart"], ["fix-lock"]):
         names = pos[1:2]
-    elif pos[:1] == ["ttl"] and len(pos) == 3:
+    elif pos[:1] in (["ttl"], ["egress"]) and len(pos) == 3:
         names = pos[1:2]
     elif pos[:2] == ["backup", "create"]:
         names = pos[2:3]
