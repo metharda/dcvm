@@ -374,8 +374,8 @@ gets exactly this answer too. Without `--json`, a missing VM is still a
 | `default_ttl` | unset | TTL a user's VM gets when `create` or `create-iso` has no `--ttl`, and a backup restored as a new VM; the shorter of it and `max_ttl` |
 | `reserve_memory_mb` | unset | Global only. A user's create or restore as a new VM is refused when every VM's memory plus the new one would leave the host less than this |
 | `reserve_disk_gb` | unset | Global only. A user's create, restore as a new VM or `backup create` is refused while `DATACENTER_BASE` has less than this free |
-| `lan` | `yes` | `yes` or `no` (another value is ignored). `no`: a user's VMs can't open connections to the host (DHCP, DNS and ping to `10.10.10.1` still work) or to private, CGNAT, link-local, multicast and reserved addresses |
-| `nfs` | `yes` | `yes` or `no` (another value is ignored). `no`: a user's VMs can't reach the host's NFS ports (111, 2049), and their new VMs get no NFS mount |
+| `lan` | `yes` | `yes` or `no` (another value counts as `no`). `no`: a user's VMs can't open connections to the host (DHCP, DNS and ping to `10.10.10.1` still work) or to private, CGNAT, link-local, multicast and reserved addresses |
+| `nfs` | `yes` | `yes` or `no` (another value counts as `no`). `no`: a user's VMs can't reach the host's NFS ports (111, 2049), and their new VMs get no NFS mount |
 | `egress` | `open` | The widest egress a user's VM may have, and the one it gets without `--egress` (also a backup restored as a new VM). `--egress` and `dcvm egress` must lie within it: `none` always does, CIDRs each inside one of its CIDRs, `open` only under `open`. A value dcvm can't read counts as `none`. VMs that exist keep theirs |
 | `user.<name>.<key>` | | Any key above but `reserve_memory_mb` and `reserve_disk_gb` for one user; wins over the global line |
 
