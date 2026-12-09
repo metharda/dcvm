@@ -267,7 +267,7 @@ exits 141.
 | `invalid-argument` | 2 | A flag, value, name or argument count is wrong; fix the command |
 | `not-found` | 1 | No such VM or backup of yours (another user's VM gets the same answer) |
 | `denied` | 77 | Your role may not do this, the VM is protected, its TTL has ended or its delete was interrupted, or you are not in the `dcvm` group |
-| `quota-exceeded` | 77 | Over a limit in `/etc/dcvm/limits.conf` (VMs, vCPUs, memory, disk, `max_ttl`), or no room left for an ISO |
+| `quota-exceeded` | 77 | Over a limit in `/etc/dcvm/limits.conf` (VMs, vCPUs, memory, disk, `max_ttl`, the host's `reserve_memory_mb` or `reserve_disk_gb`), or no room left for an ISO |
 | `busy` | 75 | The VM is locked by another command, another create is claiming the same `--ip`, a host-wide lock (such as the port mappings) was held for over 30 seconds, or too many of your commands or relays (`relays` in limits.conf, 32 on the host) are running; retrying later is safe |
 | `exists` | 1 | The VM name is taken |
 | `exists-different` | 1 | Something with that name exists and differs from what was asked |
@@ -358,9 +358,11 @@ gets exactly this answer too. Without `--json`, a missing VM is still a
 | `relays` | 8 | `dcvm relay` connections a user has open at once; the host allows 32 for users and admins together |
 | `max_ttl` | unset | Longest TTL a user's VM may have (`90m`, `2h`, `3d`); set, every VM needs one (`--ttl` or `default_ttl`) |
 | `default_ttl` | unset | TTL a user's VM gets when `create` or `create-iso` has no `--ttl`, and a backup restored as a new VM; the shorter of it and `max_ttl` |
+| `reserve_memory_mb` | unset | Global only. A user's create or restore as a new VM is refused when every VM's memory plus the new one would leave the host less than this |
+| `reserve_disk_gb` | unset | Global only. A user's create, restore as a new VM or `backup create` is refused while `DATACENTER_BASE` has less than this free |
 | `lan` | `yes` | `no`: a user's VMs can't open connections to the host (DHCP, DNS and ping to `10.10.10.1` still work) or to private, CGNAT, link-local, multicast and reserved addresses |
 | `nfs` | `yes` | `no`: a user's VMs can't reach the host's NFS ports (111, 2049), and their new VMs get no NFS mount |
-| `user.<name>.<key>` | | Any key above for one user; wins over the global line |
+| `user.<name>.<key>` | | Any key above but `reserve_memory_mb` and `reserve_disk_gb` for one user; wins over the global line |
 
 Environment settings: `DCVM_VERBOSE=1` and `NO_COLOR` for everyone;
 `SSH_PORT_START` (2221) and `HTTP_PORT_START` (8081) for `network ports setup`,

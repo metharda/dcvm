@@ -286,7 +286,10 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
   dcvm admins can read. Disks and cloud-init seeds of every VM are readable by root only;
   seeds are created that way, never readable by others even for a moment.
 - **Limits.** Quotas cap each user's VMs, vCPUs, memory and disk
-  (`/etc/dcvm/limits.conf`).
+  (`/etc/dcvm/limits.conf`); `reserve_memory_mb` and `reserve_disk_gb` keep
+  room on the host whatever the quotas add up to. They are checked when a VM
+  is made, not enforced while it runs: a guest using its memory or disk
+  within its size is not stopped.
 - **Relay.** `dcvm relay` lets a user reach any port of their own VM without
   a host shell: the root service checks the owner (a VM shared with them, or
   another user's, answers like a missing one), takes the address only from

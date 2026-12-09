@@ -129,6 +129,10 @@ user.alice.max_ttl=30d
 
 # optional: the TTL of a user's VM created without --ttl
 default_ttl=2h
+
+# optional, for all users together: what the host keeps for itself
+reserve_memory_mb=4096
+reserve_disk_gb=50
 ```
 
 The values above are the defaults when the file doesn't exist (`max_ttl` and
@@ -173,6 +177,16 @@ user, running ones included, from the next refresh of the VMs' filters: after
 editing the file run `sudo dcvm doctor --fix` (until then `dcvm doctor`
 reports "VM network policy"). `create`, `restore`, `share`, `owner` and
 `user add`/`remove` refresh them too.
+
+`reserve_memory_mb` and `reserve_disk_gb` (unset by default) keep room on
+the host whatever the users' quotas add up to. A user's `create`,
+`create-iso` or restore as a new VM is refused with `quota-exceeded` when the
+memory of every VM on the host (from their records, root's and admins' VMs
+included) plus the new VM's would leave less than `reserve_memory_mb` of the
+host's memory (`MemTotal`); those and `backup create` are refused when the
+file system of `DATACENTER_BASE` has less than `reserve_disk_gb` free. They
+are global: a `user.<name>.` line for them is ignored. Root's and admins'
+commands are never refused by them.
 
 `disk_gb` covers a user's backups too: the VMs' disk sizes plus what their
 backups take on disk (compressed, rounded up to whole GB). `dcvm backup create`
