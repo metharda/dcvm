@@ -12370,6 +12370,88 @@ PY
   rm -rf "$t"
 }
 
+test_host_reserves() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "limits.conf host reserves (python3 not installed)"
+    return
+  fi
+  local t out
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms" "$t/base/vms" "$t/base/backups/web-20260101_120000"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  echo 4242 >"$t/base/backups/web-20260101_120000/owner"
+  printf 'owner_uid=4242\nowner=u\nmemory_mb=2048\n' >"$t/h/vms/web"
+  printf 'owner_uid=0\nowner=root\nmemory_mb=2048\n' >"$t/h/vms/rootvm"
+  printf 'owner_uid=9999\nowner=x\nmemory_mb=junk\n' >"$t/h/vms/odd"
+  printf 'MemTotal:        8388608 kB\nMemFree:         1024 kB\n' >"$t/meminfo"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT, s.MEMINFO = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log", t + "/meminfo"
+defined = {"web", "rootvm"}
+s.domain_known = lambda vm: vm in defined
+s.run_module = lambda ctx, *_a: defined.add(ctx["vm"]) or 0
+free = [100 * 1024**3]
+class Fs:
+    f_frsize = 4096
+    @property
+    def f_bavail(self):
+        return free[0] // 4096
+real_statvfs = s.os.statvfs
+s.os.statvfs = lambda p: Fs() if p == t + "/base" else real_statvfs(p)
+def run(role, *argv):
+    ctx = {"uid": 4242 if role == "user" else 0, "user": "u" if role == "user" else "root", "role": role, "origin": "agent", "files": {}}
+    try:
+        final = s.decide_user(ctx, list(argv)) if role == "user" else s.admin_argv(ctx, list(argv))
+        rc = s.execute(ctx, None, final, {"argv": list(argv)}, {})
+    except s.Denied as e:
+        return e.code + ": " + str(e)
+    if ctx.get("vm") not in ("web", None):
+        defined.discard(ctx["vm"])
+        if os.path.exists(s.registry_path(ctx["vm"])):
+            os.unlink(s.registry_path(ctx["vm"]))
+    return "ran %s" % rc
+def limits(text):
+    with open(s.LIMITS, "w") as f:
+        f.write(text)
+ok = []
+limits("reserve_memory_mb=2048\nuser.u.reserve_memory_mb=0\n")
+if run("user", "create", "ab1", "-f", "-m", "2048") == "ran 0" and \
+        run("user", "create", "ab2", "-f", "-m", "2049").startswith("quota-exceeded: the host has no memory left") and \
+        run("user", "create-iso", "ab3", "-f", "-m", "4096").startswith("quota-exceeded") and \
+        s.limits_for("u")["reserve_memory_mb"] == 2048:
+    ok.append("memory")
+limits("reserve_memory_mb=6145\n")
+if run("user", "backup", "restore", "web", "latest", "copy").startswith("quota-exceeded") and run("admin", "create", "ab4", "-f", "-m", "8192") == "ran 0":
+    ok.append("restore-admin")
+limits("reserve_disk_gb=50\n")
+free[0] = 49 * 1024**3
+if "keeps 50 GB" in run("user", "create", "ab5", "-f") and "keeps 50 GB" in run("user", "backup", "create", "web") and \
+        run("user", "backup", "restore", "web", "latest", "copy").startswith("quota-exceeded"):
+    ok.append("disk")
+free[0] = 51 * 1024**3
+if run("user", "create", "ab6", "-f") == "ran 0" and run("user", "backup", "create", "web") == "ran 0":
+    ok.append("disk-room")
+os.unlink(s.LIMITS)
+s.MEMINFO = t + "/missing"
+free[0] = 0
+if run("user", "create", "ab7", "-f", "-m", "8192") == "ran 0" and s.limits_for("u")["reserve_disk_gb"] is None:
+    ok.append("unset")
+print(" ".join(ok))
+PY
+  )
+  if [ "$out" = "memory restore-admin disk disk-room unset" ]; then
+    log_test "PASS" "limits.conf reserve_memory_mb and reserve_disk_gb refuse users' creates, restores as new VMs and backups with quota-exceeded when the host would go below them; global only, never for admins, nothing checked when unset (#264)"
+  else
+    log_test "FAIL" "limits.conf reserve_memory_mb and reserve_disk_gb refuse users' creates, restores as new VMs and backups with quota-exceeded when the host would go below them; global only, never for admins, nothing checked when unset (#264)" "$(tr '\n' '|' <<<"$out" | cut -c1-400)"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC1091 # stubs; globals are read by fix-lock.sh
 test_fix_lock_config_and_own_lock() {
   local t r="" out d
@@ -13677,6 +13759,7 @@ test_common_functions() {
   test_uninstall_private_logs
   test_quota_reads_and_export_target
   test_default_ttl
+  test_host_reserves
   test_fix_lock_config_and_own_lock
   test_port_mappings_save_failure
   test_create_undo_and_name_lock

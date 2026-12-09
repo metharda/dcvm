@@ -40,6 +40,7 @@ STATE = "/var/lib/dcvm"
 RUN = "/run/dcvm"
 AUDIT = "/var/log/dcvm/audit.log"
 LIMITS = "/etc/dcvm/limits.conf"
+MEMINFO = "/proc/meminfo"
 ADMIN_GROUP = "dcvm-admin"
 USER_GROUP = "dcvm"
 DRY_RUN = False
@@ -55,7 +56,11 @@ DEFAULT_LIMITS = {
     "default_ttl": None,
     "lan": "yes",
     "nfs": "yes",
+    "reserve_memory_mb": None,
+    "reserve_disk_gb": None,
 }
+# What the host keeps for itself, not a user's to change.
+HOST_LIMITS = ("reserve_memory_mb", "reserve_disk_gb")
 
 # virsh reads a domain argument as an ID, then a UUID (32 hex digits, dashes anywhere), before a name, even after --.
 NAME = re.compile(r"^(?![0-9]+\Z)(?!(-*[0-9A-Fa-f]){32}-*\Z)[A-Za-z0-9_][A-Za-z0-9_-]{2,63}\Z")
@@ -267,7 +272,7 @@ def limits_for(user):
                     continue
                 if k in limits:
                     limits[k] = v
-                elif prefix == "user." + user and name in limits:
+                elif prefix == "user." + user and name in limits and name not in HOST_LIMITS:
                     mine[name] = v
     except OSError:
         pass
@@ -362,6 +367,32 @@ def check_quota(uid, user, cpus, memory_mb, disk_gb, exclude=None, vms=1):
                          % (names[k], used[k], of, n, limits[k], LIMITS), "quota-exceeded")
     # Backups hold part of the disk quota, so the module's own checks see only what is left for VMs.
     return "%d %d %d" % (limits["vcpus"], limits["memory_mb"], max(0, limits["disk_gb"] - backups))
+
+
+# memory_mb None checks the disk only (a backup).
+def check_reserves(limits, memory_mb):
+    keep_mb, keep_gb = limits["reserve_memory_mb"], limits["reserve_disk_gb"]
+    if keep_mb is not None and memory_mb is not None:
+        try:
+            with open(MEMINFO) as f:
+                total = next(int(line.split()[1]) // 1024 for line in f if line.startswith("MemTotal:"))
+        except (OSError, StopIteration, ValueError, IndexError):
+            raise Denied("could not read the host's memory (%s) to keep its reserve" % MEMINFO, "internal")
+        used = sum(int(e.get("memory_mb")) for e in registry_all().values() if str(e.get("memory_mb", "")).isdigit())
+        if used + memory_mb > total - keep_mb:
+            raise Denied("the host has no memory left for this: its VMs have %d MB + %d requested > %d MB, as it keeps %d of its %d MB "
+                         "(reserve_memory_mb in %s); ask an admin" % (used, memory_mb, max(0, total - keep_mb), keep_mb, total, LIMITS),
+                         "quota-exceeded")
+    if keep_gb is not None:
+        base = read_config()["DATACENTER_BASE"]
+        try:
+            st = os.statvfs(base)
+        except OSError:
+            raise Denied("could not read the free space of %s to keep its reserve" % base, "internal")
+        free = st.f_bavail * st.f_frsize
+        if free < keep_gb * 1024**3:
+            raise Denied("the host is low on disk: %d GB free in %s, and it keeps %d GB (reserve_disk_gb in %s); ask an admin"
+                         % (free // 1024**3, base, keep_gb, LIMITS), "quota-exceeded")
 
 
 def take_value(args, i, opt):
@@ -1488,6 +1519,7 @@ def execute(ctx, conn, argv, req, fds):
             # Checked and reserved under the global lock: two backups can't both fit in the same free quota.
             held.append(lock("global"))
             check_quota(ctx["uid"], ctx["user"], 0, 0, gib(ctx["backup_need"]), vms=0)
+            check_reserves(limits_for(ctx["user"]), None)
             os.makedirs(os.path.join(RUN, "reserve"), mode=0o700, exist_ok=True)
             ctx["reservation"] = os.path.join(RUN, "reserve", "%d-%d" % (ctx["uid"], os.getpid()))
             with open(ctx["reservation"], "w") as f:
@@ -1505,6 +1537,8 @@ def execute(ctx, conn, argv, req, fds):
             ctx["staged_dir"] = name_taken(vm)
             cpus, memory, disk = ctx["quota"]
             ctx["quota_limits"] = check_quota(ctx["uid"], ctx["user"], cpus, memory, disk)
+            # Under the global lock, so two creates can't both take the last room the host keeps.
+            check_reserves(limits_for(ctx["user"]), memory)
             entry = {"owner_uid": ctx["uid"], "owner": ctx["user"], "state": "creating",
                      "cpus": cpus, "memory_mb": memory, "disk_gb": disk, "created": int(time.time())}
             if ctx.get("expires_in"):

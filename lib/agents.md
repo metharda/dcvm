@@ -128,7 +128,9 @@ a VM that is already gone prints `"deleted": false` and exits 0.
 
 Each user has quotas (VMs, vCPUs, memory, disk; `/etc/dcvm/limits.conf`). A
 VM you create or restore without `--ttl` may get a TTL anyway (`default_ttl`):
-`expires` in the JSON shows it. An admin may also have closed your VMs off from the host's services and private
+`expires` in the JSON shows it. A create, a restore as a new VM or a backup can
+also be refused with `quota-exceeded` when the host keeps memory or disk free
+for itself (`reserve_memory_mb`, `reserve_disk_gb`). An admin may also have closed your VMs off from the host's services and private
 networks (`lan=no`: DHCP, DNS and ping to 10.10.10.1 still work) and from the
 NFS share (`nfs=no`). You see and change only your own VMs and backups. `delete`, and `backup restore` over
 an existing VM, need `--yes` without a terminal; without it they exit 2
