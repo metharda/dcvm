@@ -311,8 +311,9 @@ when it is made with `-f`, and compared as text:
 - ISOs: the ISO's size in bytes (not its path or contents), `-c` (2), `-m`
   (2048), `-d` (20G), `--ip`, `-u`, `--graphics` (vnc), `--boot` (hd,cdrom),
   `--os-variant`, `--copy-iso`, `--uefi`, `--ttl` and `--shared`.
-- Not part of it: `-f`, `--wait`, `--json`, and anything changed after the
-  create (`dcvm ttl`, `dcvm share`, `dcvm owner`). Options are compared as
+- Not part of it: `-f`, `--wait`, `--json`, the TTL a user's VM gets from
+  `default_ttl`, and anything changed after the create (`dcvm ttl`,
+  `dcvm share`, `dcvm owner`). Options are compared as
   given: `-u ubuntu` and no `-u` differ even where `ubuntu` is the default.
   A user's `-m` and `-c` are compared as numbers: `-m 0512` is `-m 512`.
 
@@ -355,7 +356,8 @@ gets exactly this answer too. Without `--json`, a missing VM is still a
 | `memory_mb` | 16384 | Memory over all of a user's VMs |
 | `disk_gb` | 200 | Disk over all of a user's VMs and backups |
 | `relays` | 8 | `dcvm relay` connections a user has open at once; the host allows 32 for users and admins together |
-| `max_ttl` | unset | Longest TTL a user's VM may have (`90m`, `2h`, `3d`); set, every VM needs one |
+| `max_ttl` | unset | Longest TTL a user's VM may have (`90m`, `2h`, `3d`); set, every VM needs one (`--ttl` or `default_ttl`) |
+| `default_ttl` | unset | TTL a user's VM gets when `create` or `create-iso` has no `--ttl`, and a backup restored as a new VM; the shorter of it and `max_ttl` |
 | `lan` | `yes` | `no`: a user's VMs can't open connections to the host (DHCP, DNS and ping to `10.10.10.1` still work) or to private, CGNAT, link-local, multicast and reserved addresses |
 | `nfs` | `yes` | `no`: a user's VMs can't reach the host's NFS ports (111, 2049), and their new VMs get no NFS mount |
 | `user.<name>.<key>` | | Any key above for one user; wins over the global line |

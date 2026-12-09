@@ -126,11 +126,14 @@ relays=8
 # optional: every VM of a user must expire within this time
 max_ttl=7d
 user.alice.max_ttl=30d
+
+# optional: the TTL of a user's VM created without --ttl
+default_ttl=2h
 ```
 
-The values above are the defaults when the file doesn't exist (`max_ttl` is
-unset by default: users may create VMs that never expire). A request that
-would go over a limit is refused before anything is created.
+The values above are the defaults when the file doesn't exist (`max_ttl` and
+`default_ttl` are unset by default: users may create VMs that never expire).
+A request that would go over a limit is refused before anything is created.
 
 `max_ttl` takes a duration like `--ttl` (`90m`, `2h`, `3d`). With it set, a
 user's `create` and `create-iso` need a `--ttl` of at most that,
@@ -139,6 +142,16 @@ A backup a user restores as a new VM (`backup restore <vm> <id> <new-name>`)
 expires after `max_ttl`; a restore over an existing VM keeps its expiry. It doesn't change VMs that already exist: one created without a TTL before
 `max_ttl` was set keeps none until its owner or an admin sets one. Admins and
 root are not limited.
+
+`default_ttl` (also a duration) is the TTL a user's VM gets when `create` or
+`create-iso` has no `--ttl`, and the one a backup restored as a new VM gets;
+with `max_ttl` set too, the shorter of the two applies. It is a safety net,
+not a cap: the user can still renew the VM, or remove its TTL with
+`dcvm ttl <vm> off` unless `max_ttl` is set. It isn't part of the create's
+spec, so changing it never makes a retried create differ
+([Retries](compatibility.md#retries)), and it changes no VM that exists.
+Keep in mind that a TTL deletes the VM even when it is protected. A host
+that runs agents might set `max_ttl=1d` and `default_ttl=2h`.
 
 `lan` and `nfs` (`yes` or `no`, both `yes` by default) decide whether a
 user's VMs may connect to the host and private networks, and use the NFS
@@ -222,7 +235,8 @@ dcvm delete vm1 --yes
   ([Usage](usage.md#through-dcvm-relay)).
 - On a host that runs agents, `lan=no` and `nfs=no` in
   `/etc/dcvm/limits.conf` keep their VMs off the host's services, your LAN
-  and the NFS share ([Quotas](#quotas)).
+  and the NFS share, and `max_ttl=1d` with `default_ttl=2h` makes their VMs
+  expire even when an agent forgets `--ttl` ([Quotas](#quotas)).
 
 ## Remote agents over SSH
 

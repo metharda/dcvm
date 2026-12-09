@@ -166,7 +166,8 @@ dcvm restore <vm>
 
 When the VM is gone (you deleted it, or the reaper did), these commands bring it
 back under its own name as a new VM, as `dcvm backup restore <vm> <backup_date> <vm>`
-would: for a user it counts against the VM quota and expires after their `max_ttl`.
+would: for a user it counts against the VM quota and expires after their `default_ttl`
+or `max_ttl`, whichever is shorter.
 A VM made from an ISO and restored in place gets its staged installer ISO
 (`installer.iso` in the VM's folder) attached again as a CD-ROM; the VM still boots its disk.
 

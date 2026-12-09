@@ -370,7 +370,8 @@ VM until the reaper deletes it. Root is not refused.
 
 Users can do this on their own VMs. When an admin sets `max_ttl` in
 `/etc/dcvm/limits.conf`, a user's renewal is capped at it and `off` is
-refused (see [users.md](users.md#quotas)).
+refused; `default_ttl` there gives a user's VM created without `--ttl` a TTL
+anyway (see [users.md](users.md#quotas)).
 
 ### Sharing a VM
 
