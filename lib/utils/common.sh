@@ -1760,8 +1760,10 @@ ip_held_by_other_vm() {
 # Fixed UUIDs: libvirt refuses a filter redefined under its name with a new one.
 # ESTABLISHED is outbound only: ebiptables drops a VM's replies without it, and an inbound one kept sessions that slipped in.
 # dcvm-private-arp lets unicast ARP to the VM's own MAC through for dcvm's bridge table to judge, so a share redefines no filter in use.
+# --retry only from setup_vm_isolation: a user's create would crash libvirtd again on each retry.
 define_vm_filters() {
-  local t f rc=0
+  local t f rc=0 tries=0
+  [ "${1:-}" != --retry ] || tries=3
   t=$(mktemp -d) || return 1
   awk -v d="$t" '/^<filter /{ n++ } n { print > (d "/" n ".xml") }' <<'XML'
 <filter name='dcvm-new' chain='root'>
@@ -1841,19 +1843,18 @@ define_vm_filters() {
 </filter>
 XML
   for f in "$t"/*.xml; do
-    nwfilter_retry nwfilter-define "$f" || rc=1
+    nwfilter_retry "$tries" nwfilter-define "$f" || rc=1
   done
-  # Release candidates' filter for shared VMs' ARP; only once dcvm-private above no longer refers to it.
-  nwfilter_retry nwfilter-undefine dcvm-shared-arp || :
   rm -rf "$t"
   return $rc
 }
 
 # Changing or undefining a filter in use rebuilds every port, and libvirtd segfaults on a port whose learned address list once held two leases.
 nwfilter_retry() {
-  local n=0 err
+  local n=0 tries=$1 err
+  shift
   until err=$(LC_ALL=C virsh "$@" 2>&1 >/dev/null); do
-    [ "$n" -lt 3 ] && grep -qE 'End of file while reading data|Cannot recv data|Disconnected from|failed to connect to the hypervisor' <<<"$err" &&
+    [ "$n" -lt "$tries" ] && grep -qE 'End of file while reading data|Cannot recv data|Disconnected from|failed to connect to the hypervisor' <<<"$err" &&
       wait_for_libvirt "$(nwfilter_call_limit)" || return 1
     n=$((n + 1))
   done
@@ -2530,7 +2531,10 @@ setup_vm_isolation() {
   { bridge_filtering_on || enable_bridge_filtering; } || return 1
   # A 1.0 release candidate's table has no arp_vm, which the new dcvm-private-arp relies on for unicast ARP.
   ! nft list table bridge dcvm >/dev/null 2>&1 || refresh_vm_filters --table-only || :
-  define_vm_filters && refresh_vm_filters
+  define_vm_filters --retry || return 1
+  # A release candidate's filter for shared VMs' ARP, unused once dcvm-private is redefined; undefining it rebuilds every port, so never from a create.
+  nwfilter_retry 3 nwfilter-undefine dcvm-shared-arp || :
+  refresh_vm_filters
 }
 
 # Referencing filters first: libvirt keeps a filter another one uses.
