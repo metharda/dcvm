@@ -1574,6 +1574,11 @@ undo_create() {
   fi
   # A domain of that name now is not ours: its files stay.
   check_vm_exists "$VM_NAME" && return
+  # This run's domain is gone: its record and its MAC in the network sets go too.
+  if [ -n "${VM_UUID:-}" ]; then
+    registry_remove "$VM_NAME"
+    refresh_vm_filters >/dev/null 2>&1 || :
+  fi
   if [ "${VM_DIR_MADE:-false}" = true ]; then
     rm -rf "${DATACENTER_BASE:?}/vms/$VM_NAME"
   elif [ "${DISK_MADE:-false}" = true ]; then

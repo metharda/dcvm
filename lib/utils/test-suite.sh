@@ -4839,8 +4839,9 @@ test_storage_check_units() {
   timer=$(sed -n '/datacenter-storage\.timer <</,/^EOF$/p' <<<"$units")
   service=$(sed -n '/datacenter-storage\.service <</,/^EOF$/p' <<<"$units")
   if grep -qx 'OnCalendar=hourly' <<<"$timer" && ! grep -q '^Requires=' <<<"$timer" && grep -qx 'After=libvirtd.service dcvm-boot.service' <<<"$service" &&
-    grep -qx 'ExecStartPost=-/usr/bin/timeout 10min /usr/local/bin/dcvm doctor --quiet --fast' <<<"$service" && ! grep -q '^TimeoutStartSec=' <<<"$service" &&
-    grep -qF "grep -qs 'timeout 10min /usr/local/bin/dcvm doctor' /etc/systemd/system/datacenter-storage.service" <<<"$units"; then
+    grep -qx 'ExecStartPost=-/usr/bin/timeout 10m /usr/local/bin/dcvm doctor --quiet --fast' <<<"$service" && ! grep -q '^TimeoutStartSec=' <<<"$service" &&
+    grep -qF "grep -qs 'timeout 10m /usr/local/bin/dcvm doctor' /etc/systemd/system/datacenter-storage.service" <<<"$units" &&
+    timeout "$(sed -n 's|^ExecStartPost=-/usr/bin/timeout \([^ ]*\) .*|\1|p' <<<"$service")" true; then
     log_test "PASS" "the hourly storage check no longer starts at every boot (no Requires= on its timer), runs after dcvm-boot.service, stops its doctor after 10 minutes but lets storage-cleanup finish, and self-update rewrites an older one"
   else
     log_test "FAIL" "the hourly storage check no longer starts at every boot (no Requires= on its timer), runs after dcvm-boot.service, stops its doctor after 10 minutes but lets storage-cleanup finish, and self-update rewrites an older one" "$(tr '\n' '|' <<<"$timer$service")"
@@ -10156,6 +10157,7 @@ test_readiness_probe_cache() {
   t=$(mktemp -d)
   f="$t/run/probe/web"
   out=$(
+    exec 2>"$t/err"
     NETWORK_SUBNET=10.10.10 DCVM_STATE_DIR="$t" DOMID=7 BANNER="SSH-2.0-OpenSSH_10.0p2 Debian-7 dcvm-setup-done"
     virsh() { [ "$1" = domid ] && echo "$DOMID"; }
     registry_get() { [ "$2" = setup_marker ] && echo 1; }
@@ -10188,12 +10190,12 @@ test_readiness_probe_cache() {
   grep -qx aged=2 <<<"$out" && r+="expires "
   grep -qx new-ip=3 <<<"$out" && grep -qx restarted=4 <<<"$out" && r+="keyed "
   [ "$(grep -c '^true true false false false$' <<<"$out")" = 2 ] && grep -qx refused=6 <<<"$out" && cmp -s "$f" "$t/kept" && r+="failed-not-cached "
-  grep -qx no-domid=8 <<<"$out" && r+="no-domid "
+  grep -qx no-domid=8 <<<"$out" && [ ! -s "$t/err" ] && r+="no-domid "
   grep -qE '^8 10\.10\.10\.6 [0-9]+ true true$' "$f" && ! grep -rq OpenSSH "$t/run/probe" && [ "$(stat -c %a "$t/run/probe")" = 700 ] && r+="no-guest-bytes "
   if [ "$r" = "cached expires keyed failed-not-cached no-domid no-guest-bytes " ]; then
     log_test "PASS" "readiness reads a VM's SSH banner at most once per 5 s per boot and address (OpenSSH 9.8+ penalizes unauthenticated connections), caching only booleans"
   else
-    log_test "FAIL" "readiness reads a VM's SSH banner at most once per 5 s per boot and address (OpenSSH 9.8+ penalizes unauthenticated connections), caching only booleans" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-300)"
+    log_test "FAIL" "readiness reads a VM's SSH banner at most once per 5 s per boot and address (OpenSSH 9.8+ penalizes unauthenticated connections), caching only booleans" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-300) $(head -c 200 "$t/err")"
   fi
   rm -rf "$t"
 }
@@ -12357,7 +12359,9 @@ test_create_undo_and_name_lock() {
       source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
       virsh() { echo "virsh $*" >>"$t/virsh"; }
       check_vm_exists() { [ "${EXISTS:-0}" = 1 ]; }
-      DATACENTER_BASE="$t" VM_NAME=web CREATING=true VM_UUID=u-1 VM_DIR_MADE=$1 DISK_MADE=true
+      refresh_vm_filters() { echo refresh >>"$t/virsh"; }
+      DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state" VM_NAME=web CREATING=true VM_UUID=u-1 VM_DIR_MADE=$1 DISK_MADE=true
+      registry_set web "state=ready"
       (exit 1)
       undo_create
     ) >/dev/null 2>&1
@@ -12365,11 +12369,13 @@ test_create_undo_and_name_lock() {
   mkdir -p "$t/vms/web"
   undo true
   [ ! -e "$t/vms/web" ] && grep -q '^virsh destroy u-1' "$t/virsh" && ! grep -q ' web' "$t/virsh" && r+="made-folder "
+  [ ! -e "$t/state/vms/web" ] && grep -qx refresh "$t/virsh" && r+="record-and-sets "
   mkdir -p "$t/vms/web"
   : >"$t/vms/web/web-disk.qcow2"
   : >"$t/vms/web/keep"
+  : >"$t/virsh"
   EXISTS=1 undo false
-  [ -e "$t/vms/web/web-disk.qcow2" ] && r+="other-domain "
+  [ -e "$t/vms/web/web-disk.qcow2" ] && [ -e "$t/state/vms/web" ] && ! grep -qx refresh "$t/virsh" && r+="other-domain "
   undo false
   [ ! -e "$t/vms/web/web-disk.qcow2" ] && [ -e "$t/vms/web/keep" ] && r+="old-folder "
   : >"$t/virsh"
@@ -12392,10 +12398,10 @@ test_create_undo_and_name_lock() {
   else
     r+="held free "
   fi
-  if [ "$r" = "made-folder other-domain old-folder iso-uuid held free " ]; then
-    log_test "PASS" "create undoes only what it made, by the UUID it gave the VM; root's create takes the server's per-VM lock (#199)"
+  if [ "$r" = "made-folder record-and-sets other-domain old-folder iso-uuid held free " ]; then
+    log_test "PASS" "create undoes only what it made, by the UUID it gave the VM, its record and its MAC in the network sets included; root's create takes the server's per-VM lock (#199)"
   else
-    log_test "FAIL" "create undoes only what it made, by the UUID it gave the VM; root's create takes the server's per-VM lock (#199)" "$r; $(tr '\n' ' ' <"$t/virsh")"
+    log_test "FAIL" "create undoes only what it made, by the UUID it gave the VM, its record and its MAC in the network sets included; root's create takes the server's per-VM lock (#199)" "$r; $(tr '\n' ' ' <"$t/virsh")"
   fi
   rm -rf "$t"
 }

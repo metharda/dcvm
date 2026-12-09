@@ -1006,7 +1006,7 @@ Type=oneshot
 User=root
 ExecStart=/usr/local/bin/dcvm storage-cleanup
 # A hung virsh must not keep the hourly check running; storage-cleanup bounds each guest's ssh itself, and killing it mid-archive leaves parts behind.
-ExecStartPost=-/usr/bin/timeout 10min /usr/local/bin/dcvm doctor --quiet --fast
+ExecStartPost=-/usr/bin/timeout 10m /usr/local/bin/dcvm doctor --quiet --fast
 EOF
   # No Requires=: it started the check at every boot, while the VMs learn their addresses.
   cat >/etc/systemd/system/datacenter-storage.timer <<'EOF' || return 1
@@ -1106,7 +1106,7 @@ EOF
 dcvm_services_ok() {
   command_exists systemctl || return 0
   grep -qs 'dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
-    grep -qs 'timeout 10min /usr/local/bin/dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
+    grep -qs 'timeout 10m /usr/local/bin/dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
     grep -qs 'dcvm-server.py' /etc/systemd/system/dcvm@.service &&
     grep -qs '^TriggerLimitIntervalSec=0' /etc/systemd/system/dcvm.socket &&
     grep -qs '^TimeoutStartSec=' /etc/systemd/system/dcvm-boot.service &&
@@ -2763,7 +2763,7 @@ probe_ssh() {
   id=$(virsh domid -- "$vm" 2>/dev/null)
   [[ "$id" =~ ^[0-9]+$ ]] && safe_vm_name "$vm" || id=""
   printf -v now '%(%s)T' -1
-  if [ -n "$id" ] && read -r c_id c_ip c_at c_ssh c_ci <"$dir/$vm" 2>/dev/null && [ "$c_id $c_ip" = "$id $ip" ] &&
+  if [ -n "$id" ] && read -r c_id c_ip c_at c_ssh c_ci 2>/dev/null <"$dir/$vm" && [ "$c_id $c_ip" = "$id $ip" ] &&
     [[ "$c_at $c_ssh $c_ci" =~ ^[0-9]+\ (true|false)\ (true|false)$ ]] && ((now >= c_at && now - c_at < 5)); then
     echo "$c_ssh $c_ci"
     return 0
