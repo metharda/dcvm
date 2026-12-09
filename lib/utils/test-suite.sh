@@ -12281,6 +12281,95 @@ PY
   rm -rf "$t"
 }
 
+test_default_ttl() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "limits.conf default_ttl (python3 not installed)"
+    return
+  fi
+  local t r="" out f line srv
+  t=$(mktemp -d)
+  mkdir -p "$t/h/vms" "$t/base/backups/web-20260101_120000"
+  printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+  echo 4242 >"$t/base/backups/web-20260101_120000/owner"
+  printf 'owner_uid=4242\nowner=u\n' >"$t/h/vms/web"
+  out=$(
+    timeout 60 python3 -I -S - "$SCRIPT_DIR/../server" "$t" 2>&1 <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("dcvm_server", os.path.join(sys.argv[1], "dcvm-server.py"))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+t = sys.argv[2]
+s.STATE, s.RUN, s.CONFIG, s.LIMITS, s.AUDIT = t + "/h", t + "/h/run", t + "/conf", t + "/limits", t + "/h/audit.log"
+defined = {"web"}
+s.domain_known = lambda vm: vm in defined
+s.run_module = lambda ctx, *_a: defined.add(ctx["vm"]) or 0
+user = lambda: {"uid": 4242, "user": "u", "role": "user", "origin": "agent", "files": {}}
+def pc(*a):
+    ctx = user()
+    try:
+        argv = s.parse_create(ctx, list(a), False)
+    except s.Denied as e:
+        return str(e)
+    return "%s %s" % (argv, (ctx.get("env") or {}).get("DCVM_DEFAULT_TTL"))
+def limits(text):
+    with open(s.LIMITS, "w") as f:
+        f.write(text)
+def restore(new):
+    ctx = user()
+    argv = ["backup", "restore", "web", "latest", new]
+    s.execute(ctx, None, s.decide_user(ctx, argv), {"argv": argv}, {})
+    e = s.registry_read(new)
+    os.unlink(s.registry_path(new))
+    return int(e["expires"]) - int(e["created"]) if "expires" in e else None
+ok = []
+limits("default_ttl=2h\n")
+if pc("xvm", "-f") == "['xvm', '-f'] 2h" and pc("xvm", "-f", "--ttl", "3d") == "['xvm', '-f', '--ttl', '3d'] None" and \
+        restore("cp1") == 7200:
+    ok.append("default")
+limits("default_ttl=3d\nmax_ttl=1d\nuser.u.default_ttl=30m\n")
+if pc("xvm", "-f") == "['xvm', '-f'] 30m" and restore("cp2") == 1800:
+    ok.append("own-line")
+limits("default_ttl=3d\nmax_ttl=1d\n")
+if pc("xvm", "-f") == "['xvm', '-f'] 1d" and restore("cp3") == 86400 and "at most 1d for you" in pc("xvm", "--ttl", "2d"):
+    ok.append("capped")
+limits("max_ttl=1d\ndefault_ttl=7\nuser.u.default_ttl=99999d\ndefault_ttl = x\n")
+if "need --ttl, at most 1d" in pc("xvm", "-f") and s.limits_for("u")["default_ttl"] is None and restore("cp4") == 86400:
+    ok.append("max-only")
+os.unlink(s.LIMITS)
+if pc("xvm", "-f") == "['xvm', '-f'] None" and restore("cp5") is None:
+    ok.append("unset")
+print(" ".join(ok))
+PY
+  )
+  srv=$out
+  [ "$out" = "default own-line capped max-only unset" ] && r+="server "
+  for f in create-vm.sh custom-iso.sh; do
+    line=$(grep -F 'DCVM_DEFAULT_TTL' "$SCRIPT_DIR/../core/$f" | grep -v '^ *#')
+    [ "$(grep -c . <<<"$line")" = 1 ] || continue
+    out=$(
+      FLAG_TTL="" TTL="" TTL_SECONDS="" DCVM_DEFAULT_TTL=2h DCVM_CALLER_ROLE=user && eval "$line" && echo "user:$TTL_SECONDS"
+      TTL_SECONDS="" DCVM_CALLER_ROLE=admin && eval "$line" && echo "admin:$TTL_SECONDS"
+      TTL_SECONDS="" DCVM_CALLER_ROLE=user DCVM_DEFAULT_TTL="" && eval "$line" && echo "unset:$TTL_SECONDS"
+      FLAG_TTL=1h TTL=1h TTL_SECONDS=3600 DCVM_DEFAULT_TTL=2h && eval "$line" && echo "given:$TTL_SECONDS"
+    )
+    [ "$(tr '\n' ' ' <<<"$out")" = "user:7200 admin: unset: given:3600 " ] && r+="${f%%.*} "
+  done
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    DEFAULT_OS=4 DEFAULT_CPUS=2 DEFAULT_MEMORY=2048 DEFAULT_DISK_SIZE=30G VM_NAMES=(x)
+    a=$(create_spec 0)
+    TTL_SECONDS=7200 DCVM_DEFAULT_TTL=2h DCVM_CALLER_ROLE=user
+    [ "$(create_spec 0)" = "$a" ] && grep -q ' ttl= ' <<<"$a" && echo spec-unchanged
+  )
+  [ "$out" = spec-unchanged ] && r+="spec "
+  if [ "$r" = "server create-vm custom-iso spec " ]; then
+    log_test "PASS" "limits.conf default_ttl gives a user's VM made or restored without --ttl a TTL, never past max_ttl; a user's line wins, junk is ignored, max_ttl alone still needs --ttl; the spec keeps only what was typed (#263)"
+  else
+    log_test "FAIL" "limits.conf default_ttl gives a user's VM made or restored without --ttl a TTL, never past max_ttl; a user's line wins, junk is ignored, max_ttl alone still needs --ttl; the spec keeps only what was typed (#263)" "$r; $(tr '\n' '|' <<<"$srv$out" | cut -c1-300)"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC1091 # stubs; globals are read by fix-lock.sh
 test_fix_lock_config_and_own_lock() {
   local t r="" out d
@@ -13587,6 +13676,7 @@ test_common_functions() {
   test_update_completion_and_units
   test_uninstall_private_logs
   test_quota_reads_and_export_target
+  test_default_ttl
   test_fix_lock_config_and_own_lock
   test_port_mappings_save_failure
   test_create_undo_and_name_lock

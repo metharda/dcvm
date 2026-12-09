@@ -1747,6 +1747,8 @@ main() {
   if [ -n "$FLAG_TTL" ] && ! TTL_SECONDS=$(ttl_seconds "$FLAG_TTL"); then
     die invalid-argument "--ttl must look like 90m, 2h or 3d (at most 3650d)"
   fi
+  # Not in FLAG_TTL: the spec records only what the caller typed, so a changed default_ttl never makes a retry differ.
+  [ -n "$FLAG_TTL" ] || [ "$(caller_role)" != user ] || [ -z "${DCVM_DEFAULT_TTL:-}" ] || TTL_SECONDS=$(ttl_seconds "$DCVM_DEFAULT_TTL") || TTL_SECONDS=""
   if [ "${DCVM_ORIGIN:-terminal}" = agent ] && [ ! -t 0 ] && [ "$FORCE_MODE" != true ]; then
     FORCE_MODE=true
     if [ -z "$FLAG_PASSWORD" ] && [[ "$FLAG_OS" != *.iso && "$FLAG_OS" != *.ISO ]]; then

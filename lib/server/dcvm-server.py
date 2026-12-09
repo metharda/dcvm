@@ -52,6 +52,7 @@ DEFAULT_LIMITS = {
     "disk_gb": 200,
     "relays": 8,
     "max_ttl": None,
+    "default_ttl": None,
     "lan": "yes",
     "nfs": "yes",
 }
@@ -257,9 +258,12 @@ def limits_for(user):
                     if v in ("yes", "no") and (k == name or prefix == "user." + user):
                         (limits if k == name else mine)[name] = v
                     continue
-                if name != "max_ttl" and re.fullmatch(r"[0-9]+", v):
+                if name in ("max_ttl", "default_ttl"):
+                    if not ttl_seconds(v) or name == "default_ttl" and ttl_seconds(v) > MAX_TTL_DAYS * 86400:
+                        continue
+                elif re.fullmatch(r"[0-9]+", v):
                     v = int(v)
-                elif name != "max_ttl" or not ttl_seconds(v):
+                else:
                     continue
                 if k in limits:
                     limits[k] = v
@@ -275,6 +279,12 @@ def limits_for(user):
 def ttl_seconds(value):
     m = TTL.match(value)
     return int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400}[m.group(2)] if m else None
+
+
+# default_ttl, never past max_ttl; for a restored VM, max_ttl alone too.
+def default_ttl(limits):
+    ttls = [v for v in (limits["default_ttl"], limits["max_ttl"]) if v]
+    return min(ttls, key=ttl_seconds) if ttls else None
 
 
 def check_ttl(ctx, value, what):
@@ -495,9 +505,12 @@ def parse_create(ctx, args, iso_mode):
         i += 1
     if vm is None:
         raise Denied("VM name required", "invalid-argument")
-    cap = limits_for(ctx["user"])["max_ttl"]
-    if cap and not ttl_given:
-        raise Denied("your VMs need --ttl, at most %s (max_ttl in %s)" % (cap, LIMITS), "quota-exceeded")
+    limits = limits_for(ctx["user"])
+    if not ttl_given and limits["default_ttl"]:
+        # Not in argv: the spec records only what the caller typed, so a changed default never makes a retry differ.
+        ctx.setdefault("env", {})["DCVM_DEFAULT_TTL"] = default_ttl(limits)
+    elif limits["max_ttl"] and not ttl_given:
+        raise Denied("your VMs need --ttl, at most %s (max_ttl in %s)" % (limits["max_ttl"], LIMITS), "quota-exceeded")
     if ctx.get("iso_fd") is not None:
         out = (["--iso"] if iso_mode else ["-o"]) + ["@ISO@"] + out
         if not disk_given:
@@ -825,9 +838,9 @@ def decide_backup(ctx, args):
         if len(rest) == 3:
             target = new_vm_name(rest[2])
             # execute() checks the name, then the VM count; only the backup knows its size, so the module checks that.
-            cap = limits_for(ctx["user"])["max_ttl"]
-            # A restored VM has no --ttl of its own: a capped user's copy lives as long as the cap allows.
-            ctx.update(vm=target, new_vm=True, quota=(0, 0, 0), expires_in=ttl_seconds(cap) if cap else None)
+            ttl = default_ttl(limits_for(ctx["user"]))
+            # A restored VM has no --ttl of its own: it gets the caller's default_ttl, or lives as long as max_ttl allows.
+            ctx.update(vm=target, new_vm=True, quota=(0, 0, 0), expires_in=ttl_seconds(ttl) if ttl else None)
         else:
             own_vm(ctx, rest[0])
             if ctx["origin"] != "terminal" and not yes:

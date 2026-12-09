@@ -589,6 +589,8 @@ main() {
   if [ -n "${TTL:-}" ] && ! TTL_SECONDS=$(ttl_seconds "$TTL"); then
     die invalid-argument "--ttl must look like 90m, 2h or 3d (at most 3650d)"
   fi
+  # Not in TTL: the spec records only what the caller typed, so a changed default_ttl never makes a retry differ.
+  [ -n "${TTL:-}" ] || [ "$(caller_role)" != user ] || [ -z "${DCVM_DEFAULT_TTL:-}" ] || TTL_SECONDS=$(ttl_seconds "$DCVM_DEFAULT_TTL") || TTL_SECONDS=""
   [ "${DCVM_ORIGIN:-terminal}" = agent ] && [ ! -t 0 ] && FORCE_MODE=true
   [ "$JSON" = true ] && exec 3>&1 1>&2
 
