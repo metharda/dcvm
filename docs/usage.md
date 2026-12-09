@@ -359,7 +359,8 @@ dcvm command holds the VM:
   at least 30 minutes apart saw them.
 
 A VM whose delete was interrupted refuses every command of users and admins
-except `delete`, `info` and `ttl` (`denied`, exit 77); `dcvm delete <vm>`
+except `delete`, `info` and `ttl` (`denied`, exit 77; `relay` and `wait`
+answer `not-found`); `dcvm delete <vm>`
 finishes it at once. Records without a domain, folders without a record and
 domains without a record are only reported, by `dcvm doctor`.
 
@@ -412,8 +413,10 @@ VM's next packet, so it also cuts connections it already has open.
 `dcvm info` shows the egress too.
 
 A VM limited from its first boot can't install its packages, updates or
-`-k` packages from the internet (cloud-init goes on without them). Create it
-open, wait for its setup, then close it:
+`-k` packages from the internet (cloud-init goes on without them), and its
+setup may never be marked done, so `dcvm wait` exits 1 at its timeout
+although SSH answers (`create --wait` waits for SSH only). Create it open,
+wait for its setup, then close it:
 
 ```bash
 dcvm create web -f -k nginx --wait && dcvm wait web && dcvm egress web none

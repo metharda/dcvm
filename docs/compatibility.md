@@ -99,7 +99,8 @@ in 1.x; new OSes get new numbers.
 
 An egress (`--egress`, `dcvm egress`, `egress` in limits.conf) is `open`,
 `none`, or IPv4 addresses and CIDRs separated by commas: at most 32, no
-leading zeros, no host bits (`10.0.0.1/8` is refused), no `/0`. dcvm stores
+leading zeros, no host bits (`10.0.0.1/8` is refused), no `/0` (nor CIDRs
+that merge into it, such as `0.0.0.0/1,128.0.0.0/1`). dcvm stores
 and prints it collapsed and sorted (`10.0.0.0/8,1.2.3.4` is
 `1.2.3.4/32,10.0.0.0/8`). A `--tailscale-authkey` with an egress other than
 `open` is `invalid-argument`.
@@ -153,9 +154,8 @@ and the rest is on this allowlist, which only grows in 1.x: `help` (also `-h`,
 `info`, `ttl`, `start`, `stop`, `restart`, `delete`, `protect`, `unprotect`,
 `share`, `unshare`, `fix-lock`, `ssh`, `exec`, `create` (`-o` only with a
 number), `backup create|list|delete|restore` and `restore` (without `--base`),
-`network ports add|remove|show`, `template list|status`, `relay`,
-`known-hosts`, `wait` and `egress`. Anything else is
-`denied` (77). No command, a blank one, invalid UTF-8, over 64 KiB, an
+`network ports add|remove|show`, `template list|status`, `relay`, `wait`
+and `egress`. Anything else is `denied` (77). No command, a blank one, invalid UTF-8, over 64 KiB, an
 unbalanced quote, or a first word other than `dcvm` is `invalid-argument`
 (2). With `--json` before `--`, these refusals print the error object too.
 `-p`, `-r` and `--tailscale-authkey` of `create` reach dcvm as
@@ -232,7 +232,9 @@ SSH prints its normal object with `"ready": false` and exits 1. Interrupted
 while waiting (Ctrl-C), it prints that same object and exits 130: the VM
 exists, and the object says how to reach it. `wait --json` that times out,
 or whose VM is shut off or crashed, prints the `info --json` object (with
-`"ready": false`) and exits 1. A create of several VMs in one
+`"ready": false`) and exits 1; a VM deleted, made again under its name or
+handed to another user while `wait` runs, or whose delete was interrupted,
+gives `not-found`. A create of several VMs in one
 command (root and admins) that fails after making some prints their objects
 and exits with the failure's status, without an error object. The message is
 for people and may change; branch on the code.
@@ -266,8 +268,8 @@ other status from dcvm means one of the rows above.
 ended). It exits 1 with `failed` when the VM is not running, has no address
 yet, or its address is held by another VM, and when the connection is
 refused, times out (10 seconds) or breaks. It exits 1 with `not-found` when
-there is no such VM of yours, also when the VM is deleted or handed to
-another user while the relay is open. A relay whose stdout reader has gone
+there is no such VM of yours (also when its delete was interrupted), and
+when the VM is deleted or handed to another user while the relay is open. A relay whose stdout reader has gone
 exits 141.
 
 ### Error codes
@@ -372,9 +374,9 @@ gets exactly this answer too. Without `--json`, a missing VM is still a
 | `default_ttl` | unset | TTL a user's VM gets when `create` or `create-iso` has no `--ttl`, and a backup restored as a new VM; the shorter of it and `max_ttl` |
 | `reserve_memory_mb` | unset | Global only. A user's create or restore as a new VM is refused when every VM's memory plus the new one would leave the host less than this |
 | `reserve_disk_gb` | unset | Global only. A user's create, restore as a new VM or `backup create` is refused while `DATACENTER_BASE` has less than this free |
-| `lan` | `yes` | `no`: a user's VMs can't open connections to the host (DHCP, DNS and ping to `10.10.10.1` still work) or to private, CGNAT, link-local, multicast and reserved addresses |
-| `nfs` | `yes` | `no`: a user's VMs can't reach the host's NFS ports (111, 2049), and their new VMs get no NFS mount |
-| `egress` | `open` | The widest egress a user's VM may have, and the one it gets without `--egress` (also a backup restored as a new VM). `--egress` and `dcvm egress` must lie within it: `none` always does, CIDRs each inside one of its CIDRs, `open` only under `open`. VMs that exist keep theirs |
+| `lan` | `yes` | `yes` or `no` (another value is ignored). `no`: a user's VMs can't open connections to the host (DHCP, DNS and ping to `10.10.10.1` still work) or to private, CGNAT, link-local, multicast and reserved addresses |
+| `nfs` | `yes` | `yes` or `no` (another value is ignored). `no`: a user's VMs can't reach the host's NFS ports (111, 2049), and their new VMs get no NFS mount |
+| `egress` | `open` | The widest egress a user's VM may have, and the one it gets without `--egress` (also a backup restored as a new VM). `--egress` and `dcvm egress` must lie within it: `none` always does, CIDRs each inside one of its CIDRs, `open` only under `open`. A value dcvm can't read counts as `none`. VMs that exist keep theirs |
 | `user.<name>.<key>` | | Any key above but `reserve_memory_mb` and `reserve_disk_gb` for one user; wins over the global line |
 
 Environment settings: `DCVM_VERBOSE=1` and `NO_COLOR` for everyone;
@@ -410,7 +412,7 @@ version that not every supported host has:
 | `/etc/systemd/system/nftables.service.d/dcvm.conf` | Drop-in that loads `/etc/dcvm/isolation.nft` again when `nftables.service` starts, reloads or stops and that removed dcvm's tables, then marks the flush in `/run/dcvm/nftables-flushed` and starts `dcvm-boot.service`, which brings back libvirt's rules and the port forwards |
 | SELinux module `dcvm_nwfilter` | Only where SELinux is enabled and its policy knows `virtnwfilterd_t` (Fedora): lets virtnwfilterd use its own packet sockets (`semodule -l` lists it) |
 | `/run/dcvm/dcvm.sock` | The socket (group `dcvm`, mode 0660) |
-| `/var/log/dcvm/audit.log` | One JSON line per socket request and per VM that ends (`"event": "vm-end"`); format not stable |
+| `/var/log/dcvm/audit.log` | JSON lines for each socket request (when it starts and when it ends; a relay's first line has the VM's address and port) and one per VM that ends (`"event": "vm-end"`); format not stable |
 
 ## Socket protocol
 
