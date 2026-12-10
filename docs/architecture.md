@@ -122,7 +122,9 @@ sequenceDiagram
    and graphics `none` (or VNC on `127.0.0.1` for Kali and Debian 13). The VM
    is set to autostart with the host.
 6. **First boot.** cloud-init inside the guest creates the user, applies the
-   password hashes and SSH key, updates the package index, installs the base
+   password hashes and SSH key, turns on `netplan-configure.service` where
+   the image has it but leaves it off (Kali), so the network also comes up
+   on later boots, updates the package index, installs the base
    tools and each `-k` package one by one (a failure is logged to
    `/var/log/dcvm-packages.log` and does not stop the rest), and sets up
    nginx, Apache, MySQL/MariaDB or Docker when asked. This takes 1-3 minutes

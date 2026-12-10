@@ -1500,7 +1500,7 @@ test_root_username_userdata() {
     log_test "FAIL" "username root (one root entry, no create/sudo fields)"
   fi
   if echo "$users_block" | grep -q "^      - \"$key\"\$" && grep -qxF "    root:$(test_hash testpass123)" "$t/root.yaml" &&
-    ! grep -q 'testpass123' "$t/root.yaml" && ! grep -q '^bootcmd:' "$t/root.yaml"; then
+    ! grep -q 'testpass123' "$t/root.yaml" && ! sed -n '/^bootcmd:/,/^$/p' "$t/root.yaml" | grep -q chpasswd; then
     log_test "PASS" "username root (SSH key and password for root)"
   else
     log_test "FAIL" "username root (SSH key and password for root)"
@@ -1741,7 +1741,7 @@ test_userdata_passwords() {
   sql=$(ud_py "$t/root.yaml" "$sql_expr" 2>/dev/null)
   if [ "$sql" = "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('a''b #c');
 FLUSH PRIVILEGES;" ] && [ "$(ud_py "$t/root.yaml" 'd["chpasswd"]["list"]')" = "root:$(test_hash "$pw")" ] &&
-    [ "$(ud_py "$t/root.yaml" '"bootcmd" in d')" = "False" ]; then
+    [ "$(ud_py "$t/root.yaml" '"chpasswd" in str(d["bootcmd"])')" = "False" ]; then
     log_test "PASS" "username root: one password in chpasswd and ALTER USER only, MariaDB keeps socket auth (#36)"
   else
     log_test "FAIL" "username root: one password in chpasswd and ALTER USER only, MariaDB keeps socket auth (#36)" "$sql"
@@ -1914,12 +1914,12 @@ test_guest_setup_userdata() {
   local t r="" os
   t=$(mktemp -d)
   generate_test_userdata tester n "" "$t/arch.yaml" mariadb pw1234 archlinux
-  [ "$(ud_py "$t/arch.yaml" 'd["bootcmd"]' 2>/dev/null)" = "[\"sh -c 'test -e /var/lib/dcvm-pacman-keyring && exit 0; for i in 1 2 3 4 5 6; do pacman-key --init && pacman-key --populate archlinux && pacman -Sy --noconfirm archlinux-keyring && touch /var/lib/dcvm-pacman-keyring && exit 0; sleep 10; done; exit 1'\"]" ] && r+="keyring "
+  [ "$(ud_py "$t/arch.yaml" 'd["bootcmd"][1:]' 2>/dev/null)" = "[\"sh -c 'test -e /var/lib/dcvm-pacman-keyring && exit 0; for i in 1 2 3 4 5 6; do pacman-key --init && pacman-key --populate archlinux && pacman -Sy --noconfirm archlinux-keyring && touch /var/lib/dcvm-pacman-keyring && exit 0; sleep 10; done; exit 1'\"]" ] && r+="keyring "
   generate_test_userdata tester n "" "$t/d11.yaml" "" pw1234 debian11
   generate_test_userdata tester n "" "$t/d12.yaml" "" pw1234 debian12
   ud_py "$t/d11.yaml" '[w["content"] for w in d["write_files"] if w["path"] == "/etc/apt/sources.list"][0]' 2>/dev/null |
     grep -qx 'deb http://archive.debian.org/debian-security bullseye-security main' &&
-    ! grep -q 'sources.list\|bootcmd' "$t/d12.yaml" && r+="bullseye "
+    ! grep -q 'sources.list\|pacman-key' "$t/d12.yaml" && r+="bullseye "
   for os in debian12 ubuntu24.04 kali archlinux fedora44; do
     generate_test_userdata tester n "" "$t/u.yaml" docker pw1234 "$os"
     if [ "$os" = archlinux ]; then
@@ -1951,6 +1951,43 @@ FLUSH PRIVILEGES;" ] && [ "$(ud_py "$t/myroot.yaml" "$ud_sql_expr" 2>/dev/null)"
     log_test "PASS" "guest setup: Arch keyring retried, Debian 11 archive, docker is docker.io/moby-engine, MySQL root on auth_socket, -k mariadb set up, SQL failure logged, nginx+apache2 refused (#45, #46, #199)"
   else
     log_test "FAIL" "guest setup: Arch keyring retried, Debian 11 archive, docker is docker.io/moby-engine, MySQL root on auth_socket, -k mariadb set up, SQL failure logged, nginx+apache2 refused (#45, #46, #199)" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2016 # literal $ in the stub
+test_netplan_configure_userdata() {
+  if ! has_pyyaml; then
+    log_test "SKIP" "user-data enables netplan-configure.service" "python3 yaml not available"
+    return
+  fi
+  local t r="" os n cmd
+  local want="sh -c 'test -e /usr/lib/systemd/system/netplan-configure.service && ! systemctl -q is-enabled netplan-configure.service && systemctl enable netplan-configure.service || true'"
+  t=$(mktemp -d)
+  for os in debian11 debian12 debian13 ubuntu24.04 kali archlinux fedora44; do
+    generate_test_userdata tester n "" "$t/$os.yaml" "" pw1234 "$os"
+    n=1
+    [ "$os" = archlinux ] && n=2
+    [ "$(ud_py "$t/$os.yaml" 'd["bootcmd"][0]' 2>/dev/null)" = "$want" ] &&
+      [ "$(ud_py "$t/$os.yaml" 'len(d["bootcmd"])' 2>/dev/null)" = "$n" ] && r+="$os "
+  done
+  mkdir -p "$t/bin" "$t/units"
+  printf '#!/bin/sh\necho "$*" >>"%s/calls"\n[ "$1" = -q ] && shift\ncase "$1" in\nis-enabled) [ "$UNIT_ENABLED" = y ] ;;\nenable) exit "${ENABLE_RC:-0}" ;;\nesac\n' "$t" >"$t/bin/systemctl"
+  chmod +x "$t/bin/systemctl"
+  cmd=$(ud_py "$t/kali.yaml" 'd["bootcmd"][0]' 2>/dev/null)
+  cmd=${cmd//\/usr\/lib\/systemd\/system/$t/units}
+  : >"$t/units/netplan-configure.service"
+  rm -f "$t/calls"
+  UNIT_ENABLED=n PATH="$t/bin:$PATH" sh -c "$cmd" && [ "$(tail -n1 "$t/calls" 2>/dev/null)" = "enable netplan-configure.service" ] && r+="enables "
+  rm -f "$t/calls"
+  UNIT_ENABLED=y PATH="$t/bin:$PATH" sh -c "$cmd" && [ "$(cat "$t/calls" 2>/dev/null)" = "-q is-enabled netplan-configure.service" ] && r+="enabled-kept "
+  UNIT_ENABLED=n ENABLE_RC=1 PATH="$t/bin:$PATH" sh -c "$cmd" && r+="enable-fails-ok "
+  rm -f "$t/calls" "$t/units/netplan-configure.service"
+  UNIT_ENABLED=n PATH="$t/bin:$PATH" sh -c "$cmd" && [ ! -e "$t/calls" ] && r+="no-unit "
+  if [ "$r" = "debian11 debian12 debian13 ubuntu24.04 kali archlinux fedora44 enables enabled-kept enable-fails-ok no-unit " ]; then
+    log_test "PASS" "user-data enables netplan-configure.service where it exists, so Kali VMs keep their network after a restart"
+  else
+    log_test "FAIL" "user-data enables netplan-configure.service where it exists, so Kali VMs keep their network after a restart" "$r"
   fi
   rm -rf "$t"
 }
@@ -14151,6 +14188,7 @@ test_common_functions() {
   test_userdata_passwords
   test_userdata_per_os
   test_guest_setup_userdata
+  test_netplan_configure_userdata
   test_dhcp_clear_exact
   test_cleanup_dhcp_lease_failures
   test_dhcp_lease_edge_cases
