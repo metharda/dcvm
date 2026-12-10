@@ -21,6 +21,7 @@ MIN_DISK_SIZE_GB["ubuntu22.04"]=10
 MIN_DISK_SIZE_GB["ubuntu20.04"]=10
 MIN_DISK_SIZE_GB["archlinux"]=10
 MIN_DISK_SIZE_GB["fedora44"]=10
+MIN_DISK_SIZE_GB["fedora45"]=10
 MIN_DISK_SIZE_GB["kali"]=30 # Kali template is 25 GiB, so minimum must be larger
 
 OS_REQUIRES_VNC=("kali" "debian13")
@@ -43,9 +44,11 @@ FLAG_GRAPHICS=""
 ADDITIONAL_PACKAGES=""
 FLAG_TAILSCALE_AUTHKEY=""
 FLAG_TTL=""
+FLAG_EGRESS=""
 FLAG_WAIT=false
 FLAG_JSON=false
 FLAG_UEFI=false
+FLAG_SHARED=false
 
 declare -A TEMPLATE_SHA256
 TEMPLATE_SHA256["ubuntu-24.04-server-cloudimg-amd64.img"]=""
@@ -66,30 +69,32 @@ Usage: dcvm create <name>[,<name>...] [options]
 Options:
   -f, --force                    No questions: defaults for everything not given (needs -p)
   -p, --password <password>      Password of the VM user (4-128 characters)
-  -u, --username <name>          VM user (default: the OS name, e.g. ubuntu; root logs in as root)
-  -o, --os <1-9|file.iso>        OS (default 4, Ubuntu 24.04), or an installer ISO
+  -u, --username <name>          VM user, lowercase (default: the OS name, e.g. ubuntu; root logs in as root)
+  -o, --os <1-10|file.iso>       OS (default 4, Ubuntu 24.04), or an installer ISO
   -m, --memory <MB>              Memory (default 2048)
   -c, --cpus <N>                 vCPUs (default 2)
   -d, --disk <size>              Disk size (default 30G)
   -k, --packages <list>          Packages to install on first boot, comma separated
   --ip <address>                 Static IP on the dcvm network (default: DHCP)
+  --shared                       Other users' VMs may connect to it (dcvm share/unshare)
   --enable-root                  Root login with the same password
   -r, --root-password <pass>     Root login with its own password
   --disable-root                 No root login (-f turns it on otherwise)
   --with-ssh-key                 Add this host's SSH key (default)
   --without-ssh-key              Password login only
   --tailscale-authkey <key>      Install Tailscale and join the tailnet
-  --graphics <none|vnc|spice>    Display (default: none, VNC for OSes that need it)
+  --graphics <none|vnc|spice>    Display (default: none; VNC for Kali and Debian 13, which refuse none)
   --uefi                         UEFI firmware instead of BIOS
   --ttl <90m|2h|3d>              Delete the VM after this long
+  --egress <open|none|CIDRs>     Where it may connect past this host: anywhere (default), nowhere, or these IPv4 networks
   --wait                         Return once SSH answers (up to 10 minutes, 30 for an ISO)
   --json                         Print the result as JSON on stdout
   -h, --help                     Show this help
 
 OS:
-  1 Debian 13    2 Debian 12      3 Debian 11      4 Ubuntu 24.04
-  5 Ubuntu 22.04 6 Ubuntu 20.04   7 Arch Linux     8 Kali Linux
-  9 Fedora 44
+   1 Debian 13     2 Debian 12      3 Debian 11      4 Ubuntu 24.04
+   5 Ubuntu 22.04  6 Ubuntu 20.04   7 Arch Linux     8 Kali Linux
+   9 Fedora 44    10 Fedora 45
 
 Without -f, dcvm asks for every option you did not give.
 Several names, comma separated, create one VM each (root and dcvm admins only).
@@ -97,7 +102,7 @@ Packages: nginx, apache2, mysql-server, postgresql, php, nodejs, docker.io, tail
 
 Examples:
   dcvm create web -f -p "\$VM_PASSWORD"
-  dcvm create db -f -p "\$VM_PASSWORD" -m 4096 -c 4 -k mysql-server
+  dcvm create mysql -f -p "\$VM_PASSWORD" -m 4096 -c 4 -k mysql-server
   dcvm create ctf -f -p "\$VM_PASSWORD" -o 1 --ip 10.10.10.50
   dcvm create node1,node2,node3 -f -p "\$VM_PASSWORD"
   dcvm create lab
@@ -169,11 +174,7 @@ parse_arguments() {
       FLAG_GRAPHICS="$2"
       case "$FLAG_GRAPHICS" in
       none | vnc | spice | vnc,* | spice,*) ;;
-      *)
-        echo "Error: Invalid graphics mode '$FLAG_GRAPHICS'." >&2
-        echo "Supported values: none, vnc, vnc,listen=..., spice, spice,listen=..." >&2
-        exit 1
-        ;;
+      *) die invalid-argument "Invalid graphics mode '$FLAG_GRAPHICS' (none, vnc, vnc,listen=..., spice, spice,listen=...)" ;;
       esac
       shift 2 || need_value "$1"
       ;;
@@ -185,12 +186,20 @@ parse_arguments() {
       FLAG_TTL="$2"
       shift 2 || need_value "$1"
       ;;
+    --egress)
+      FLAG_EGRESS="$2"
+      shift 2 || need_value "$1"
+      ;;
     --wait)
       FLAG_WAIT=true
       shift
       ;;
     --uefi)
       FLAG_UEFI=true
+      shift
+      ;;
+    --shared)
+      FLAG_SHARED=true
       shift
       ;;
     --json)
@@ -201,18 +210,13 @@ parse_arguments() {
       show_usage
       exit 0
       ;;
-    -*)
-      echo "Unknown option: $1 (dcvm create --help)" >&2
-      exit 1
-      ;;
+    -*) die invalid-argument "Unknown option: $1 (dcvm create --help)" ;;
     *)
       [ -z "$VM_NAME" ] && {
         VM_NAME="$1"
         shift
       } || {
-        echo "Error: Unexpected argument '$1'" >&2
-        echo "If you want to install packages, use: -k <package1,package2,...>" >&2
-        exit 1
+        die invalid-argument "Unexpected argument '$1' (packages go in -k <package1,package2,...>)"
       }
       ;;
     esac
@@ -243,6 +247,7 @@ check_dependencies() {
     echo "Please install them first and try again."
     exit 1
   fi
+  vm_isolation_ready || exit $?
 
   if ! virsh net-info "$NETWORK_NAME" >/dev/null 2>&1; then
     print_error "Network '$NETWORK_NAME' does not exist"
@@ -269,12 +274,42 @@ iso_handoff_check() {
     "$([ "${PASSWORD_GIVEN:-false}" = true ] && echo -p)" \
     "$([ "$FLAG_ENABLE_ROOT" = y ] && echo --enable-root)"; do
     [ -z "$opt" ] && continue
-    print_error "$opt does nothing with an ISO: the installer sets up the OS"
-    exit 1
+    die invalid-argument "$opt does nothing with an ISO: the installer sets up the OS"
   done
   if [ "${#VM_NAMES[@]}" -gt 1 ]; then
-    print_error "One VM per ISO create"
-    exit 1
+    die invalid-argument "One VM per ISO create"
+  fi
+}
+
+# Only a path or an .iso name is an ISO, so a stray file named 4 in the cwd is not.
+is_iso_choice() { [[ "$1" == *.[iI][sS][oO] ]] || [[ "$1" == */* && -f "$1" ]]; }
+
+# Every option but -f, --wait, --json and the secrets (create_secrets), with defaults filled in (docs/compatibility.md#retries).
+create_spec() {
+  local ip="" root=on ssh_key=on
+  [ -z "$BASE_STATIC_IP" ] || ip=$(compute_incremental_ip "$BASE_STATIC_IP" "$1" "${#VM_NAMES[@]}" 2>/dev/null)
+  [ "$FLAG_DISABLE_ROOT" = true ] && root=off
+  [ "$FLAG_DISABLE_SSH_KEY" = true ] && [ "$FLAG_WITH_SSH_KEY" != true ] && ssh_key=off
+  # egress only when given, so a VM made before it existed still matches its retry.
+  printf 'os=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s packages=%s root=%s ssh_key=%s graphics=%s uefi=%s ttl=%s shared=%s%s' \
+    "${FLAG_OS:-$DEFAULT_OS}" "${FLAG_CPUS:-$DEFAULT_CPUS}" "${FLAG_MEMORY:-$DEFAULT_MEMORY}" "${FLAG_DISK_SIZE:-$DEFAULT_DISK_SIZE}" \
+    "$ip" "$FLAG_USERNAME" "${ADDITIONAL_PACKAGES//[[:space:]]/}" "$root" "$ssh_key" "$FLAG_GRAPHICS" "$FLAG_UEFI" "$FLAG_TTL" "$FLAG_SHARED" \
+    "${FLAG_EGRESS:+ egress=$FLAG_EGRESS}"
+}
+
+# Length-prefixed, so no two different sets of secrets join to the same text; a digest, as openssl passwd reads only 256 bytes.
+create_secrets() {
+  printf '%s:%s%s:%s%s' "${#FLAG_PASSWORD}" "$FLAG_PASSWORD" "${#FLAG_ROOT_PASSWORD}" "$FLAG_ROOT_PASSWORD" "$FLAG_TAILSCALE_AUTHKEY" | sha256sum | cut -d' ' -f1
+}
+
+# An older host's osinfo-db lacks newer releases (Ubuntu 20.04 has no debian13): use the newest one it knows.
+known_os_variant() {
+  local ids
+  ids=$(cat /usr/share/osinfo/os/*/*.xml /etc/osinfo/os/*/*.xml 2>/dev/null | sed -n 's|.*<short-id>\(.*\)</short-id>.*|\1|p')
+  if [ -z "$ids" ] || grep -qx -- "$1" <<<"$ids"; then
+    echo "$1"
+  else
+    grep -E "^${1%%[0-9]*}[0-9.]+$" <<<"$ids" | sort -V | tail -1 | grep . || echo generic
   fi
 }
 
@@ -287,6 +322,7 @@ select_os() {
 			  1  Debian 13       4  Ubuntu 24.04 (default)   7  Arch Linux
 			  2  Debian 12       5  Ubuntu 22.04             8  Kali Linux
 			  3  Debian 11       6  Ubuntu 20.04             9  Fedora 44
+			                                                10  Fedora 45
 			  or the path to an ISO file
 			EOF
       read -r -p "Choose [4]: " VM_OS_CHOICE || no_input
@@ -339,16 +375,18 @@ select_os() {
   9)
     VM_OS="fedora44"
     TEMPLATE_FILE="$DATACENTER_BASE/storage/templates/Fedora-Cloud-Base-Generic-44.x86_64.qcow2"
-    OS_VARIANT="fedora-unknown"
-    osinfo-query os -f short-id 2>/dev/null | awk '{print $1}' | grep -qx fedora44 && OS_VARIANT="fedora44"
+    OS_VARIANT="fedora44"
+    ;;
+  10)
+    VM_OS="fedora45"
+    TEMPLATE_FILE="$DATACENTER_BASE/storage/templates/Fedora-Cloud-Base-Generic-45.x86_64.qcow2"
+    OS_VARIANT="fedora45"
     ;;
   *)
 
-    # Only a path or an .iso name is an ISO, so a stray file named 4 in the cwd is not.
-    if [[ "$VM_OS_CHOICE" == *.[iI][sS][oO] ]] || [[ "$VM_OS_CHOICE" == */* && -f "$VM_OS_CHOICE" ]]; then
+    if is_iso_choice "$VM_OS_CHOICE"; then
       if [ "$(caller_role)" != root ] && [ "$VM_OS_CHOICE" != "$DATACENTER_BASE/vms/$VM_NAME/installer.iso" ]; then
-        print_error "Pass the ISO as a file instead: dcvm create $VM_NAME -o <file.iso>"
-        exit 1
+        die invalid-argument "Pass the ISO as a file instead: dcvm create $VM_NAME -o <file.iso>"
       fi
       print_info "Detected ISO file - switching to custom ISO installation mode..."
       local force_flag=()
@@ -363,25 +401,30 @@ select_os() {
         ${FLAG_DISK_SIZE:+-d "$FLAG_DISK_SIZE"} \
         ${FLAG_STATIC_IP:+--ip "$FLAG_STATIC_IP"} \
         ${FLAG_TTL:+--ttl "$FLAG_TTL"} \
+        ${FLAG_EGRESS:+--egress "$FLAG_EGRESS"} \
         ${FLAG_USERNAME:+-u "$FLAG_USERNAME"} \
         ${FLAG_GRAPHICS:+--graphics "$FLAG_GRAPHICS"} \
         $([ "$FLAG_UEFI" = true ] && echo --uefi) \
+        $([ "$FLAG_SHARED" = true ] && echo --shared) \
         $([ "$FLAG_JSON" = true ] && echo --json) \
         $([ "$FLAG_WAIT" = true ] && echo --wait) \
         "${force_flag[@]}"
       exit $?
     fi
     if [ "$FORCE_MODE" = true ] || [ -n "$FLAG_OS" ]; then
-      print_error "Invalid OS selection: $VM_OS_CHOICE. Must be 1-9 or path to ISO file."
-      exit 1
+      die invalid-argument "Invalid OS selection: $VM_OS_CHOICE. Must be 1-10 or path to ISO file."
     else
-      echo "Invalid selection! Please enter 1-9 or full path to an ISO file."
+      echo "Invalid selection! Please enter 1-10 or full path to an ISO file."
       echo ""
       select_os
       return
     fi
     ;;
   esac
+  # Without a video device their GRUB loops and the VM never boots.
+  if [ "${FLAG_GRAPHICS:-}" = none ] && os_requires_vnc "$VM_OS"; then
+    die invalid-argument "Kali and Debian 13 need a display: use --graphics vnc or spice, or leave --graphics out"
+  fi
   if [ ! -f "$TEMPLATE_FILE" ]; then
     mkdir -p "$DATACENTER_BASE/storage/templates"
     local tmpl_key
@@ -413,13 +456,7 @@ setup_user_account() {
   if [ -n "$FLAG_USERNAME" ]; then
     VM_USERNAME="$FLAG_USERNAME"
     if ! validate_username "$VM_USERNAME"; then
-      print_error "Invalid username: $VM_USERNAME"
-      print_error "Username requirements:"
-      echo "  - 3-32 characters long"
-      echo "  - Start with letter or underscore"
-      echo "  - Only letters, numbers, underscore, hyphen allowed"
-      echo "  - Not a reserved name: admin, administrator, sysadmin, user, guest"
-      exit 1
+      die invalid-argument "Invalid username: $VM_USERNAME (3-32 characters, starts with a lowercase letter or _, only lowercase letters, digits, _ and -, not admin, administrator, sysadmin, user or guest, nor an account the image already has, such as daemon, www-data, nobody or sshd)"
     fi
     [ "$FORCE_MODE" = true ] && print_success "Username: $VM_USERNAME" || print_success "Username set to: $VM_USERNAME"
   elif [ "$FORCE_MODE" = true ]; then
@@ -438,15 +475,10 @@ setup_user_account() {
   if [ -n "$FLAG_PASSWORD" ]; then
     [ "$FORCE_MODE" = true ] && print_info "Password setup" || ui_section "Password" "for $VM_USERNAME"
     VM_PASSWORD="$FLAG_PASSWORD"
-    validation_result=$(validate_password "$VM_PASSWORD")
-    [ $? -ne 0 ] && {
-      print_error "Invalid password: $validation_result"
-      exit 1
-    }
+    validation_result=$(validate_password "$VM_PASSWORD") || die invalid-argument "Invalid password: $validation_result"
     [ "$FORCE_MODE" = true ] && print_success "Password configured" || print_success "User '$VM_USERNAME' password configured successfully"
   elif [ "$FORCE_MODE" = true ]; then
-    print_error "Password is required in force mode. Use -p <password>"
-    exit 1
+    die invalid-argument "Password is required in force mode. Use -p <password>"
   else
     interactive_prompt_password
   fi
@@ -459,16 +491,14 @@ setup_root_access() {
   local root_flag="$FLAG_ENABLE_ROOT"
   if [ "$FLAG_DISABLE_ROOT" = true ]; then
     if [ "$VM_USERNAME" = "root" ] || [ -n "$FLAG_ENABLE_ROOT" ]; then
-      print_error "--disable-root can't be combined with username root, --enable-root or --root-password"
-      exit 1
+      die invalid-argument "--disable-root can't be combined with username root, --enable-root or --root-password"
     fi
     root_flag="n"
   fi
 
   if [ "$VM_USERNAME" = "root" ]; then
     if [ -n "$FLAG_ROOT_PASSWORD" ] && [ "$FLAG_ROOT_PASSWORD" != "$VM_PASSWORD" ]; then
-      print_error "Username is root: use only -p for root's password (--root-password differs)"
-      exit 1
+      die invalid-argument "Username is root: use only -p for root's password (--root-password differs)"
     fi
     ENABLE_ROOT="y"
     ROOT_PASSWORD="$VM_PASSWORD"
@@ -484,11 +514,7 @@ setup_root_access() {
     if [[ "$ENABLE_ROOT" =~ ^[Yy]$ ]]; then
       if [ -n "$FLAG_ROOT_PASSWORD" ]; then
         ROOT_PASSWORD="$FLAG_ROOT_PASSWORD"
-        validation_result=$(validate_password "$ROOT_PASSWORD")
-        [ $? -ne 0 ] && {
-          print_error "Invalid root password: $validation_result"
-          exit 1
-        }
+        validation_result=$(validate_password "$ROOT_PASSWORD") || die invalid-argument "Invalid root password: $validation_result"
       else
         ROOT_PASSWORD="$VM_PASSWORD"
       fi
@@ -504,11 +530,7 @@ setup_root_access() {
       if [[ "$ENABLE_ROOT" =~ ^[Yy]$ ]]; then
         if [ -n "$FLAG_ROOT_PASSWORD" ]; then
           ROOT_PASSWORD="$FLAG_ROOT_PASSWORD"
-          validation_result=$(validate_password "$ROOT_PASSWORD")
-          [ $? -ne 0 ] && {
-            print_error "Invalid root password: $validation_result"
-            exit 1
-          }
+          validation_result=$(validate_password "$ROOT_PASSWORD") || die invalid-argument "Invalid root password: $validation_result"
         else
           ROOT_PASSWORD="$VM_PASSWORD"
         fi
@@ -598,7 +620,8 @@ compute_incremental_ip() {
 
 setup_static_ip() {
   if [ -n "$FLAG_STATIC_IP" ]; then
-    claim_static_ip "$VM_NAME" "$FLAG_STATIC_IP" || exit 1
+    validate_ip_in_subnet "$FLAG_STATIC_IP" >&2 || exit "$(error_status invalid-argument)"
+    claim_static_ip "$VM_NAME" "$FLAG_STATIC_IP" || exit
     [ "$FORCE_MODE" = true ] && print_info "Static IP: $FLAG_STATIC_IP" || print_success "Using static IP: $FLAG_STATIC_IP"
   elif [ "$FORCE_MODE" != true ]; then
     interactive_prompt_static_ip
@@ -627,8 +650,7 @@ valid_tailscale_authkey() { [[ "$1" =~ ^tskey-[A-Za-z0-9_-]+$ ]]; }
 setup_tailscale() {
   TAILSCALE_AUTHKEY=""
   if [ -n "$FLAG_TAILSCALE_AUTHKEY" ] && ! valid_tailscale_authkey "$FLAG_TAILSCALE_AUTHKEY"; then
-    print_error "Invalid Tailscale auth key: it must look like tskey-auth-..."
-    exit 1
+    die invalid-argument "Invalid Tailscale auth key: it must look like tskey-auth-..."
   fi
   if [ -n "$FLAG_TAILSCALE_AUTHKEY" ] && ! wants_tailscale; then
     if [ -n "$ADDITIONAL_PACKAGES" ]; then
@@ -693,9 +715,9 @@ interactive_prompt_username() {
       print_error "Invalid username! Requirements:"
       cat <<-EOF
 			  - 3-32 characters long
-			  - Start with letter or underscore
-			  - Only letters, numbers, underscore, hyphen allowed
-			  - Not a reserved name: admin, administrator, sysadmin, user, guest
+			  - Start with a lowercase letter or underscore
+			  - Only lowercase letters, numbers, underscore, hyphen allowed
+			  - Not a reserved name (admin, administrator, sysadmin, user, guest) or an account the image already has (daemon, www-data, nobody, sshd...)
 			  - Examples: dbadmin, user1, my_user, test-vm, root
 			
 			EOF
@@ -966,34 +988,28 @@ setup_vm_resources() {
     VM_CPUS="${FLAG_CPUS:-$DEFAULT_CPUS}"
     VM_DISK_SIZE="${FLAG_DISK_SIZE:-$(get_default_disk_size)}"
     [[ ! "$VM_MEMORY" =~ ^[0-9]+$ ]] && {
-      print_error "Memory must be a number"
-      exit 1
+      die invalid-argument "Memory must be a number"
     }
     [ "$VM_MEMORY" -lt 512 ] && {
-      print_error "Memory must be at least 512MB"
-      exit 1
+      die invalid-argument "Memory must be at least 512MB"
     }
     [ "$VM_MEMORY" -gt "$MAX_VM_MEMORY" ] && print_warning "Warning: Requested ${VM_MEMORY}MB exceeds recommended ${MAX_VM_MEMORY}MB"
     [[ ! "$VM_CPUS" =~ ^[0-9]+$ ]] && {
-      print_error "CPU count must be a number"
-      exit 1
+      die invalid-argument "CPU count must be a number"
     }
     [ "$VM_CPUS" -lt 1 ] && {
-      print_error "CPU count must be at least 1"
-      exit 1
+      die invalid-argument "CPU count must be at least 1"
     }
     [ "$VM_CPUS" -gt "$MAX_VM_CPUS" ] && print_warning "Warning: Requested ${VM_CPUS} CPUs exceeds recommended ${MAX_VM_CPUS}"
-    validate_disk_size "$VM_DISK_SIZE" || exit 1
+    validate_disk_size "$VM_DISK_SIZE" || exit "$(error_status invalid-argument)"
   else
     if [ -n "$FLAG_MEMORY" ]; then
       VM_MEMORY="$FLAG_MEMORY"
       [[ ! "$VM_MEMORY" =~ ^[0-9]+$ ]] && {
-        print_error "Memory must be a number"
-        exit 1
+        die invalid-argument "Memory must be a number"
       }
       [ "$VM_MEMORY" -lt 512 ] && {
-        print_error "Memory must be at least 512MB"
-        exit 1
+        die invalid-argument "Memory must be at least 512MB"
       }
       [ "$VM_MEMORY" -gt "$MAX_VM_MEMORY" ] && print_warning "Warning: Requested ${VM_MEMORY}MB exceeds recommended ${MAX_VM_MEMORY}MB"
     else
@@ -1002,12 +1018,10 @@ setup_vm_resources() {
     if [ -n "$FLAG_CPUS" ]; then
       VM_CPUS="$FLAG_CPUS"
       [[ ! "$VM_CPUS" =~ ^[0-9]+$ ]] && {
-        print_error "CPU count must be a number"
-        exit 1
+        die invalid-argument "CPU count must be a number"
       }
       [ "$VM_CPUS" -lt 1 ] && {
-        print_error "CPU count must be at least 1"
-        exit 1
+        die invalid-argument "CPU count must be at least 1"
       }
       [ "$VM_CPUS" -gt "$MAX_VM_CPUS" ] && print_warning "Warning: Requested ${VM_CPUS} CPUs exceeds recommended ${MAX_VM_CPUS}"
     else
@@ -1015,7 +1029,7 @@ setup_vm_resources() {
     fi
     if [ -n "$FLAG_DISK_SIZE" ]; then
       VM_DISK_SIZE="$FLAG_DISK_SIZE"
-      validate_disk_size "$VM_DISK_SIZE" || exit 1
+      validate_disk_size "$VM_DISK_SIZE" || exit "$(error_status invalid-argument)"
     else
       interactive_prompt_disk
     fi
@@ -1099,6 +1113,12 @@ generate_cloud_init_userdata() {
     nginx_root=/usr/share/nginx/html web_owner=apache:apache apache_service=httpd vim_package=vim-enhanced
   fi
   base_packages="$base_packages htop curl wget net-tools rsync nano $vim_package tree unzip"
+  local nfs_runcmd=""
+  # A mount the host rejects would hold runcmd for minutes (nfs retry=): only VMs whose owner may use the share get it.
+  if [ "$(caller_role)" != user ] || [ "$(user_limit "$(caller_user)" nfs)" = yes ]; then
+    nfs_runcmd="  - echo \"${NETWORK_SUBNET:-10.10.10}.1:${DATACENTER_BASE}/nfs-share /mnt/shared nfs defaults,nofail,_netdev 0 0\" >> /etc/fstab
+  - mount -a || true"
+  fi
   case "$VM_OS" in debian*) base_packages="$base_packages unattended-upgrades" ;; esac
 
   # -k packages are installed one by one in runcmd, so one unavailable
@@ -1238,9 +1258,11 @@ packages:
 $(
     # shellcheck disable=SC2086 # one package per word
     printf '  - %s\n' $base_packages
-  )$(if [ "$VM_OS" = archlinux ]; then echo "
-# The Arch image ships no pacman keyring; package_update runs after bootcmd. Retried until it works once.
+  )
+# netplan 1.2+ writes the networkd files at boot only from this unit, and Kali's preset disables it: later boots got no network.
 bootcmd:
+  - sh -c 'test -e /usr/lib/systemd/system/netplan-configure.service && ! systemctl -q is-enabled netplan-configure.service && systemctl enable netplan-configure.service || true'$(if [ "$VM_OS" = archlinux ]; then echo "
+# The Arch image ships no pacman keyring; package_update runs after bootcmd. Retried until it works once.
   - sh -c 'test -e /var/lib/dcvm-pacman-keyring && exit 0; for i in 1 2 3 4 5 6; do pacman-key --init && pacman-key --populate archlinux && pacman -Sy --noconfirm archlinux-keyring && touch /var/lib/dcvm-pacman-keyring && exit 0; sleep 10; done; exit 1'"; fi)
 
 write_files:
@@ -1295,9 +1317,8 @@ runcmd:
   - systemctl status $ssh_service --no-pager
   - mkdir -p /mnt/shared
   - chown $VM_USERNAME:$VM_USERNAME /mnt/shared
-  - echo "${NETWORK_SUBNET:-10.10.10}.1:${DATACENTER_BASE}/nfs-share /mnt/shared nfs defaults,nofail,_netdev 0 0" >> /etc/fstab
-  - mount -a || true
-  - mkdir -p $vm_home/{Documents,Downloads,Scripts}
+$nfs_runcmd
+  - mkdir -p $vm_home/Documents $vm_home/Downloads $vm_home/Scripts
   - chown -R $VM_USERNAME:$VM_USERNAME $vm_home
 $(if [ -n "$EXTRA_PACKAGES_RUNCMD" ]; then echo "$EXTRA_PACKAGES_RUNCMD"; fi)
 $(if [ "$NGINX_REQUESTED" = true ]; then
@@ -1371,6 +1392,9 @@ TAILSCALE_EOF
   - wall "VM $VM_NAME is ready! Login as $VM_USERNAME"
   # cloud-init's copies of this file hold the password hashes and keys; the VM user has sudo.
   - rm -f /var/lib/cloud/instance/user-data.txt* /var/lib/cloud/instance/cloud-config.txt /var/lib/cloud/instance/obj.pkl /var/lib/cloud/instance/scripts/runcmd
+  # Last: the SSH banner's marker tells dcvm wait that every item above has run; sshd -t keeps a refused line from costing SSH.
+  - |
+    grep -q '^VersionAddendum' /etc/ssh/sshd_config || { echo 'VersionAddendum dcvm-setup-done' >>/etc/ssh/sshd_config; sshd -t && systemctl restart $ssh_service || sed -i '/^VersionAddendum dcvm-setup-done$/d' /etc/ssh/sshd_config; }
 
 final_message: |
   VM $VM_NAME setup completed!
@@ -1511,6 +1535,10 @@ install_vm() {
   VM_GRAPHICS_USED=$GRAPHICS
   # Undo removes this UUID, never whichever domain holds the name by then.
   VM_UUID=$(cat /proc/sys/kernel/random/uuid) || exit 1
+  if ! define_vm_filters; then
+    print_error "Could not define dcvm's network filters: is libvirt's nwfilter driver installed? (dcvm doctor)"
+    exit 1
+  fi
   local vi=(virt-install
     --name "$VM_NAME"
     --metadata "uuid=$VM_UUID"
@@ -1521,8 +1549,8 @@ install_vm() {
     --disk "path=$DATACENTER_BASE/vms/$VM_NAME/${VM_NAME}-disk.qcow2,device=disk"
     --disk "path=$DATACENTER_BASE/vms/$VM_NAME/cloud-init.iso,device=cdrom,format=raw"
     --graphics "$GRAPHICS"
-    --os-variant "$OS_VARIANT"
-    --network "network=$NETWORK_NAME${VM_MAC:+,mac=$VM_MAC}"
+    --os-variant "$(known_os_variant "$OS_VARIANT")"
+    --network "network=$NETWORK_NAME${VM_MAC:+,mac=$VM_MAC},filterref=dcvm-new"
     --console pty,target_type=serial
     --import
     --noautoconsole)
@@ -1558,10 +1586,17 @@ undo_create() {
   [ $? -ne 0 ] && [ "${CREATING:-false}" = true ] || return
   if [ -n "${VM_UUID:-}" ]; then
     virsh destroy "$VM_UUID" >/dev/null 2>&1
-    virsh undefine "$VM_UUID" --nvram >/dev/null 2>&1 || virsh undefine "$VM_UUID" >/dev/null 2>&1
+    if virsh undefine "$VM_UUID" --nvram >/dev/null 2>&1 || virsh undefine "$VM_UUID" >/dev/null 2>&1; then
+      audit_vm_end "$VM_NAME" create-failed
+    fi
   fi
   # A domain of that name now is not ours: its files stay.
   check_vm_exists "$VM_NAME" && return
+  # This run's domain is gone: its record and its MAC in the network sets go too.
+  if [ -n "${VM_UUID:-}" ]; then
+    registry_remove "$VM_NAME"
+    refresh_vm_filters >/dev/null 2>&1 || :
+  fi
   if [ "${VM_DIR_MADE:-false}" = true ]; then
     rm -rf "${DATACENTER_BASE:?}/vms/$VM_NAME"
   elif [ "${DISK_MADE:-false}" = true ]; then
@@ -1664,14 +1699,42 @@ EOF
   fi
 }
 
+report_vm() {
+  local vm_ip="" ready=null state
+  if [ "$FLAG_WAIT" = true ]; then
+    if vm_ip=$(wait_for_vm "$VM_NAME" 600); then
+      ready=true
+      ui_step ok "Ready" "SSH answers on $vm_ip"
+    else
+      ready=false WAIT_FAILED=true
+      if [ -e "${DCVM_CANCEL_FILE:-}" ]; then
+        ui_step warn "Ready" "Stopped waiting: the command was cancelled; the VM exists (dcvm info $VM_NAME)"
+      elif state=$(get_vm_state "$VM_NAME") && { [ "$state" = "shut off" ] || [ "$state" = crashed ]; }; then
+        ui_step warn "Ready" "$VM_NAME is $state, so SSH cannot answer; start it with dcvm start $VM_NAME"
+      else
+        ui_step warn "Ready" "SSH did not answer within 10 minutes; the VM exists (dcvm info $VM_NAME)"
+      fi
+    fi
+  fi
+  if [ "$FLAG_JSON" = true ]; then
+    [ -n "$vm_ip" ] || vm_ip=$(get_vm_ip "$VM_NAME")
+    valid_vm_ip "$vm_ip" || vm_ip=""
+    printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":"%s","expires":%s,"egress":%s,"ready":%s,"display_password":%s,"created":%s}\n' "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" \
+      "$([ -n "$vm_ip" ] && echo "\"$vm_ip\"" || echo null)" "$VM_USERNAME" "$(registry_get "$VM_NAME" expires | grep . || echo null)" "$(json_str "$(vm_egress_policy "$VM_NAME")")" "$ready" \
+      "$([ -n "$VNC_PW" ] && echo "\"$VNC_PW\"" || echo null)" "$1" >&3
+  elif [ "$1" = false ]; then
+    return 0
+  elif [ "${DCVM_VERBOSE:-0}" = 1 ]; then show_post_creation_info_verbose; else show_post_creation_info; fi
+}
+
 main() {
   if [[ "${1:-}" == "-h" ]] || [[ "${1:-}" == "--help" ]]; then
     show_usage
     exit 0
   fi
   if [ $# -lt 1 ]; then
-    show_usage
-    exit 1
+    show_usage >&2
+    exit "$(error_status invalid-argument)"
   fi
   load_dcvm_config
 
@@ -1689,20 +1752,35 @@ main() {
   # For an ISO create the client sends no environment secrets, so one here was typed with -p.
   [ -n "${DCVM_SECRET_PASSWORD:-}" ] && FLAG_PASSWORD="$DCVM_SECRET_PASSWORD" PASSWORD_GIVEN=true
   [ -z "$FLAG_PASSWORD" ] && [ "$(caller_role)" = root ] && FLAG_PASSWORD="${DCVM_PASSWORD:-}"
+  # Root runs without the client, which reads these for everyone else and skips them for an ISO.
+  if [ "$(caller_role)" = root ] && ! is_iso_choice "${FLAG_OS:-}"; then
+    [ -n "$FLAG_ROOT_PASSWORD" ] || [ -z "${DCVM_ROOT_PASSWORD:-}" ] || FLAG_ROOT_PASSWORD="$DCVM_ROOT_PASSWORD" FLAG_ENABLE_ROOT=y
+    [ -n "$FLAG_TAILSCALE_AUTHKEY" ] || FLAG_TAILSCALE_AUTHKEY="${DCVM_TAILSCALE_AUTHKEY:-}"
+  fi
   if [ -n "${DCVM_SECRET_ROOT_PASSWORD:-}" ]; then
     FLAG_ROOT_PASSWORD="$DCVM_SECRET_ROOT_PASSWORD"
     FLAG_ENABLE_ROOT=y
   fi
   [ -n "${DCVM_SECRET_TAILSCALE_AUTHKEY:-}" ] && FLAG_TAILSCALE_AUTHKEY="$DCVM_SECRET_TAILSCALE_AUTHKEY"
   if [ -n "$FLAG_TTL" ] && ! TTL_SECONDS=$(ttl_seconds "$FLAG_TTL"); then
-    print_error "--ttl must look like 90m, 2h or 3d (at most 3650d)"
-    exit 1
+    die invalid-argument "--ttl must look like 90m, 2h or 3d (at most 3650d)"
+  fi
+  # Not in FLAG_TTL: the spec records only what the caller typed, so a changed default_ttl never makes a retry differ.
+  [ -n "$FLAG_TTL" ] || [ "$(caller_role)" != user ] || [ -z "${DCVM_DEFAULT_TTL:-}" ] || TTL_SECONDS=$(ttl_seconds "$DCVM_DEFAULT_TTL") || TTL_SECONDS=""
+  if [ -n "$FLAG_EGRESS" ] && ! FLAG_EGRESS=$(egress_normalize "$FLAG_EGRESS" 2>/dev/null); then
+    die invalid-argument "--egress must be open, none, or IPv4 addresses or CIDRs separated by commas (at most 32, no /0, no host bits)"
+  fi
+  # Without --egress a user's VM gets the limits.conf egress the service passes.
+  EGRESS=${FLAG_EGRESS:-open}
+  [ -n "$FLAG_EGRESS" ] || [ "$(caller_role)" != user ] || EGRESS=$(egress_normalize "${DCVM_EGRESS_CAP:-open}" 2>/dev/null) || EGRESS=none
+  # Tailscale reaches its coordination server and peers across the internet; a limited VM would never join.
+  if [ -n "$FLAG_TAILSCALE_AUTHKEY" ] && [ "$EGRESS" != open ]; then
+    die invalid-argument "--tailscale-authkey needs a VM whose egress is open (its egress is $EGRESS)"
   fi
   if [ "${DCVM_ORIGIN:-terminal}" = agent ] && [ ! -t 0 ] && [ "$FORCE_MODE" != true ]; then
     FORCE_MODE=true
     if [ -z "$FLAG_PASSWORD" ] && [[ "$FLAG_OS" != *.iso && "$FLAG_OS" != *.ISO ]]; then
-      print_error "No terminal to ask on: pass -p <password> or set DCVM_PASSWORD (and -f for defaults)"
-      exit 1
+      die invalid-argument "No terminal to ask on: pass -p <password> or set DCVM_PASSWORD (and -f for defaults)"
     fi
   fi
   if [ "$FLAG_JSON" = true ]; then
@@ -1710,32 +1788,37 @@ main() {
   fi
 
   if [ -z "$VM_NAME" ]; then
-    print_error "VM name required. Usage: dcvm create <vm_name> [options]"
-    exit 1
+    die invalid-argument "VM name required. Usage: dcvm create <vm_name> [options]"
   fi
 
   if ! validate_vm_name_list "$VM_NAME"; then
-    exit 1
+    exit "$(error_status invalid-argument)"
   fi
 
   if [ -n "$ADDITIONAL_PACKAGES" ] && ! validate_package_list "$ADDITIONAL_PACKAGES"; then
-    exit 1
+    exit "$(error_status invalid-argument)"
   fi
   if web_servers_clash; then
-    print_error "-k nginx and apache2 both need port 80; choose one of them"
-    exit 1
+    die invalid-argument "-k nginx and apache2 both need port 80; choose one of them"
   fi
 
   IFS=',' read -ra VM_NAMES <<<"$VM_NAME"
   BASE_STATIC_IP="$FLAG_STATIC_IP"
+  [ -z "$BASE_STATIC_IP" ] || validate_ip_in_subnet "$BASE_STATIC_IP" >&2 || exit "$(error_status invalid-argument)"
 
-  for vm in "${VM_NAMES[@]}"; do
-    vm=$(trim_whitespace "$vm")
+  if is_iso_choice "$FLAG_OS"; then
+    VM_NAME=$(trim_whitespace "${VM_NAMES[0]}") VM_OS_CHOICE=$FLAG_OS
+    select_os
+  fi
+
+  # Specs before any VM is made: setting up one changes flags (setup_tailscale adds a package).
+  SPECS=()
+  for i in "${!VM_NAMES[@]}"; do
+    vm=$(trim_whitespace "${VM_NAMES[$i]}")
     [ -z "$vm" ] && continue
+    [ "$FORCE_MODE" = true ] && SPECS[i]=$(create_spec "$i")
     if check_vm_exists "$vm" && [ "$(registry_get "$vm" state)" != creating ]; then
-      print_error "VM $vm already exists"
-      echo "Use: dcvm delete $vm (to delete it first)"
-      exit 1
+      same_vm_or_die "$vm" "${SPECS[i]:-}" "$(create_secrets)"
     fi
   done
 
@@ -1743,21 +1826,23 @@ main() {
   get_host_info
 
   if [ ${#VM_NAMES[@]} -gt 1 ] && [ "$FORCE_MODE" != true ]; then
-    print_error "Multiple VMs require force mode (-f) with password (-p)"
-    echo "Example: dcvm create vm1,vm2,vm3 -f -p mypassword"
-    exit 1
+    die invalid-argument "Multiple VMs require force mode (-f) with password (-p), e.g. dcvm create vm1,vm2,vm3 -f -p mypassword"
   fi
 
   for i in "${!VM_NAMES[@]}"; do
     VM_NAME=$(trim_whitespace "${VM_NAMES[$i]}")
     [ -z "$VM_NAME" ] && continue
     if ! validate_vm_name "$VM_NAME"; then
-      exit 1
+      exit "$(error_status invalid-argument)"
     fi
-    lock_vm_name "$VM_NAME" || exit 1
+    lock_vm_name "$VM_NAME" || exit
     if check_vm_exists "$VM_NAME"; then
-      print_error "VM $VM_NAME already exists"
-      exit 1
+      same_vm_or_die "$VM_NAME" "${SPECS[i]:-}" "$(create_secrets)"
+      VM_USERNAME=$(registry_get "$VM_NAME" user) VNC_PW=$(vnc_password_of "$VM_NAME")
+      ui_done ok "$VM_NAME already exists" "made earlier with the same options; nothing was changed"
+      report_vm false
+      EXISTED=$((${EXISTED:-0} + 1))
+      continue
     fi
     # qemu-img create would truncate a disk left in the folder.
     if [ -e "$DATACENTER_BASE/vms/$VM_NAME/${VM_NAME}-disk.qcow2" ]; then
@@ -1788,7 +1873,7 @@ main() {
     setup_static_ip
     setup_tailscale
     setup_vm_resources
-    within_quota "$VM_CPUS" "${VM_MEMORY%MB}" "$(size_gb "$VM_DISK_SIZE")" "$VM_NAME" || exit 1
+    within_quota "$VM_CPUS" "${VM_MEMORY%MB}" "$(size_gb "$VM_DISK_SIZE")" "$VM_NAME" || exit
     show_vm_summary
     confirm_vm_creation
     ui_quiet
@@ -1810,33 +1895,24 @@ main() {
     [ -n "$FLAG_STATIC_IP" ] && save_static_ip "$VM_NAME" "$FLAG_STATIC_IP"
     [ -n "${VNC_PW:-}" ] && ui_step ok "Display" "password $VNC_PW (dcvm network vnc status $VM_NAME shows it again)"
     register_vm "$VM_NAME" "user=$VM_USERNAME" "cpus=$VM_CPUS" "memory_mb=${VM_MEMORY%MB}" \
-      "disk_gb=$(size_gb "$VM_DISK_SIZE")" "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}"
+      "disk_gb=$(size_gb "$VM_DISK_SIZE")" "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" \
+      "shared=$([ "$FLAG_SHARED" = true ] && echo 1 || echo 0)" "spec=${SPECS[i]:-}" \
+      "spec_secret=$([ -z "${SPECS[i]:-}" ] || generate_password_hash "$(create_secrets)")"
+    registry_set "$VM_NAME" "setup_marker=1"
+    registry_set "$VM_NAME" "egress=$EGRESS"
+    refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
     CREATING=false
     if [ "${VM_AUTOSTART_OK:-true}" = true ]; then
       ui_step ok "VM" "defined and started, starts with the host"
     else
       ui_step warn "VM" "defined and started, but autostart could not be set"
     fi
-    local vm_ip="" ready=null
-    if [ "$FLAG_WAIT" = true ]; then
-      if vm_ip=$(wait_for_vm "$VM_NAME" 600); then
-        ready=true
-        ui_step ok "Ready" "SSH answers on $vm_ip"
-      else
-        ready=false WAIT_FAILED=true
-        ui_step warn "Ready" "SSH did not answer within 10 minutes; the VM exists (dcvm info $VM_NAME)"
-      fi
-    fi
-    if [ "$FLAG_JSON" = true ]; then
-      [ -n "$vm_ip" ] || vm_ip=$(get_vm_ip "$VM_NAME")
-      valid_vm_ip "$vm_ip" || vm_ip=""
-      printf '{"name":"%s","state":"%s","ip":%s,"user":"%s","expires":%s,"ready":%s,"display_password":%s}\n' "$VM_NAME" "$(get_vm_state "$VM_NAME")" \
-        "$([ -n "$vm_ip" ] && echo "\"$vm_ip\"" || echo null)" "$VM_USERNAME" "$(registry_get "$VM_NAME" expires | grep . || echo null)" "$ready" \
-        "$([ -n "$VNC_PW" ] && echo "\"$VNC_PW\"" || echo null)" >&3
-    elif [ "${DCVM_VERBOSE:-0}" = 1 ]; then show_post_creation_info_verbose; else show_post_creation_info; fi
+    report_vm true
   done
 
-  if [ ${#VM_NAMES[@]} -gt 1 ]; then
+  if [ ${#VM_NAMES[@]} -gt 1 ] && [ "${EXISTED:-0}" -gt 0 ]; then
+    echo -e "${GREEN}${SYM_OK}${NC} $(plural $((${#VM_NAMES[@]} - EXISTED)) VM) created, $EXISTED already existed"
+  elif [ ${#VM_NAMES[@]} -gt 1 ]; then
     echo -e "${GREEN}${SYM_OK}${NC} All ${#VM_NAMES[@]} VMs created"
   fi
   [ "${WAIT_FAILED:-false}" = false ]

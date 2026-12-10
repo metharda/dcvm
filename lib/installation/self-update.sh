@@ -184,9 +184,21 @@ do_update() {
     sed 's/^/  /' "$UI_RUN_LOG"
     exit 1
   fi
+  local undone=""
+  # 0.9's post-update knows neither this version's nftables tables nor its filters, which would cut its new VMs off from other VMs.
+  if version_older "$remote_version" 1.0 && [[ -x "$INSTALL_LIB/installation/pre-revert.sh" ]]; then
+    undone=1
+    "$INSTALL_LIB/installation/pre-revert.sh" || {
+      rm -rf "$stage"
+      install_dcvm_services || print_warning "Could not restore the dcvm services: dcvm doctor --fix"
+      print_error "Could not undo this version's setup; $current_version stays installed"
+      exit 1
+    }
+  fi
   if ! install_dcvm_tree "$stage" "$INSTALL_BIN" "$INSTALL_LIB"; then
     rm -rf "$stage"
-    print_error "Could not install the new files; the previous version is in $backup_dir (dcvm self-update --revert)"
+    [[ -z "$undone" ]] || install_dcvm_services || print_warning "Could not restore the dcvm services: dcvm doctor --fix"
+    print_error "Could not install the new files; the previous version is in $backup_dir (dcvm self-update --revert)${undone:+, and sudo dcvm doctor --fix sets up its VM filters again}"
     exit 1
   fi
   rm -rf "$stage"

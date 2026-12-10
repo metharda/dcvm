@@ -109,3 +109,7 @@ dnsmasq.conf
 test/
 *-test
 testing/__pycache__/
+
+# Python bytecode (py_compile checks)
+__pycache__/
+*.pyc

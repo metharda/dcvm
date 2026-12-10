@@ -21,8 +21,8 @@ security practice, and anyone who wants a throwaway Linux box to try things
 on. Under the hood it's Bash on top of KVM/QEMU and libvirt, so every VM is an
 ordinary libvirt domain.
 
-- **One command, ready VM.** Nine built-in cloud images (Debian 11/12/13,
-  Ubuntu 20.04/22.04/24.04, Arch Linux, Kali Linux, Fedora 44). `dcvm create` returns in
+- **One command, ready VM.** Ten built-in cloud images (Debian 11/12/13,
+  Ubuntu 20.04/22.04/24.04, Arch Linux, Kali Linux, Fedora 44/45). `dcvm create` returns in
   about two seconds once the image is downloaded, and the VM finishes its
   first boot about a minute later.
 - **Set up on first boot.** User, password (stored only as a hash), SSH key,
@@ -38,7 +38,8 @@ ordinary libvirt domain.
   ISOs install without anyone watching. (Windows 11's TPM and Secure Boot
   are not set up.)
 - **For you and your agents, without root.** Members of the `dcvm` group
-  run dcvm from their own accounts and see only their own VMs, within quotas.
+  run dcvm from their own accounts and see only their own VMs, within quotas;
+  VMs of different users can't reach each other on the network.
   `--wait`, `--json`, `--ttl` and `dcvm exec` let an agent create a VM, test
   something in it and throw it away ([Users and agents](docs/users.md)).
 - **No lock-in.** No resident daemon; `virsh` and virt-manager keep working on
@@ -149,7 +150,7 @@ backup puts the VM back exactly as it was.
 | Task | Command |
 | :--- | :------ |
 | Create (wizard / one line) | `dcvm create myvm` · `dcvm create myvm -f -p "$PASS" -o 1 -m 4096 -c 4 -d 50G` |
-| Several at once (root and admins) | `dcvm create web,db,cache -f -p "$PASS"` |
+| Several at once (root and admins) | `dcvm create web,api,cache -f -p "$PASS"` |
 | From an installer ISO | `dcvm create-iso win --iso /isos/windows.iso -m 8192 -d 100G` |
 | List / overview | `dcvm list` · `dcvm status` |
 | Start, stop, restart (one or all) | `dcvm start web` · `dcvm stop --all` · `dcvm restart web` · `dcvm stop web --force` |
@@ -159,7 +160,7 @@ backup puts the VM back exactly as it was.
 | Back up and restore | `dcvm backup create web` · `dcvm backup list` · `dcvm backup restore web` |
 | Cloud images | `dcvm template status` · `dcvm template download -a` |
 | Use a VM over SSH | `dcvm ssh web` · `dcvm exec web -- make test` · `dcvm cp ./app web:app` |
-| Throwaway VM for a script | `dcvm create t1 --ttl 2h --wait --json` · `dcvm delete t1 --yes` |
+| Throwaway VM for a script | `dcvm create vm1 --ttl 2h --wait --json` · `dcvm ttl vm1 2h` · `dcvm delete vm1 --yes` |
 | Let others in without sudo | `sudo dcvm user add alice` · `dcvm whoami` |
 | Health check | `dcvm doctor` · `dcvm doctor --fix` |
 | Delete | `dcvm delete web` |
@@ -167,12 +168,13 @@ backup puts the VM back exactly as it was.
 
 `-o` picks the OS: `1` Debian 13, `2` Debian 12, `3` Debian 11, `4` Ubuntu
 24.04 (default), `5` Ubuntu 22.04, `6` Ubuntu 20.04, `7` Arch Linux, `8` Kali
-Linux, `9` Fedora 44. Defaults are 2048 MB RAM, 2 vCPUs and a 30G disk (Kali needs at least
+Linux, `9` Fedora 44, `10` Fedora 45. Defaults are 2048 MB RAM, 2 vCPUs and a 30G disk (Kali needs at least
 30G).
 
 > [!WARNING]
 > `dcvm delete` does not ask for confirmation; it removes the VM, its disk,
-> DHCP lease and port forwards right away. Backups are kept.
+> DHCP lease and port forwards right away. Backups are kept. `dcvm protect <vm>`
+> makes delete and restore refuse a VM.
 
 ## Requirements
 
@@ -215,24 +217,35 @@ DCVM_REPO_SLUG=you/dcvm DCVM_REPO_BRANCH=my-branch \
 ## Limitations
 
 - One Linux x86_64 host. No macOS or Windows hosts, no clusters.
-- Automatic setup covers the nine built-in images; ISO installs are manual.
+- Automatic setup covers the ten built-in images; ISO installs are manual.
 - Backups are cold (the VM is shut down) and depend on the VM's cloud image
   file (see above). There are no live snapshots.
 - Port forwarding covers SSH (22) and HTTP (80) for each running VM, uses
   host ports 2221-2299 and 8081-8179, and is reapplied after a host reboot
   by `dcvm-boot.service` (`dcvm network ports apply` does it by hand).
-- VMs share one bridge and can reach each other, including VMs of different
-  users; the optional NFS share is one folder for every VM.
+- VMs share one bridge. A user's own VMs reach each other; VMs of different
+  users don't, unless the owner shares one (`dcvm share`). Forwarded ports are
+  open to every VM, and so are the host's services and the optional NFS share
+  unless limits.conf sets `lan=no` or `nfs=no` for users' VMs.
 - Cloud images are checked against the checksum files their publishers put
   next to them on the official server (SHA256SUMS, SHA512SUMS); signatures
   are not checked, and a download is refused when that server gives no
   checksum.
 
+New in 1.0 for agents: `dcvm relay`, an ownership-checked relay for ssh's
+ProxyCommand; `dcvm wait` and `readiness` in `info --json`; per-VM egress
+control (`--egress`, `dcvm egress`); `dcvm agent-shell` for accounts that
+remote agents log in to; and in limits.conf `lan`, `nfs`, `egress`,
+`default_ttl`, `relays` and host reserves
+([Users and agents](docs/users.md#end-to-end-an-agent-on-another-machine)).
+Planned for 1.x, all additive: host keys known before first boot
+(`dcvm known-hosts`), an MCP server for agents, and per-VM resource limits.
+
 ## How it compares
 
 | Tool | Good for | Hosts |
 | :--- | :------- | :---- |
-| **dcvm** | Ready Linux VMs from nine cloud images or any ISO, with NAT networking, port forwards, backups and export/import in one CLI | Linux with KVM/libvirt |
+| **dcvm** | Ready Linux VMs from ten cloud images or any ISO, with NAT networking, port forwards, backups and export/import in one CLI | Linux with KVM/libvirt |
 | [Multipass](https://documentation.ubuntu.com/multipass/en/latest/) | Cloud-style Ubuntu VMs with cloud-init, snapshots, mounts and a GUI | Linux, macOS, Windows |
 | [Vagrant](https://developer.hashicorp.com/vagrant/intro) + [vagrant-libvirt](https://vagrant-libvirt.github.io/vagrant-libvirt/) | Reproducible environments described in a `Vagrantfile` you commit | Linux, macOS, Windows |
 | [virt-install](https://github.com/virt-manager/virt-manager/blob/main/man/virt-install.rst) | Full control over every libvirt install method and device | Linux with libvirt |
@@ -257,6 +270,8 @@ control over libvirt options.
 | [Operations](docs/operations.md) | Reading the checks, reboots, updates, logs, settings, troubleshooting |
 | [Security](docs/security.md) | Threat model, credentials, network exposure, hardening |
 | [Architecture](docs/architecture.md) | Components, the create flow, design decisions |
+| [Compatibility](docs/compatibility.md) | What stays stable through 1.x: commands, flags, JSON, exit statuses and error codes, config, files, the socket protocol |
+| [Non-goals](docs/non-goals.md) | What dcvm will not become, and what to use instead |
 | [Development](docs/development.md) | Repository layout, workflow, re-recording these demos |
 | [Examples](docs/examples/) | Web, database, Docker and networking walkthroughs |
 | [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) | Release notes and how to contribute |

@@ -18,6 +18,8 @@ LOGIN_USER=""
 UEFI=false
 JSON=false
 WAIT=false
+SHARED=false
+EGRESS_FLAG=""
 
 show_usage() {
   ui_help <<EOF
@@ -36,9 +38,11 @@ Options:
   --boot <order>               hd,cdrom (default), cdrom,hd, cdrom or hd
   --uefi                       UEFI firmware instead of BIOS
   --ip <address>               Static IP you set in the installer
+  --shared                     Other users' VMs may connect to it (dcvm share/unshare)
   -u, --username <name>        Login user the installed OS has, for dcvm ssh/exec/cp
   --copy-iso                   Copy the ISO next to the VM's disk (root only; a user's ISO is always copied)
   --ttl <90m|2h|3d>            Delete the VM after this long
+  --egress <open|none|CIDRs>   Where it may connect past this host: anywhere (default), nowhere, or these IPv4 networks
   --wait                       Return once SSH answers (up to 30 minutes)
   --json                       Print the result as JSON on stdout
   -f, --force                  No questions: 2048 MB, 2 vCPUs, 20G disk unless given
@@ -123,22 +127,27 @@ parse_args() {
       WAIT=true
       shift
       ;;
+    --shared)
+      SHARED=true
+      shift
+      ;;
     --ttl)
       TTL="$2"
       shift 2 || need_value "$1"
       ;;
+    --egress)
+      EGRESS_FLAG="$2"
+      shift 2 || need_value "$1"
+      ;;
     -k | --packages | --enable-root | --disable-root | --with-ssh-key | --without-ssh-key | -p | --password | -r | --root-password | --tailscale-authkey)
-      print_error "$1 does nothing with an ISO: the installer sets up the OS"
-      exit 1
+      die invalid-argument "$1 does nothing with an ISO: the installer sets up the OS"
       ;;
     -*)
-      print_error "Unknown option: $1 (dcvm create-iso --help)"
-      exit 1
+      die invalid-argument "Unknown option: $1 (dcvm create-iso --help)"
       ;;
     *)
       if [ -n "$VM_NAME" ]; then
-        print_error "One VM per ISO create (got $VM_NAME and $1)"
-        exit 1
+        die invalid-argument "One VM per ISO create (got $VM_NAME and $1)"
       fi
       VM_NAME="$1"
       shift
@@ -247,26 +256,36 @@ interactive_prompt_static_ip() {
   done
 }
 
-validate_vm_not_exists() {
-  if virsh list --all --name 2>/dev/null | grep -qx "$VM_NAME"; then
-    print_error "VM '$VM_NAME' already exists"
-    echo "Use: dcvm delete $VM_NAME (to delete it first)"
-    exit 1
-  fi
+# The ISO by size, not contents: the service passes only the size when it doesn't stage the file again.
+iso_spec() {
+  local disk=${DISK_SIZE:-20G}
+  # egress only when given, so a VM made before it existed still matches its retry.
+  printf 'iso=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s graphics=%s boot=%s os_variant=%s copy_iso=%s uefi=%s ttl=%s shared=%s%s' \
+    "${DCVM_ISO_BYTES:-$(stat -Lc %s -- "$ISO_PATH" 2>/dev/null)}" "${CPUS:-2}" "${MEMORY:-2048}" "${disk^^}" \
+    "$STATIC_IP" "$LOGIN_USER" "${GRAPHICS:-vnc}" "${BOOT_ORDER:-hd,cdrom}" "$OS_VARIANT" "${COPY_ISO:-false}" "$UEFI" "${TTL:-}" "$SHARED" \
+    "${EGRESS_FLAG:+ egress=$EGRESS_FLAG}"
+}
+
+answer_if_exists() {
+  check_vm_exists "$VM_NAME" || return 0
+  same_vm_or_die "$VM_NAME" "$ISO_SPEC" ""
+  LOGIN_USER=$(registry_get "$VM_NAME" user) VNC_PW=$(vnc_password_of "$VM_NAME")
+  ui_done ok "$VM_NAME already exists" "made earlier with the same options; nothing was changed"
+  VM_CREATED=false
+  print_result
+  exit
 }
 
 prompt_iso_path() {
   if [ -z "$ISO_PATH" ]; then
     if [ "$(caller_role)" != root ]; then
-      print_error "Pass the ISO as a file: dcvm create-iso $VM_NAME --iso <file.iso>"
-      exit 1
+      die invalid-argument "Pass the ISO as a file: dcvm create-iso $VM_NAME --iso <file.iso>"
     fi
     echo ""
     read -p "Enter path to ISO file: " ISO_PATH || no_input
   fi
   if [ "$(caller_role)" != root ] && [ "$ISO_PATH" != "$DATACENTER_BASE/vms/$VM_NAME/installer.iso" ]; then
-    print_error "Pass the ISO as a file: dcvm create-iso $VM_NAME --iso <file.iso>"
-    exit 1
+    die invalid-argument "Pass the ISO as a file: dcvm create-iso $VM_NAME --iso <file.iso>"
   fi
   ISO_PATH="${ISO_PATH/#\~/$HOME}"
   if [ ! -f "$ISO_PATH" ]; then
@@ -341,6 +360,7 @@ check_iso_dependencies() {
       exit 1
     fi
   done
+  vm_isolation_ready || exit $?
 }
 
 prepare_vm_directory() {
@@ -409,39 +429,31 @@ create_vm_disk() {
 validate_iso_options() {
   GRAPHICS=${GRAPHICS:-vnc} BOOT_ORDER=${BOOT_ORDER:-hd,cdrom}
   case "$GRAPHICS" in none | vnc | spice) ;; *)
-    print_error "Graphics must be none, vnc or spice"
-    exit 1
+    die invalid-argument "Graphics must be none, vnc or spice"
     ;;
   esac
   case "$BOOT_ORDER" in cdrom,hd | hd,cdrom | cdrom | hd) ;; *)
-    print_error "Boot order must be cdrom,hd or hd,cdrom"
-    exit 1
+    die invalid-argument "Boot order must be cdrom,hd or hd,cdrom"
     ;;
   esac
   if [[ ! "$OS_VARIANT" =~ ^[A-Za-z0-9._-]{0,64}$ ]]; then
-    print_error "Invalid OS variant: $OS_VARIANT"
-    exit 1
+    die invalid-argument "Invalid OS variant: $OS_VARIANT"
   fi
-  if [ -n "$STATIC_IP" ] && ! valid_vm_ip "$STATIC_IP"; then
-    print_error "Invalid static IP: $STATIC_IP"
-    exit 1
+  if [ -n "$STATIC_IP" ] && ! validate_ip_in_subnet "$STATIC_IP" >&2; then
+    exit "$(error_status invalid-argument)"
   fi
   if [[ ! "$LOGIN_USER" =~ ^([a-z_][a-z0-9_-]{0,31})?$ ]]; then
-    print_error "Invalid username: $LOGIN_USER"
-    exit 1
+    die invalid-argument "Invalid username: $LOGIN_USER"
   fi
   DISK_SIZE=${DISK_SIZE^^}
   if [[ ! "$MEMORY" =~ ^[0-9]+$ ]] || [ "$MEMORY" -lt 512 ]; then
-    print_error "Memory must be at least 512 (MB)"
-    exit 1
+    die invalid-argument "Memory must be at least 512 (MB)"
   fi
   if [[ ! "$CPUS" =~ ^[1-9][0-9]{0,2}$ ]]; then
-    print_error "vCPUs must be a number from 1"
-    exit 1
+    die invalid-argument "vCPUs must be a number from 1"
   fi
   if [[ ! "$DISK_SIZE" =~ ^[1-9][0-9]*[GMT]$ ]]; then
-    print_error "Disk size must look like 20G"
-    exit 1
+    die invalid-argument "Disk size must look like 20G"
   fi
 }
 
@@ -457,7 +469,7 @@ build_virt_install_opts() {
     --vcpus "$CPUS"
     --disk "path=$DISK_PATH,format=qcow2"
     --disk "path=$INSTALL_ISO,device=cdrom,readonly=on,format=raw"
-    --network "network=$NETWORK_NAME"
+    --network "network=$NETWORK_NAME,filterref=dcvm-new"
     --boot "$([ "$UEFI" = true ] && echo uefi,)$BOOT_ORDER"
     --import
     --noautoconsole
@@ -468,11 +480,18 @@ build_virt_install_opts() {
   else
     VIRT_INSTALL_OPTS+=(--graphics "$GRAPHICS,listen=127.0.0.1") # VNC listens on 127.0.0.1 for security - use SSH tunnel for remote access
   fi
-  VIRT_INSTALL_OPTS+=(--os-variant "${OS_VARIANT:-detect=on,require=off}")
+  # virt-install before 3.0 (Ubuntu 20.04) has no detect=: generic there.
+  local detect=detect=on,require=off
+  [[ "$(virt-install --version 2>/dev/null)" =~ ^[12]\. ]] && detect=generic
+  VIRT_INSTALL_OPTS+=(--os-variant "${OS_VARIANT:-$detect}")
 }
 
 run_virt_install() {
   local cmd=(virt-install "${VIRT_INSTALL_OPTS[@]}")
+  if ! define_vm_filters; then
+    print_error "Could not define dcvm's network filters: is libvirt's nwfilter driver installed? (dcvm doctor)"
+    exit 1
+  fi
   if [ "$GRAPHICS" != none ]; then
     VNC_PW=$(vnc_password)
     cmd=(virt_install_with_vnc_password "$VNC_PW" "${cmd[@]}")
@@ -488,7 +507,9 @@ run_virt_install() {
   [ -n "$STATIC_IP" ] && save_static_ip "$VM_NAME" "$STATIC_IP"
   virsh autostart "$VM_NAME" >/dev/null 2>&1 || true
   register_vm "$VM_NAME" "source=iso" "user=$LOGIN_USER" "cpus=$CPUS" "memory_mb=$MEMORY" "disk_gb=$(size_gb "$DISK_SIZE")" \
-    "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}"
+    "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" "shared=$([ "$SHARED" = true ] && echo 1 || echo 0)" "spec=${ISO_SPEC:-}"
+  registry_set "$VM_NAME" "egress=$EGRESS"
+  refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
   ui_step ok "VM" "defined and booting the ISO"
   [ -n "${VNC_PW:-}" ] && ui_step ok "${GRAPHICS^^}" "password $VNC_PW (dcvm network vnc status $VM_NAME shows it again)"
 }
@@ -526,28 +547,34 @@ show_post_creation_info() {
 }
 
 print_result() {
-  local ip="" ready=null display=""
+  local ip="" ready=null display="" state
   if [ "$WAIT" = true ]; then
     if ip=$(wait_for_vm "$VM_NAME" 1800); then
       ready=true
       ui_step ok "Ready" "SSH answers on $ip"
     else
       ready=false
-      ui_step warn "Ready" "SSH did not answer within 30 minutes; the VM exists (dcvm info $VM_NAME)"
+      if [ -e "${DCVM_CANCEL_FILE:-}" ]; then
+        ui_step warn "Ready" "Stopped waiting: the command was cancelled; the VM exists (dcvm info $VM_NAME)"
+      elif state=$(get_vm_state "$VM_NAME") && { [ "$state" = "shut off" ] || [ "$state" = crashed ]; }; then
+        ui_step warn "Ready" "$VM_NAME is $state, so SSH cannot answer; start it with dcvm start $VM_NAME"
+      else
+        ui_step warn "Ready" "SSH did not answer within 30 minutes; the VM exists (dcvm info $VM_NAME)"
+      fi
     fi
   fi
   [ "$JSON" = true ] || {
-    show_post_creation_info
+    [ "${VM_CREATED:-true}" = false ] || show_post_creation_info
     [ "$ready" != false ]
     return
   }
   [ -n "$ip" ] || ip=$(get_vm_ip "$VM_NAME")
   valid_vm_ip "$ip" || ip=""
   [ "$GRAPHICS" = none ] || display=$(virsh domdisplay "$VM_NAME" 2>/dev/null | head -1)
-  printf '{"name":"%s","state":"%s","ip":%s,"user":%s,"expires":%s,"ready":%s,"display":%s,"display_password":%s}\n' \
-    "$VM_NAME" "$(get_vm_state "$VM_NAME")" "$([ -n "$ip" ] && echo "\"$ip\"" || echo null)" \
-    "$([ -n "$LOGIN_USER" ] && echo "\"$LOGIN_USER\"" || echo null)" "$(registry_get "$VM_NAME" expires | grep . || echo null)" \
-    "$ready" "$([ -n "$display" ] && echo "\"$display\"" || echo null)" "$([ -n "${VNC_PW:-}" ] && echo "\"$VNC_PW\"" || echo null)" >&3
+  printf '{"api":%s,"name":"%s","state":"%s","ip":%s,"user":%s,"expires":%s,"egress":%s,"ready":%s,"display":%s,"display_password":%s,"created":%s}\n' \
+    "$DCVM_API" "$VM_NAME" "$(get_vm_state "$VM_NAME")" "$([ -n "$ip" ] && echo "\"$ip\"" || echo null)" \
+    "$([ -n "$LOGIN_USER" ] && echo "\"$LOGIN_USER\"" || echo null)" "$(registry_get "$VM_NAME" expires | grep . || echo null)" "$(json_str "$(vm_egress_policy "$VM_NAME")")" \
+    "$ready" "$([ -n "$display" ] && echo "\"$display\"" || echo null)" "$([ -n "${VNC_PW:-}" ] && echo "\"$VNC_PW\"" || echo null)" "${VM_CREATED:-true}" >&3
   [ "$ready" != false ]
 }
 
@@ -556,7 +583,9 @@ undo_on_failure() {
   [ $? -ne 0 ] && [ "${STARTED:-false}" = true ] && [ "${DEFINED:-false}" = false ] || return
   if [ -n "${VM_UUID:-}" ]; then
     virsh destroy "$VM_UUID" >/dev/null 2>&1
-    virsh undefine "$VM_UUID" --nvram >/dev/null 2>&1 || virsh undefine "$VM_UUID" >/dev/null 2>&1
+    if virsh undefine "$VM_UUID" --nvram >/dev/null 2>&1 || virsh undefine "$VM_UUID" >/dev/null 2>&1; then
+      audit_vm_end "$VM_NAME" create-failed
+    fi
   fi
   [ "${DISK_MADE:-false}" = true ] && rm -f "$DISK_PATH"
   [ "${ISO_COPIED:-false}" = true ] && rm -f "$VM_DIR/installer.iso"
@@ -567,22 +596,29 @@ main() {
   parse_args "$@"
   load_dcvm_config
   if [ -n "${TTL:-}" ] && ! TTL_SECONDS=$(ttl_seconds "$TTL"); then
-    print_error "--ttl must look like 90m, 2h or 3d (at most 3650d)"
-    exit 1
+    die invalid-argument "--ttl must look like 90m, 2h or 3d (at most 3650d)"
   fi
+  # Not in TTL: the spec records only what the caller typed, so a changed default_ttl never makes a retry differ.
+  [ -n "${TTL:-}" ] || [ "$(caller_role)" != user ] || [ -z "${DCVM_DEFAULT_TTL:-}" ] || TTL_SECONDS=$(ttl_seconds "$DCVM_DEFAULT_TTL") || TTL_SECONDS=""
+  if [ -n "${EGRESS_FLAG:-}" ] && ! EGRESS_FLAG=$(egress_normalize "$EGRESS_FLAG" 2>/dev/null); then
+    die invalid-argument "--egress must be open, none, or IPv4 addresses or CIDRs separated by commas (at most 32, no /0, no host bits)"
+  fi
+  # Without --egress a user's VM gets the limits.conf egress the service passes.
+  EGRESS=${EGRESS_FLAG:-open}
+  [ -n "${EGRESS_FLAG:-}" ] || [ "$(caller_role)" != user ] || EGRESS=$(egress_normalize "${DCVM_EGRESS_CAP:-open}" 2>/dev/null) || EGRESS=none
   [ "${DCVM_ORIGIN:-terminal}" = agent ] && [ ! -t 0 ] && FORCE_MODE=true
   [ "$JSON" = true ] && exec 3>&1 1>&2
 
-  if [ -z "$VM_NAME" ]; then
-    show_usage
-    exit 1
-  fi
-  validate_vm_name "$VM_NAME" || exit 1
+  [ -n "$VM_NAME" ] || die invalid-argument "VM name required. Usage: dcvm create-iso <name> --iso <file.iso> (dcvm create-iso --help)"
+  validate_vm_name "$VM_NAME" || exit "$(error_status invalid-argument)"
 
   check_iso_dependencies
+  # Before later steps change them (check_iso_accessibility can turn on --copy-iso).
+  [ "$FORCE_MODE" = true ] && ISO_SPEC=$(iso_spec)
+  # Before the ISO is looked at: the service doesn't stage a retry's ISO.
+  lock_vm_name "$VM_NAME" || exit
+  answer_if_exists
   prompt_iso_path
-  lock_vm_name "$VM_NAME" || exit 1
-  validate_vm_not_exists
   if [ -e "$DATACENTER_BASE/vms/$VM_NAME/$VM_NAME-disk.qcow2" ]; then
     print_error "$DATACENTER_BASE/vms/$VM_NAME already has a disk; remove it or pick another name"
     exit 1
@@ -596,10 +632,9 @@ main() {
   validate_iso_options
   show_vm_summary
   [ "$FORCE_MODE" = true ] || confirm_creation
-  within_quota "$CPUS" "$MEMORY" "$(size_gb "$DISK_SIZE")" "$VM_NAME" || exit 1
+  within_quota "$CPUS" "$MEMORY" "$(size_gb "$DISK_SIZE")" "$VM_NAME" || exit
   if [ -n "$STATIC_IP" ]; then
-    # ponytail: two creates naming the same new --ip at once can both pass; lock on the address if that matters.
-    claim_static_ip "$VM_NAME" "$STATIC_IP" || exit 1
+    claim_static_ip "$VM_NAME" "$STATIC_IP" || exit
   fi
   STARTED=true
   trap undo_on_failure EXIT

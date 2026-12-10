@@ -18,7 +18,8 @@ See also: [Architecture](architecture.md) · [Security](security.md) ·
 
 ## Everyday commands
 
-All commands need root.
+Shown as root. Members of the `dcvm` group run most of them on their own VMs
+without sudo ([Users and agents](users.md#what-a-user-can-do)).
 
 | Task | Command | Notes |
 | :--- | :------ | :---- |
@@ -122,7 +123,9 @@ and keeps the version it replaced in `/var/lib/dcvm/backups` (the last 3). It do
 packages: when a release needs a new dependency, its
 [CHANGELOG](../CHANGELOG.md) entry says so (0.9.6 added `jq` and
 `dnsmasq-utils`; see [Installation](installation.md#updating-dcvm)). VMs,
-backups and settings are not touched.
+backups and settings are not touched, except that an update to 1.0 puts every
+VM under its network filter (a running VM on DHCP loses its link for 5
+seconds; see [Isolation between owners](networking.md#isolation-between-owners)).
 
 ## Logs and monitoring
 
@@ -130,8 +133,8 @@ backups and settings are not touched.
 | :-- | :--------- |
 | `/var/log/datacenter-startup.log` | Installer (falls back to `/tmp/dcvm-install.log`) |
 | `/var/log/dcvm-backup.log` | `dcvm backup` |
-| `/var/log/dcvm/audit.log`, `journalctl -u 'dcvm@*'` | Every request from a user without root: who, what, allowed or denied, exit status ([Users and agents](users.md#audit-log)) |
-| `/var/log/dcvm-reaper.log` | VMs deleted because their `--ttl` ran out |
+| `/var/log/dcvm/audit.log`, `journalctl -u 'dcvm@*'` | Every request from a user without root: who, what, allowed or denied, exit status; and one `vm-end` line for every VM that ends, root's too ([Users and agents](users.md#audit-log)) |
+| `/var/log/dcvm-reaper.log` | VMs deleted because their `--ttl` ran out, interrupted deletes the reaper finished, reservations of dead creates it released and port forwards of gone VMs it removed |
 | `/var/log/datacenter-storage.log` | `dcvm storage` / `storage-cleanup` and its hourly timer: per-VM disk usage |
 | `/var/log/cloud-init-output.log`, `/var/log/dcvm-packages.log` | Inside a VM: first boot, and `-k` packages that failed to install |
 | `journalctl -u libvirtd` | libvirt and QEMU |
@@ -187,8 +190,8 @@ Changing these after VMs exist does not move or reconfigure anything. Other
 values are fixed in the scripts: VM defaults (2048 MB, 2 vCPUs, 30G disk,
 Ubuntu 24.04) in `create-vm.sh`; backup retention (5 per VM) and shutdown
 timeout (60 s) in `backup.sh`. Port forwards start at `SSH_PORT_START=2221`
-and `HTTP_PORT_START=8081`, which can be set in the environment of
-`dcvm network ports setup`.
+and `HTTP_PORT_START=8081`, which root and admins can set in the environment
+of `dcvm network ports setup` (users always get these ranges).
 
 ## Troubleshooting
 
@@ -198,12 +201,17 @@ and `HTTP_PORT_START=8081`, which can be set in the environment of
 | `Configuration file not found: /etc/dcvm-install.conf` | dcvm not installed, or a clone run before installing | Run the installer |
 | `Network 'datacenter-net' does not exist` | Network removed or never created | `sudo bash /usr/local/lib/dcvm/installation/install-dcvm.sh --network-only` |
 | `dcvm create` fails at the template step | No internet, every mirror failed, or downloads didn't match their published checksum | `dcvm template check <file>` to test mirrors, then `dcvm template download <file>` |
-| VM runs but `ssh` is refused | First boot still running (about a minute, longer with packages) | Wait, or watch with `dcvm console <vm>`; inside: `cloud-init status --wait` |
+| VM runs but `ssh` is refused | First boot still running (about a minute, longer with packages) | `dcvm wait <vm>`, or watch with `dcvm console <vm>`; inside: `cloud-init status --wait` |
 | `Permission denied (publickey,password)` | Wrong user name | Use the `-u` name, or the OS name (`ubuntu`, `debian`, `archlinux`, `kali`) |
 | A `-k` package is missing in the VM | That package failed to install | Read `/var/log/dcvm-packages.log` inside the VM |
 | Port forward not reachable from another machine | Rules missing after reboot, host firewall, or VM not running at setup time | `dcvm network ports test`, then `ports apply` or `ports setup`; open the ports in your firewall |
 | Port forward not reachable from the host itself | DNAT rules apply to traffic arriving from outside, not to the host's own connections | From the host, use the VM's IP directly |
 | VM has no IP in `dcvm status` | Still booting, or a stale lease | `dcvm network dhcp show`; `dcvm network dhcp cleanup` |
+| A VM can't reach another VM | They belong to different owners (isolated since 1.0) | `dcvm share <vm>` on the VM others must reach |
+| A Kali VM has no network after a stop/start or reboot, `networkctl` shows its interface `unmanaged` | The VM was made before 1.0.0: Kali's image leaves `netplan-configure.service` off, and netplan 1.2 sets up the network only from it | On the VM's console (`dcvm console <vm>`): `sudo systemctl enable netplan-configure.service`, then reboot. VMs made since 1.0.0 have it on |
+| A VM has no network at all since 1.0 | Its guest set its address by hand, or its filter wasn't applied | Use DHCP in the guest or record the address ([Networking](networking.md#isolation-between-owners)); `sudo dcvm doctor --fix` |
+| VMs have no network after a host reboot or a start, `virsh nwfilter-list` hangs, `dcvm doctor` says libvirt's filter driver does not answer | A libvirt deadlock (libvirt 8.2 and later): listing the network filters (`virsh nwfilter-list`, virt-manager) while VMs learn their addresses from DHCP. dcvm itself never lists them | `sudo systemctl restart libvirtd` (`virtnwfilterd` with the modular daemons), then `dcvm stop --force <vm>` and `dcvm start <vm>` for each VM still without network. Don't list the filters while VMs start; `virsh nwfilter-dumpxml <name>` shows one safely |
+| Exit status 75 (`busy`) | Another command holds the VM | Run it again later |
 | `dcvm network dhcp clear` names a missing package | Host installed before 0.9.6 | Install `jq` and `dnsmasq-utils` (Arch: `jq`) |
 | `Failed to get "write" lock` / VM won't start because its disk is locked | Stale QEMU process or libvirt lock, or two VMs using one disk | `dcvm fix-lock <vm>` (shuts the VM down, forced after 60 s, clears its locks and reports other VMs or processes on the same disk); `--all` for every VM (asks first; `--yes` without a terminal) |
 | Restore says the base build is not on this host or in the archive | The backup's build is gone (a daily build, Kali, or deleted by hand) | Restore on the host it came from, or pass the original build with `--base <file>` |

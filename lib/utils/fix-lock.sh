@@ -24,10 +24,12 @@ phase_done() {
 # ISO installs ($3 false) keep their installer and their disk bus: Windows has no virtio driver.
 clean_definition() {
   python3 -I -S - "$@" <<'PY'
-import sys, xml.etree.ElementTree as ET
+import re, sys, xml.etree.ElementTree as ET
 path, disk, cloud, qcow2 = sys.argv[1], sys.argv[2], sys.argv[3] == "true", sys.argv[4] == "qcow2"
 for _, (prefix, uri) in ET.iterparse(path, events=["start-ns"]):
-    ET.register_namespace(prefix, uri)
+    # ElementTree reserves ns<digits> (it writes them itself) and raises on registering one.
+    if not re.match(r"ns\d+\Z", prefix):
+        ET.register_namespace(prefix, uri)
 tree = ET.parse(path)
 devices = tree.getroot().find("devices")
 if devices is None:
@@ -398,7 +400,7 @@ main() {
         print_error "fix-lock --all stops every dcvm VM: add --yes"
         exit 1
       }
-      confirm_action "Stop every dcvm VM and clear its locks?" || exit 1
+      confirm_action "Stop every dcvm VM and clear its locks?" || exit 130
     fi
 
     VM_LIST=$(virsh list --all --name 2>/dev/null | grep -v "^$" || true)

@@ -33,6 +33,10 @@ List backups:
 dcvm backup list [<vm>]
 ```
 
+Each backup has two IDs. ID (`<vm>-dd.mm.yyyy-N`) numbers the backups of one
+day, so it changes when an earlier backup of that day is deleted. STABLE ID
+(`YYYYMMDD_HHMMSS`) never changes; use it in scripts.
+
 Delete a backup:
 ```bash
 # Interactive delete menu for a VM
@@ -43,7 +47,7 @@ dcvm backup delete <vm_name>
 dcvm backup delete <vm_name> <backup_id>
 dcvm backup delete <vm_name>-<backup_id>
 
-# Every backup; asks first, --yes without a terminal
+# Every backup (admin only); asks first, --yes without a terminal
 dcvm backup delete --all
 ```
 
@@ -72,8 +76,10 @@ space there first: a `--full` export unpacks and flattens the whole disk. It
 refuses to overwrite an existing file, and writes the package under a new name
 that it renames into place once complete.
 
-A package holds the disk, the VM definition, the base record and the seed's
-`meta-data` and `network-config`, without the seed's `user-data` (password
+A package holds the disk, the VM definition, the base record, the VM's
+[egress](usage.md#egress) when the backup was taken, and the seed's
+`meta-data` and `network-config` (only while the VM of that name still belongs
+to the backup's owner), without the seed's `user-data` (password
 hash, Tailscale key, MySQL password).
 
 When root or a `dcvm-admin` exports, the guest's `authorized_keys` files are
@@ -89,8 +95,10 @@ dcvm backup import /path/to/archive.tar.gz [new_vm_name]
 ```
 
 Import refuses archives with links or special files, and file names that
-don't give a valid VM name and backup date. If the restore fails, the
-imported backup is removed again. Archives are untrusted: see
+don't give a valid VM name and backup date. Like export, it unpacks in a hidden
+folder under `$DATACENTER_BASE/backups` (not `/tmp`), checks first that the
+package fits there, and removes the folder however the import ends. If the
+restore fails, the imported backup is removed again. Archives are untrusted: see
 [Security](security.md#backups-and-exports) for what restore checks and drops.
 
 ## Owners
@@ -102,6 +110,12 @@ that reuses a name never touches the previous owner's backups. Backups from
 before 0.9.10 belong to root, and `dcvm owner` leaves a VM's existing backups
 with their owner. See [Users and agents](users.md#ownership).
 
+A backup also records the VM's egress (an `egress` file). A VM restored from
+it as a new VM, or imported, gets that egress; for a user, only within their
+`egress` in limits.conf (a wider one becomes that cap), and a backup made
+before 1.0 gives the cap. A restore over an existing VM keeps that VM's own
+egress.
+
 A user's backups count toward their `disk_gb` quota at their size on disk.
 `backup create` reserves the VM disk's allocated size while it runs and is
 refused when that would go over the quota; see
@@ -111,8 +125,10 @@ refused when that would go over the quota; see
 
 Restoring over an existing VM asks you to type `yes`, then replaces the VM's
 disk and definition; `--yes` skips the question (needed without a terminal,
-for example from an agent). The VM keeps its MAC addresses, so a DHCP VM gets
-its old IP back and saved port forwards still match.
+for example from an agent: a user's restore without it exits 2,
+`invalid-argument`, and changes nothing). The VM keeps its MAC addresses, so a DHCP VM gets
+its old IP back and saved port forwards still match. A protected VM is refused
+until `dcvm unprotect <vm>`.
 
 A restored VM is set to autostart and started, whatever state it was in when
 the backup was taken (backups record no state; every backup is taken with the
@@ -135,7 +151,12 @@ Moving onto another build uses qemu-img's safe rebase, so the VM sees exactly
 the same disk; it works on a copy that replaces the disk only when it
 succeeds. Daily builds are not kept in the archives, and Kali images are
 converted locally, so their original build can only come from this host or
-`--base`:
+`--base` (admins only). The file must be the build the backup recorded: when
+the backup records its SHA-256, a file that doesn't match is refused and
+nothing is changed (a backup from before 0.9.9 records none, so any file is
+taken). dcvm copies the file into the builds folder, owned by root and mode
+`0644`. A relative path is read from your current folder. An empty value, one
+starting with `-`, or a missing file exits 2:
 
 ```bash
 dcvm backup restore <vm> <backup_date> --base /path/to/original-build.img
@@ -149,6 +170,13 @@ dcvm backup restore <vm>
 # Shortcut
 dcvm restore <vm>
 ```
+
+When the VM is gone (you deleted it, or the reaper did), these commands bring it
+back under its own name as a new VM, as `dcvm backup restore <vm> <backup_date> <vm>`
+would: for a user it counts against the VM quota and expires after their `default_ttl`
+or `max_ttl`, whichever is shorter.
+A VM made from an ISO and restored in place gets its staged installer ISO
+(`installer.iso` in the VM's folder) attached again as a CD-ROM; the VM still boots its disk.
 
 Restore a specific backup (`backup_date` is a raw `YYYYMMDD_HHMMSS` timestamp, the ID as `backup list` shows it (`<vm>-dd.mm.yyyy[-N]`), the bare day selector `dd.mm.yyyy[-N]`, or `latest`):
 ```bash
@@ -166,7 +194,7 @@ dcvm backup restore <vm> latest <new_vm_name>
 dcvm backup restore <vm> '' <new_vm_name>
 ```
 
-If `<new_vm_name>` already exists, restore asks you to type `yes` and then replaces that VM (its disk is deleted). The new VM gets new MAC addresses (and so its own DHCP IP) and drops the source VM's NVRAM path. Port forwards are not copied, so run `dcvm network ports setup` afterwards.
+For a user, `<new_vm_name>` must be free: a name that is taken, by any VM, fails with `exists` (exit 1) and nothing is changed. For root and dcvm admins, a `<new_vm_name>` that already exists is replaced: restore asks you to type `yes` (`--yes` skips the question, and is needed without a terminal), then deletes that VM's disk; a protected VM is refused. The new VM gets new MAC addresses (and so its own DHCP IP) and drops the source VM's NVRAM path. Port forwards are not copied, so run `dcvm network ports setup` afterwards.
 
 When `virt-customize` (libguestfs-tools) is installed, the copy's disk is changed offline before the VM is defined: the hostname and its `/etc/hosts` entries are set to the new name, `/etc/machine-id` is emptied so systemd generates a new one, and new SSH host keys are generated on first boot. Without `virt-customize`, restore warns and the copy keeps the source's hostname, machine-id and host keys. For a user (not root or `dcvm-admin`), the guest disk is untrusted, so root never opens it with libguestfs, not on restore and not on export: the copy gets a fresh cloud-init seed with a new instance ID and its own hostname, and on first boot cloud-init sets the hostname and generates new SSH host keys, and the machine-id is reset once. A guest without cloud-init (an ISO install) keeps the source's identity; reset it inside the guest. `backup import` is for admins only, and an imported archive restored under a new name does go through `virt-customize` as root: the admin chose to import that archive.
 
@@ -175,7 +203,7 @@ checking the disk's file systems against each build with libguestfs. That
 opens the disk, so it happens only for root's own backups and never when a
 user restores: there, a dcvm admin restores it with `--base <file>`.
 
-If the source VM has a static IP recorded on this host (`$DATACENTER_BASE/config/network/<source_vm>.conf`, written by `dcvm create --ip`), that address is set inside the guest, so the copy keeps it: restore warns, and does not start the copy or set it to autostart (`dcvm doctor --fix` leaves autostart off too). Change the IP inside the guest before starting it. The same applies to `dcvm backup import <package> <new_vm_name>` when that record exists on the importing host (for example, export and import on the same host); it also skips the SSH key setup prompt then. On another host, import reads the static address from the package's `network-config` and records and reserves it for the imported VM, as `dcvm create --ip` would. If that address is outside this host's subnet or another VM holds it, import warns and does not start the VM or set it to autostart.
+If the source VM has a static IP recorded on this host (`$DATACENTER_BASE/config/network/<source_vm>.conf`, written by `dcvm create --ip`) and still belongs to the backup's owner, that address is set inside the guest, so the copy keeps it: restore warns, and does not start the copy or set it to autostart (`dcvm doctor --fix` leaves autostart off too). Change the IP inside the guest before starting it. The same applies to `dcvm backup import <package> <new_vm_name>` when that record exists on the importing host (for example, export and import on the same host); it also skips the SSH key setup prompt then. On another host, import reads the static address from the package's `network-config` and records and reserves it for the imported VM, as `dcvm create --ip` would. If that address is outside this host's subnet or another VM holds it, import warns and does not start the VM or set it to autostart.
 
 ## Where backups are stored
 - Default path: `$DATACENTER_BASE/backups`

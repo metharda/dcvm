@@ -166,10 +166,7 @@ cmd_bridge() {
 
 cmd_ip_forwarding() {
   local action="${1:-show}"
-  if [ $# -gt 1 ]; then
-    print_error "Usage: dcvm network ip-forwarding [on|off|show] [--dry-run]"
-    exit 1
-  fi
+  [ $# -le 1 ] || die invalid-argument "Usage: dcvm network ip-forwarding [on|off|show] [--dry-run]"
   if [ "$DRY_RUN" = true ]; then
     case "$action" in
     on | enable)
@@ -207,12 +204,13 @@ cmd_ip_forwarding() {
       ui_done warn "IP forwarding off" "VMs lose internet access and port forwards stop working"
     fi
     ;;
-  show | *)
+  show)
     local v
     v=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)
     echo ""
     ui_kv "Forwarding" "$([ "$v" = 1 ] && echo on || echo off) (net.ipv4.ip_forward = $v)"
     ;;
+  *) die invalid-argument "Usage: dcvm network ip-forwarding [on|off|show] [--dry-run]" ;;
   esac
   echo ""
 }
@@ -231,7 +229,7 @@ stop_for_vnc_change() {
     print_error "$vm_name is running; stop it first (dcvm stop $vm_name; --force if it does not shut down)"
     return 1
   fi
-  confirm_action "$vm_name is running and has to stop for this. Stop it now?" || return 1
+  confirm_action "$vm_name is running and has to stop for this. Stop it now?" || return 130
   virsh shutdown "$vm_name" >/dev/null 2>&1 || true
   while virsh list | grep -q " $vm_name .*running" && [ $count -lt 30 ]; do
     sleep 2
@@ -246,15 +244,15 @@ cmd_vnc() {
   local vm_name="${2:-}"
 
   if [ -z "$action" ] || [ -z "$vm_name" ] || [ $# -gt 2 ]; then
-    print_error "Usage: dcvm network vnc <enable|disable|status> <vm_name>"
-    exit 1
+    print_error "Usage: dcvm network vnc <enable|disable|status> <vm_name>" invalid-argument
+    exit "$(error_status invalid-argument)"
   fi
   case "$action" in
   enable | disable | status) ;;
   *)
-    print_error "Unknown action: $action"
+    print_error "Unknown action: $action" invalid-argument
     echo "Usage: dcvm network vnc <enable|disable|status> <vm_name>"
-    return 1
+    return "$(error_status invalid-argument)"
     ;;
   esac
 
@@ -273,8 +271,17 @@ cmd_vnc() {
       echo ""
       return 0
     fi
+    # Their GRUB loops without a video device, which goes with the last display.
+    case "$(disk_backing "$(get_vm_disk_path "$vm_name")" | sed 's|.*/||')" in
+    debian-13-* | kali-*)
+      if ! virsh dumpxml "$vm_name" 2>/dev/null | grep -q "<graphics type=.spice."; then
+        print_error "Kali and Debian 13 do not boot without a display; $vm_name keeps VNC" invalid-argument
+        return "$(error_status invalid-argument)"
+      fi
+      ;;
+    esac
     echo ""
-    stop_for_vnc_change "$vm_name" || return 1
+    stop_for_vnc_change "$vm_name" || return
     tmp_xml="$(mktemp /tmp/remove-graphics-XXXXXX.xml)"
     # --security-info: a SPICE display that stays keeps its password.
     virsh dumpxml --security-info "$vm_name" >"$tmp_xml"
@@ -297,12 +304,12 @@ open(p, "w").write(s)' "$tmp_xml" && virsh define "$tmp_xml" >/dev/null 2>&1; th
 
   enable)
     if [ "$has_vnc" -gt 0 ]; then
-      ui_done ok "VNC is already on on $vm_name" "$(virsh vncdisplay "$vm_name" 2>/dev/null || echo "display assigned on start")"
+      ui_done ok "VNC is already on for $vm_name" "$(virsh vncdisplay "$vm_name" 2>/dev/null | grep . || echo "display assigned on start")"
       echo ""
       return 0
     fi
     echo ""
-    stop_for_vnc_change "$vm_name" || return 1
+    stop_for_vnc_change "$vm_name" || return
     local pw
     pw=$(vnc_password)
     local video_xml="<video><model type='virtio' heads='1' primary='yes'/></video>"
@@ -338,7 +345,7 @@ open(p, "w").write(s)' "$tmp_xml" "$video_xml"
         local pw
         pw=$(vnc_password_of "$vm_name")
         [ -n "$pw" ] && ui_kv "Password" "$pw"
-        ui_next "ssh -L $vnc_port:127.0.0.1:$vnc_port root@<host>" "then point a VNC viewer at localhost:$vnc_port"
+        ui_next "ssh -L $vnc_port:127.0.0.1:$vnc_port $(caller_user)@<host>" "then point a VNC viewer at localhost:$vnc_port"
       else
         ui_kv "VNC" "on; the port is assigned when the VM starts"
         echo ""
@@ -359,7 +366,7 @@ Usage: dcvm network vnc <action> <vm>
 
 Actions:
   enable    Add VNC (the VM must be off; with a terminal it offers to stop it)
-  disable   Remove VNC and free its port (the VM must be off)
+  disable   Remove VNC and free its port (the VM must be off; not Kali or Debian 13)
   status    VNC display, port and password, and how to tunnel to it
 
 Examples:
@@ -425,14 +432,20 @@ main() {
   case "$subcmd" in ports | dhcp) ;; *) dry_run_title ;; esac
   case "$subcmd" in
   show | info)
-    [ $# -eq 0 ] || { print_error "Usage: dcvm network show" && exit 1; }
+    [ $# -eq 0 ] || die invalid-argument "Usage: dcvm network show"
     cmd_show
     ;;
-  status) cmd_status "$@" ;;
+  status)
+    [ $# -eq 0 ] || die invalid-argument "Usage: dcvm network status"
+    cmd_status
+    ;;
   start) cmd_start "$@" ;;
   stop) cmd_stop "$@" ;;
   restart) cmd_restart "$@" ;;
-  leases) cmd_leases "$@" ;;
+  leases)
+    [ $# -eq 0 ] || die invalid-argument "Usage: dcvm network leases"
+    cmd_leases
+    ;;
   bridge) cmd_bridge "$@" ;;
   ip-forwarding | ipfwd) cmd_ip_forwarding "$@" ;;
   config) cmd_config "$@" ;;
@@ -446,9 +459,9 @@ main() {
     cmd_vnc "$@"
     ;;
   *)
-    print_error "Unknown network subcommand: $subcmd"
+    print_error "Unknown network subcommand: $subcmd" invalid-argument
     echo "Use: dcvm network help"
-    exit 1
+    exit "$(error_status invalid-argument)"
     ;;
   esac
 }

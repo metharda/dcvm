@@ -72,25 +72,37 @@ KALI_VERSION="2026.3" # Update when there is a new Kali release
 MIRROR_kali="
 https://kali.download/cloud-images/kali-${KALI_VERSION}/kali-linux-${KALI_VERSION}-cloud-genericcloud-amd64.tar.xz
 "
-FEDORA_VERSION="44"
-FEDORA_COMPOSE="1.7" # Update with each Fedora release or respin
-FEDORA_UPSTREAM="Fedora-Cloud-Base-Generic-${FEDORA_VERSION}-${FEDORA_COMPOSE}.x86_64.qcow2"
-FEDORA_CHECKSUM="Fedora-Cloud-${FEDORA_VERSION}-${FEDORA_COMPOSE}-x86_64-CHECKSUM"
-MIRROR_fedora="
-https://dl.fedoraproject.org/pub/fedora/linux/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
-https://download.fedoraproject.org/pub/fedora/linux/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
-https://mirror.yandex.ru/fedora/linux/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
-https://ftp.acc.umu.se/mirror/fedora/linux/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
-https://ftp.gwdg.de/pub/linux/fedora/linux/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
-https://mirror.init7.net/fedora/fedora/linux/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
-https://fedora.mirror.liteserver.nl/linux/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
-https://mirrors.kernel.org/fedora/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
-https://mirror.nju.edu.cn/fedora/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
-https://mirrors.ustc.edu.cn/fedora/releases/${FEDORA_VERSION}/Cloud/x86_64/images/${FEDORA_UPSTREAM}
+# Fedora's release folders keep one compose each; update a release's compose when Fedora respins it.
+declare -gA FEDORA_COMPOSES=([44]=1.7 [45]=1.4)
+FEDORA_MIRRORS="
+https://dl.fedoraproject.org/pub/fedora/linux/releases
+https://download.fedoraproject.org/pub/fedora/linux/releases
+https://mirror.yandex.ru/fedora/linux/releases
+https://ftp.acc.umu.se/mirror/fedora/linux/releases
+https://ftp.gwdg.de/pub/linux/fedora/linux/releases
+https://mirror.init7.net/fedora/fedora/linux/releases
+https://fedora.mirror.liteserver.nl/linux/releases
+https://mirrors.kernel.org/fedora/releases
+https://mirror.nju.edu.cn/fedora/releases
+https://mirrors.ustc.edu.cn/fedora/releases
 "
-SUPPORTED_IMAGES="debian-13-genericcloud-amd64.qcow2 debian-12-generic-amd64.qcow2 debian-11-generic-amd64.qcow2 ubuntu-24.04-server-cloudimg-amd64.img ubuntu-22.04-server-cloudimg-amd64.img ubuntu-20.04-server-cloudimg-amd64.img Arch-Linux-x86_64-cloudimg.qcow2 kali-linux-cloud-genericcloud-amd64.qcow2 Fedora-Cloud-Base-Generic-${FEDORA_VERSION}.x86_64.qcow2"
+
+fedora_release() {
+  local v=${1#Fedora-Cloud-Base-Generic-}
+  v=${v%.x86_64.qcow2}
+  [[ "$v" =~ ^[0-9]+$ && "$1" == "Fedora-Cloud-Base-Generic-$v.x86_64.qcow2" && -n "${FEDORA_COMPOSES[$v]:-}" ]] && echo "$v"
+}
+
+fedora_upstream() { echo "Fedora-Cloud-Base-Generic-$1-${FEDORA_COMPOSES[$1]}.x86_64.qcow2"; }
+
+fedora_checksum() { echo "Fedora-Cloud-$1-${FEDORA_COMPOSES[$1]}-x86_64-CHECKSUM"; }
+
+fedora_mirrors() { awk -v p="/$1/Cloud/x86_64/images/$(fedora_upstream "$1")" 'NF { print $1 p }' <<<"$FEDORA_MIRRORS"; }
+
+SUPPORTED_IMAGES="debian-13-genericcloud-amd64.qcow2 debian-12-generic-amd64.qcow2 debian-11-generic-amd64.qcow2 ubuntu-24.04-server-cloudimg-amd64.img ubuntu-22.04-server-cloudimg-amd64.img ubuntu-20.04-server-cloudimg-amd64.img Arch-Linux-x86_64-cloudimg.qcow2 kali-linux-cloud-genericcloud-amd64.qcow2 Fedora-Cloud-Base-Generic-44.x86_64.qcow2 Fedora-Cloud-Base-Generic-45.x86_64.qcow2"
 
 image_label() {
+  local release
   case "$1" in
   debian-13-*) echo "Debian 13" ;;
   debian-12-*) echo "Debian 12" ;;
@@ -100,8 +112,9 @@ image_label() {
   ubuntu-20.04-*) echo "Ubuntu 20.04" ;;
   Arch-Linux-*) echo "Arch Linux" ;;
   kali-linux-*) echo "Kali Linux" ;;
-  Fedora-Cloud-*) echo "Fedora ${FEDORA_VERSION}" ;;
-  *) echo "$1" ;;
+  *)
+    if release=$(fedora_release "$1"); then echo "Fedora $release"; else echo "$1"; fi
+    ;;
   esac
 }
 
@@ -116,23 +129,22 @@ get_mirror_varname() {
   ubuntu-20.04-server-cloudimg-amd64.img) echo "MIRROR_ubuntu_2004" ;;
   Arch-Linux-x86_64-cloudimg.qcow2) echo "MIRROR_arch" ;;
   kali-linux-cloud-genericcloud-amd64.qcow2) echo "MIRROR_kali" ;;
-  "Fedora-Cloud-Base-Generic-${FEDORA_VERSION}.x86_64.qcow2") echo "MIRROR_fedora" ;;
   *) echo "" ;;
   esac
 }
 
 get_mirrors() {
-  local filename="${1:-}"
+  local filename="${1:-}" release mirrors varname
   if [ -z "$filename" ]; then
     return 1
   fi
-  local varname
-  varname=$(get_mirror_varname "$filename")
-
-  if [ -z "$varname" ]; then
-    return 1
+  if release=$(fedora_release "$filename"); then
+    mirrors=$(fedora_mirrors "$release")
+  else
+    varname=$(get_mirror_varname "$filename")
+    [ -n "$varname" ] || return 1
+    mirrors="${!varname:-}"
   fi
-  local mirrors="${!varname:-}"
 
   if [ -z "$mirrors" ]; then
     return 1
@@ -224,12 +236,13 @@ fetch_text() {
 # Returns 0 if a published checksum matches, 1 if checksums were found but
 # none matches, 2 if the official server gave none.
 verify_published_checksum() {
-  local filename="$1" file="$3" official dir base found=false sums hash algo
+  local filename="$1" file="$3" official dir base found=false sums hash algo release fedora_sums=""
   local -A digest=()
   official=$(get_mirrors "$filename" 2>/dev/null | head -1)
   [ -n "$official" ] || return 2
   dir=${official%/*} base=${official##*/}
-  for sums in SHA256SUMS SHA512SUMS "$base.SHA256" $([[ "$filename" == Fedora-Cloud-* ]] && echo "$FEDORA_CHECKSUM"); do
+  release=$(fedora_release "$filename") && fedora_sums=$(fedora_checksum "$release")
+  for sums in SHA256SUMS SHA512SUMS "$base.SHA256" $fedora_sums; do
     hash=$(fetch_text "$dir/$sums" | checksum_for_file "$base")
     case ${#hash} in
     64) algo=sha256 ;;
@@ -809,9 +822,9 @@ main() {
         mirror_table "$img"
       done
     elif [ -z "$target" ]; then
-      print_error "Image name required: dcvm template check <image> (or -a for all)"
+      print_error "Image name required: dcvm template check <image> (or -a for all)" invalid-argument
       echo -e "  ${DIM}Images: dcvm template list${NC}"
-      exit 1
+      exit "$(error_status invalid-argument)"
     else
       ui_title "Mirror check" "$target"
       mirror_table "$target" || exit 1
@@ -828,8 +841,7 @@ main() {
       } | ui_table
       echo ""
     elif [ -z "$target" ]; then
-      print_error "Image name required: dcvm template best <image> (or -a for all)"
-      exit 1
+      die invalid-argument "Image name required: dcvm template best <image> (or -a for all)"
     else
       local best
       if ui_run "Testing mirrors" select_best_mirror "$target" && best=$(tail -1 "$UI_RUN_LOG") && [ -n "$best" ]; then
@@ -863,9 +875,9 @@ main() {
     fi
 
     if [ -z "$target" ]; then
-      print_error "Image name required: dcvm template download <image> [--force]"
+      print_error "Image name required: dcvm template download <image> [--force]" invalid-argument
       echo -e "  ${DIM}Images: dcvm template list${NC}"
-      exit 1
+      exit "$(error_status invalid-argument)"
     fi
     if [ -z "$(get_mirrors "$target")" ]; then
       print_error "Unknown image: $target (dcvm template list)"
@@ -887,6 +899,7 @@ main() {
     fi
     ;;
   status)
+    [ $# -le 1 ] || die invalid-argument "Usage: dcvm template status (one image's mirrors: dcvm template list $target)"
     ui_title "Images" "$TEMPLATE_DIR"
     local rows="" missing="" size vsize corrupt=0
     for img in $SUPPORTED_IMAGES; do
@@ -976,9 +989,9 @@ EOF
     } | ui_help
     ;;
   *)
-    print_error "Unknown command: ${1:-}"
+    print_error "Unknown command: ${1:-}" invalid-argument
     echo "Use: dcvm template help"
-    exit 1
+    exit "$(error_status invalid-argument)"
     ;;
   esac
 }

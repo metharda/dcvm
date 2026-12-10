@@ -27,6 +27,10 @@ get_vm_ip_advanced() {
 setup_vm_forwarding() {
   local vm="$1" vm_ip="$2" ssh_port="$3" http_port="$4" host_ip="$5"
   print_info "Setting up port forwarding for $vm ($vm_ip)"
+  if ! reserve_forward_ip "$vm" "$vm_ip"; then
+    print_error "  Could not reserve $vm_ip for $vm in $NETWORK_NAME's DHCP (another VM's reservation?); not forwarded"
+    return 1
+  fi
   # Only traffic to this host: routed traffic (VM egress, docker, VPNs) to the same port is never rewritten.
   local match=(! -i "$BRIDGE_NAME" -p tcp -m addrtype --dst-type LOCAL)
   if run_or_show iptables -w -t nat -I PREROUTING "${match[@]}" --dport "$ssh_port" -j DNAT --to-destination "$vm_ip:22" 2>/dev/null &&
@@ -102,7 +106,7 @@ forwarding_on() {
 cmd_setup() {
   no_args "dcvm network ports setup" "$@"
   ui_quiet
-  lock_port_mappings || exit 1
+  lock_port_mappings || exit
   if ! virsh net-info "$NETWORK_NAME" >/dev/null 2>&1; then
     print_error "$NETWORK_NAME network not found"
     echo "Run the dcvm installer to create it."
@@ -215,7 +219,7 @@ cmd_add() {
     return 1
   fi
   map_file=$(get_port_mappings_file)
-  lock_port_mappings || return 1
+  lock_port_mappings || return
   line=$(read_port_mappings 2>/dev/null | awk -v v="$vm" '$1 == v' | head -1)
   if [ -n "$line" ]; then
     read -r _ ip ssh_port http_port <<<"$line"
@@ -264,7 +268,7 @@ cmd_remove() {
     print_error "Usage: dcvm network ports remove <your vm> [--dry-run]"
     return 1
   fi
-  lock_port_mappings || return 1
+  lock_port_mappings || return
   line=$(read_port_mappings 2>/dev/null | awk -v v="$vm" '$1 == v' | head -1)
   if [ -z "$line" ]; then
     ui_done ok "$vm has no port forwards"
@@ -275,11 +279,13 @@ cmd_remove() {
     ui_quiet
     cleanup_port_forwarding_for_vm "$ip" "$ssh_port" "$http_port"
     drop_port_mapping "$vm"
+    release_forward_ip "$vm"
     ui_done skip "$vm's port forwards would be removed" "SSH $ssh_port, HTTP $http_port"
     return 0
   fi
   cleanup_port_forwarding_for_vm "$ip" "$ssh_port" "$http_port" >/dev/null
   drop_port_mapping "$vm"
+  release_forward_ip "$vm"
   ui_done ok "$vm's port forwards removed" "SSH $ssh_port, HTTP $http_port"
 }
 
@@ -298,7 +304,7 @@ cmd_rules() {
 cmd_clear() {
   no_args "dcvm network ports clear" "$@"
   ui_quiet
-  lock_port_mappings || exit 1
+  lock_port_mappings || exit
   cleanup_port_forwarding
   save_iptables_rules
   if [ "$DRY_RUN" = true ]; then
@@ -318,7 +324,7 @@ cmd_apply() {
     print_error "No saved mappings ($map_file). Run: dcvm network ports setup"
     exit 1
   fi
-  lock_port_mappings || exit 1
+  lock_port_mappings || exit
   forwarding_on
   cleanup_port_forwarding
   local HOST_IP=$(detect_host_ip) count=0 failed=0
@@ -456,9 +462,9 @@ main() {
     ;;
   help | --help | -h) cmd_help ;;
   *)
-    print_error "Unknown command: $subcmd"
+    print_error "Unknown command: $subcmd" invalid-argument
     echo "Use: dcvm network ports help"
-    exit 1
+    exit "$(error_status invalid-argument)"
     ;;
   esac
 }

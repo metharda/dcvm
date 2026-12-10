@@ -41,7 +41,8 @@ flowchart LR
 | Part | Files | Role |
 | :--- | :---- | :--- |
 | Entry point | `dcvm` | Parses the first word and `exec`s the matching script in `lib/`. Holds the version string. |
-| Core | `lib/core/create-vm.sh`, `custom-iso.sh`, `delete-vm.sh`, `vm-manager.sh` | VM creation from cloud images or ISOs, deletion, list/status/start/stop/restart. |
+| Core | `lib/core/create-vm.sh`, `custom-iso.sh`, `delete-vm.sh`, `vm-manager.sh`, `access.sh`, `connect.sh` | VM creation from cloud images or ISOs, deletion, list/status/start/stop/restart; ownership, protection, sharing and TTLs; `ssh`/`exec`/`cp`. |
+| Server | `lib/server/dcvm-server.py`, `dcvm-client.py` | The socket for users without root: caller identity, policy, quotas, per-VM locks. |
 | Network | `lib/network/network-manager.sh`, `port-forward.sh`, `dhcp.sh` | `dcvm network ...`: the libvirt NAT network, iptables port forwards, DHCP lease cleanup, VNC on/off. |
 | Storage | `lib/storage/backup.sh`, `storage-manager.sh` | Backups, restore (in place or as a copy), export/import between hosts; the hourly in-guest storage check. |
 | Installation | `lib/installation/install-dcvm.sh`, `self-update.sh`, `uninstall-dcvm.sh` | Host setup, updates from GitHub, removal. |
@@ -66,7 +67,7 @@ clone without a config file. It then `exec`s one script per command:
 | `template`, `mirror` | `utils/mirror-manager.sh` |
 | `fix-lock` | `utils/fix-lock.sh` |
 | `doctor` | `utils/doctor.sh` |
-| `info`, `whoami`, `protect`, `unprotect`, `reap`, `user`, `owner` | `core/access.sh` |
+| `info`, `whoami`, `protect`, `unprotect`, `share`, `unshare`, `ttl`, `reap`, `user`, `owner` | `core/access.sh` |
 | `ssh`, `exec`, `cp` | `core/connect.sh` |
 | `self-update`, `update`, `uninstall` | `installation/` |
 
@@ -95,9 +96,10 @@ sequenceDiagram
     G->>G: cloud-init: user, password hash, SSH key, packages, services
 ```
 
-1. **Validation.** VM names (3-64 characters of letters, digits, `_`, `-`),
+1. **Validation.** VM names (3-64 characters of letters, digits, `_`, `-`; not all digits
+   or shaped like a UUID, which virsh would read as another VM's ID or UUID),
    usernames, passwords, `-k` package names and `--ip` are checked before
-   anything is written. A comma-separated name list (`web,db,cache`, root and admins
+   anything is written. A comma-separated name list (`web,api,cache`, root and admins
    only) creates several VMs in force mode, with incrementing static IPs if `--ip` is given.
 2. **Template.** Each OS choice maps to one cloud image under
    `$DATACENTER_BASE/storage/templates`. If it is missing,
@@ -120,7 +122,9 @@ sequenceDiagram
    and graphics `none` (or VNC on `127.0.0.1` for Kali and Debian 13). The VM
    is set to autostart with the host.
 6. **First boot.** cloud-init inside the guest creates the user, applies the
-   password hashes and SSH key, updates the package index, installs the base
+   password hashes and SSH key, turns on `netplan-configure.service` where
+   the image has it but leaves it off (Kali), so the network also comes up
+   on later boots, updates the package index, installs the base
    tools and each `-k` package one by one (a failure is logged to
    `/var/log/dcvm-packages.log` and does not stop the rest), and sets up
    nginx, Apache, MySQL/MariaDB or Docker when asked. This takes 1-3 minutes
@@ -137,7 +141,7 @@ flowchart LR
     client([SSH / HTTP client]) -->|host:2221, host:8081| ipt[iptables<br/>PREROUTING DNAT<br/>FORWARD ACCEPT]
     ipt --> br[virbr-dc 10.10.10.1<br/>dnsmasq DHCP .10-.200]
     br --> vm1[web 10.10.10.50:22,80]
-    br --> vm2[db 10.10.10.x:22,80]
+    br --> vm2[api 10.10.10.x:22,80]
     vm1 -->|NAT masquerade| internet((Internet))
 ```
 
@@ -161,6 +165,10 @@ flowchart LR
   `$DATACENTER_BASE/port-mappings.txt` and, when `iptables-save` exists, the
   rules to `/etc/iptables/rules.v4`. `dcvm network ports apply` rebuilds the
   rules from the saved table.
+- **Isolation.** Every VM's NIC carries a libvirt network filter chosen from
+  its owner: VMs of different owners can't reach each other unless one is
+  shared, and no VM can use another MAC or IP than its own (see
+  [Networking](networking.md#isolation-between-owners)).
 - **DHCP cleanup.** `dcvm delete` and `dcvm network dhcp clear` release a
   lease in the running dnsmasq with `dhcp_release` and remove it from
   libvirt's status file with `jq`, under a lock, so a deleted VM's address is
@@ -237,8 +245,10 @@ upgrade from 0.9.8, is in [Base images](base-images.md).
 | `/var/lib/dcvm/backups/` | The versions `dcvm self-update` replaced (last 3), for `--revert` |
 | `/var/log/datacenter-startup.log`, `/var/log/dcvm-backup.log`, `/var/log/datacenter-storage.log` | Logs |
 
-libvirt holds the rest: domain definitions, the network, and the DHCP leases
-in `/var/lib/libvirt/dnsmasq/<bridge>.status`.
+libvirt holds the rest: domain definitions, the network, the `dcvm-*`
+network filters, and the DHCP leases in
+`/var/lib/libvirt/dnsmasq/<bridge>.status`. VM records, quotas and the socket
+are listed in [Compatibility › Files on disk](compatibility.md#files-on-disk).
 
 ## Design decisions
 
@@ -246,9 +256,9 @@ in `/var/lib/libvirt/dnsmasq/<bridge>.status`.
 | :------- | :-- | :-------- |
 | Bash modules over libvirt tools | Runs on any Linux host with libvirt, no runtime to install, and every step is a command you can run by hand. VMs stay ordinary libvirt domains, so `virsh` and virt-manager keep working. | The scripts parse command output. |
 | A small Python core at the privilege boundary | Users and agents without root need a gate that identifies callers, checks requests and passes files and secrets safely; Python 3 is already on every host (virt-install uses it) and stays readable. It holds policy only; the VM logic stays in Bash. | A second language; the request format is now a contract the client and server share. |
-| Cloud images and cloud-init instead of installers | A ready VM in about a minute plus first-boot time, with the user, key and packages already set up. | Only the eight built-in images get this; anything else goes through `create-iso` and a manual install. |
+| Cloud images and cloud-init instead of installers | A ready VM in about a minute plus first-boot time, with the user, key and packages already set up. | Only the ten built-in images get this; anything else goes through `create-iso` and a manual install. |
 | qcow2 overlays on shared templates | New VMs are instant and small, and so are their backups. | Every disk depends on its base build; dcvm keeps builds immutable and reference-counted, and moving a VM to a newer build copies the blocks that differ into its disk, which then grows by that amount. |
 | Password hashes only | The guest password never appears in plain text in the seed or a guest command (see [security.md](security.md)). | The password can't be read back later; reset it inside the VM. |
 | Cold backups | A powered-off copy can't be torn mid-write. | The VM is down for the length of the copy. |
-| iptables DNAT for access | Works the same on every distro and needs no extra service. | Rules are global and not reloaded at boot unless your distro restores `/etc/iptables/rules.v4`; run `dcvm network ports apply` after a reboot. |
+| iptables DNAT for access | Works the same on every distro and needs no extra service. | Rules are global and live in iptables only; `dcvm-boot.service` rebuilds them from `port-mappings.txt` after a reboot, and `dcvm network ports apply` after a libvirt restart. |
 | No resident daemon | Nothing to keep running; libvirt already autostarts the network and VMs. The socket starts one short-lived process per request, which also works for agents in sandboxes where `sudo` is blocked. | Port forwards and IP discovery are refreshed on demand, not continuously; the socket's root process is code to keep secure. |

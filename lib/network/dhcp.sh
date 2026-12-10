@@ -99,7 +99,7 @@ status_file_readable() {
 confirm_release() {
   [ "$DRY_RUN" = true ] && return 0
   if [ -t 0 ]; then
-    confirm_action "$1"
+    confirm_action "$1" || return 130
   else
     print_error "Cannot prompt for confirmation: stdin is not a terminal (non-interactive mode)"
     return 1
@@ -109,7 +109,7 @@ confirm_release() {
 # One by one in the running dnsmasq: restarting the network would detach
 # every running VM's tap from the bridge.
 clear_all_leases() {
-  confirm_release "Release every DHCP lease on $NETWORK_NAME?" || return 1
+  confirm_release "Release every DHCP lease on $NETWORK_NAME?" || return
   ui_quiet
   local status_file="${DNSMASQ_DIR:-/var/lib/libvirt/dnsmasq}/${BRIDGE_NAME}.status" leases=""
   status_file_readable "$status_file" || return 1
@@ -221,7 +221,7 @@ force_renew_all() {
     return 0
   fi
   ui_title "DHCP renewal" "$(echo $running_vms)"
-  confirm_release "Release the leases of these VMs and cut their links for 5 s?" || return 1
+  confirm_release "Release the leases of these VMs and cut their links for 5 s?" || return
   ui_quiet
   status_file_readable "$status_file" || return 1
   # Interrupted (Ctrl-C in the 5 s), the links cut so far come back up.
@@ -343,9 +343,9 @@ main() {
     ;;
   help | --help | -h) dhcp_help ;;
   *)
-    print_error "Unknown command: $subcmd"
+    print_error "Unknown command: $subcmd" invalid-argument
     echo "Use: dcvm network dhcp help"
-    exit 1
+    exit "$(error_status invalid-argument)"
     ;;
   esac
 }

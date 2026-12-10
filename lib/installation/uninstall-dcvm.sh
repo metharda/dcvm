@@ -87,8 +87,9 @@ main() {
   require_confirmation "Deletes every dcvm VM with its disk, all backups in $DATACENTER_BASE, the network and dcvm itself."
   echo ""
 
-  systemctl disable --now datacenter-storage.timer dcvm-boot.service dcvm.socket dcvm-reaper.timer 2>/dev/null || true
-  rm -f $DCVM_UNITS /etc/sysctl.d/90-dcvm.conf
+  # The reaper's service too: stopping its timer leaves a sweep already running.
+  systemctl disable --now datacenter-storage.timer dcvm-boot.service dcvm.socket dcvm-reaper.timer dcvm-reaper.service 2>/dev/null || true
+  rm -f $DCVM_UNITS /etc/sysctl.d/90-dcvm.conf /etc/sysctl.d/91-dcvm-bridge.conf /etc/modules-load.d/dcvm.conf
   systemctl daemon-reload 2>/dev/null || true
   groupdel "$DCVM_ADMIN_GROUP" 2>/dev/null
   groupdel "$DCVM_USER_GROUP" 2>/dev/null
@@ -130,6 +131,11 @@ main() {
   else
     ui_step skip "Network" "$NETWORK_NAME not found"
   fi
+  undefine_vm_filters
+  remove_bridge_hook
+  remove_nwfilter_selinux
+  # Left by development builds of 1.0, which turned bridge netfilter on for every bridge.
+  rm -f /etc/modules-load.d/dcvm.conf /etc/sysctl.d/91-dcvm-bridge.conf
 
   local share="$DATACENTER_BASE/nfs-share" tmp
   if awk -v p="$share" '$1 == p { f = 1 } END { exit !f }' /etc/exports 2>/dev/null && tmp=$(mktemp); then
@@ -156,7 +162,7 @@ main() {
   fi
   id -u "$NFS_SQUASH_USER" >/dev/null 2>&1 && userdel "$NFS_SQUASH_USER" 2>/dev/null && ui_step ok "NFS user" "$NFS_SQUASH_USER removed"
 
-  rm -f /usr/local/bin/dcvm /etc/dcvm-install.conf /var/log/datacenter-startup.log /var/log/datacenter-storage.log /etc/bash_completion.d/dcvm /usr/local/share/dcvm/dcvm-completion.sh
+  rm -f /usr/local/bin/dcvm /etc/dcvm-install.conf "${DCVM_PRIVATE_LOGS[@]}" /etc/bash_completion.d/dcvm /usr/local/share/dcvm/dcvm-completion.sh
   rm -rf /usr/local/lib/dcvm /etc/dcvm /var/log/dcvm
   # Owner records stay with VMs it could not delete.
   [ -n "$KEPT_VMS" ] || rm -rf /var/lib/dcvm
