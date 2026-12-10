@@ -167,12 +167,12 @@ disk into a staging file and look for the build it was made on:
    release build in `release-<date>/` folders, Debian in dated folders, Arch
    in `v<version>/` folders; dcvm looks through the newest 60 and downloads
    exactly that build, verified against its checksum.
-3. **No template of that image on this host:** the current build is
-   downloaded and installed first, then as above.
-4. **Nowhere:** restore stops and explains. The existing VM is untouched.
+3. **Nowhere:** restore stops and explains. The existing VM is untouched.
 
 Once the build is found, the disk is pointed at it and then moved onto the
-**current build installed on this host**. A restored VM always ends up on the
+**current build installed on this host**; a host without a template of that
+image downloads the current build first, and if that download fails the VM
+stays on the build it was found on. A restored VM always ends up on the
 current build, and dcvm never replaces the base you already have.
 
 A restore of a backup with a record, on the same host:
