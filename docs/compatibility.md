@@ -72,7 +72,7 @@ or a dcvm admin.
 
 | Command | Flags | Who |
 | :------ | :---- | :-- |
-| `create <name>[,<name>...]` | `-f`/`--force`, `-p`/`--password <pw>`, `-u`/`--username <name>`, `-o`/`--os <1-9\|file.iso>`, `-m`/`--memory <MB>`, `-c`/`--cpus <N>`, `-d`/`--disk <size>`, `-k`/`--packages <list>`, `--ip <address>`, `--enable-root`, `-r`/`--root-password <pw>`, `--disable-root`, `--with-ssh-key`, `--without-ssh-key`, `--tailscale-authkey <key>`, `--graphics <none\|vnc\|spice>`, `--uefi`, `--ttl <90m\|2h\|3d>`, `--egress <open\|none\|CIDR[,...]>`, `--shared`, `--wait`, `--json` | user (one name) |
+| `create <name>[,<name>...]` | `-f`/`--force`, `-p`/`--password <pw>`, `-u`/`--username <name>`, `-o`/`--os <1-10\|file.iso>`, `-m`/`--memory <MB>`, `-c`/`--cpus <N>`, `-d`/`--disk <size>`, `-k`/`--packages <list>`, `--ip <address>`, `--enable-root`, `-r`/`--root-password <pw>`, `--disable-root`, `--with-ssh-key`, `--without-ssh-key`, `--tailscale-authkey <key>`, `--graphics <none\|vnc\|spice>`, `--uefi`, `--ttl <90m\|2h\|3d>`, `--egress <open\|none\|CIDR[,...]>`, `--shared`, `--wait`, `--json` | user (one name) |
 | `create-iso <name>` | `--iso <file>` (or `-o`), `-m`/`--memory`, `-c`/`--cpus`, `-d`/`--disk`, `--os-variant <name>`, `--graphics <vnc\|spice\|none>`, `--boot <hd,cdrom\|cdrom,hd\|cdrom\|hd>`, `--uefi`, `--ip`, `-u`/`--username`, `--copy-iso`, `--ttl`, `--egress`, `--shared`, `--wait`, `--json`, `-f`/`--force` | user (no `--copy-iso`) |
 | `list` | `--json` | user |
 | `status` | | user |
@@ -94,8 +94,8 @@ Environment variables read by `create`: `DCVM_PASSWORD`, `DCVM_ROOT_PASSWORD`,
 `DCVM_TAILSCALE_AUTHKEY` (cloud images only), `DCVM_ORIGIN`
 (`terminal`/`agent`). `create -o` names the OS by number: 1 Debian 13,
 2 Debian 12, 3 Debian 11, 4 Ubuntu 24.04 (default), 5 Ubuntu 22.04,
-6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44. A number keeps its OS
-in 1.x; new OSes get new numbers.
+6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44, 10 Fedora 45. A number
+keeps its OS in 1.x; new OSes get new numbers.
 
 An egress (`--egress`, `dcvm egress`, `egress` in limits.conf) is `open`,
 `none`, or IPv4 addresses and CIDRs separated by commas: at most 32, no

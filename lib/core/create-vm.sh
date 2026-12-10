@@ -21,6 +21,7 @@ MIN_DISK_SIZE_GB["ubuntu22.04"]=10
 MIN_DISK_SIZE_GB["ubuntu20.04"]=10
 MIN_DISK_SIZE_GB["archlinux"]=10
 MIN_DISK_SIZE_GB["fedora44"]=10
+MIN_DISK_SIZE_GB["fedora45"]=10
 MIN_DISK_SIZE_GB["kali"]=30 # Kali template is 25 GiB, so minimum must be larger
 
 OS_REQUIRES_VNC=("kali" "debian13")
@@ -69,7 +70,7 @@ Options:
   -f, --force                    No questions: defaults for everything not given (needs -p)
   -p, --password <password>      Password of the VM user (4-128 characters)
   -u, --username <name>          VM user, lowercase (default: the OS name, e.g. ubuntu; root logs in as root)
-  -o, --os <1-9|file.iso>        OS (default 4, Ubuntu 24.04), or an installer ISO
+  -o, --os <1-10|file.iso>       OS (default 4, Ubuntu 24.04), or an installer ISO
   -m, --memory <MB>              Memory (default 2048)
   -c, --cpus <N>                 vCPUs (default 2)
   -d, --disk <size>              Disk size (default 30G)
@@ -93,7 +94,7 @@ Options:
 OS:
   1 Debian 13    2 Debian 12      3 Debian 11      4 Ubuntu 24.04
   5 Ubuntu 22.04 6 Ubuntu 20.04   7 Arch Linux     8 Kali Linux
-  9 Fedora 44
+  9 Fedora 44    10 Fedora 45
 
 Without -f, dcvm asks for every option you did not give.
 Several names, comma separated, create one VM each (root and dcvm admins only).
@@ -321,6 +322,7 @@ select_os() {
 			  1  Debian 13       4  Ubuntu 24.04 (default)   7  Arch Linux
 			  2  Debian 12       5  Ubuntu 22.04             8  Kali Linux
 			  3  Debian 11       6  Ubuntu 20.04             9  Fedora 44
+			                                                10  Fedora 45
 			  or the path to an ISO file
 			EOF
       read -r -p "Choose [4]: " VM_OS_CHOICE || no_input
@@ -375,6 +377,11 @@ select_os() {
     TEMPLATE_FILE="$DATACENTER_BASE/storage/templates/Fedora-Cloud-Base-Generic-44.x86_64.qcow2"
     OS_VARIANT="fedora44"
     ;;
+  10)
+    VM_OS="fedora45"
+    TEMPLATE_FILE="$DATACENTER_BASE/storage/templates/Fedora-Cloud-Base-Generic-45.x86_64.qcow2"
+    OS_VARIANT="fedora45"
+    ;;
   *)
 
     if is_iso_choice "$VM_OS_CHOICE"; then
@@ -405,9 +412,9 @@ select_os() {
       exit $?
     fi
     if [ "$FORCE_MODE" = true ] || [ -n "$FLAG_OS" ]; then
-      die invalid-argument "Invalid OS selection: $VM_OS_CHOICE. Must be 1-9 or path to ISO file."
+      die invalid-argument "Invalid OS selection: $VM_OS_CHOICE. Must be 1-10 or path to ISO file."
     else
-      echo "Invalid selection! Please enter 1-9 or full path to an ISO file."
+      echo "Invalid selection! Please enter 1-10 or full path to an ISO file."
       echo ""
       select_os
       return

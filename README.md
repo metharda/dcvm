@@ -21,8 +21,8 @@ security practice, and anyone who wants a throwaway Linux box to try things
 on. Under the hood it's Bash on top of KVM/QEMU and libvirt, so every VM is an
 ordinary libvirt domain.
 
-- **One command, ready VM.** Nine built-in cloud images (Debian 11/12/13,
-  Ubuntu 20.04/22.04/24.04, Arch Linux, Kali Linux, Fedora 44). `dcvm create` returns in
+- **One command, ready VM.** Ten built-in cloud images (Debian 11/12/13,
+  Ubuntu 20.04/22.04/24.04, Arch Linux, Kali Linux, Fedora 44/45). `dcvm create` returns in
   about two seconds once the image is downloaded, and the VM finishes its
   first boot about a minute later.
 - **Set up on first boot.** User, password (stored only as a hash), SSH key,
@@ -168,7 +168,7 @@ backup puts the VM back exactly as it was.
 
 `-o` picks the OS: `1` Debian 13, `2` Debian 12, `3` Debian 11, `4` Ubuntu
 24.04 (default), `5` Ubuntu 22.04, `6` Ubuntu 20.04, `7` Arch Linux, `8` Kali
-Linux, `9` Fedora 44. Defaults are 2048 MB RAM, 2 vCPUs and a 30G disk (Kali needs at least
+Linux, `9` Fedora 44, `10` Fedora 45. Defaults are 2048 MB RAM, 2 vCPUs and a 30G disk (Kali needs at least
 30G).
 
 > [!WARNING]
@@ -217,7 +217,7 @@ DCVM_REPO_SLUG=you/dcvm DCVM_REPO_BRANCH=my-branch \
 ## Limitations
 
 - One Linux x86_64 host. No macOS or Windows hosts, no clusters.
-- Automatic setup covers the nine built-in images; ISO installs are manual.
+- Automatic setup covers the ten built-in images; ISO installs are manual.
 - Backups are cold (the VM is shut down) and depend on the VM's cloud image
   file (see above). There are no live snapshots.
 - Port forwarding covers SSH (22) and HTTP (80) for each running VM, uses
@@ -245,7 +245,7 @@ Planned for 1.x, all additive: host keys known before first boot
 
 | Tool | Good for | Hosts |
 | :--- | :------- | :---- |
-| **dcvm** | Ready Linux VMs from nine cloud images or any ISO, with NAT networking, port forwards, backups and export/import in one CLI | Linux with KVM/libvirt |
+| **dcvm** | Ready Linux VMs from ten cloud images or any ISO, with NAT networking, port forwards, backups and export/import in one CLI | Linux with KVM/libvirt |
 | [Multipass](https://documentation.ubuntu.com/multipass/en/latest/) | Cloud-style Ubuntu VMs with cloud-init, snapshots, mounts and a GUI | Linux, macOS, Windows |
 | [Vagrant](https://developer.hashicorp.com/vagrant/intro) + [vagrant-libvirt](https://vagrant-libvirt.github.io/vagrant-libvirt/) | Reproducible environments described in a `Vagrantfile` you commit | Linux, macOS, Windows |
 | [virt-install](https://github.com/virt-manager/virt-manager/blob/main/man/virt-install.rst) | Full control over every libvirt install method and device | Linux with libvirt |

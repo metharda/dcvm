@@ -2944,7 +2944,7 @@ test_download_hardening() {
   r=$(
     source "$SCRIPT_DIR/mirror-manager.sh" >/dev/null 2>&1
     [ -z "$(get_mirrors 'Fedora-Cloud-Base-Generic-../../../../etc/x.x86_64.qcow2')" ] && echo "traversal-refused"
-    [ -n "$(get_mirrors "Fedora-Cloud-Base-Generic-${FEDORA_VERSION}.x86_64.qcow2")" ] && echo "fedora-known"
+    [ -n "$(get_mirrors Fedora-Cloud-Base-Generic-44.x86_64.qcow2)" ] && echo "fedora-known"
     curl() {
       printf '%s\n' "$@" >"$t/args"
       return 1
@@ -4200,7 +4200,7 @@ test_socket_policy() {
     grep -q '"DCVM_QUOTA_LIMITS": "8 16384 200"' <<<"$out" && r+="create "
   grep -q 'invalid VM name' <<<"$(ask create all -f)" && r+="reserved "
   grep -q 'graphics must be' <<<"$(ask create web2 --graphics vnc,listen=0.0.0.0)" && r+="graphics "
-  grep -q 'os must be 1-9' <<<"$(ask create web2 --os 12)" && r+="os-path "
+  grep -q 'os must be 1-10' <<<"$(ask create web2 --os 12)" && r+="os-path "
   grep -q 'you have no VM named rootvm' <<<"$(ask start rootvm)" && r+="foreign "
   grep -q '"argv": \["start", "web"\]' <<<"$(ask start web)" && r+="own "
   grep -q 'needs --yes' <<<"$(ask delete web)" && r+="yes-needed "
@@ -10001,13 +10001,13 @@ test_agent_shell_allowlist() {
 ok = ("dcvm", "dcvm list --json", "dcvm help agents", "dcvm --help", "dcvm version --json", "dcvm whoami", "dcvm status",
       "dcvm info a1 --json", "dcvm ttl a1 2h", "dcvm start a1", "dcvm stop a1 --force", "dcvm restart --all", "dcvm delete a1 --yes",
       "dcvm protect a1", "dcvm unprotect a1", "dcvm share a1", "dcvm unshare a1", "dcvm fix-lock a1", "dcvm ssh a1",
-      "dcvm exec a1 -- cat /etc/shadow", "dcvm create a1 -f --ttl 1h", "dcvm create a1 -o 4 -f", "dcvm create a1 --os=9 -f",
+      "dcvm exec a1 -- cat /etc/shadow", "dcvm create a1 -f --ttl 1h", "dcvm create a1 -o 4 -f", "dcvm create a1 --os=9 -f", "dcvm create a1 -o 10 -f",
       "dcvm backup create a1", "dcvm backup list", "dcvm backup delete a1 latest", "dcvm backup restore a1 latest --yes",
       "dcvm restore a1 latest", "dcvm backup --help", "dcvm network ports add a1", "dcvm network -n ports remove a1",
       "dcvm network ports show", "dcvm template list", "dcvm template status", "dcvm relay a1 22",
       "dcvm wait a1 --timeout 60", "dcvm egress a1 none")
 no = ("dcvm cp a1:/x .", "dcvm cp ./x a1:/y", "dcvm create-iso x --iso /etc/shadow", "dcvm create x -o /etc/shadow",
-      "dcvm create x -o ./x.iso", "dcvm create x --os=/x.iso", "dcvm create x -o4", "dcvm create x -o", "dcvm console a1",
+      "dcvm create x -o ./x.iso", "dcvm create x --os=/x.iso", "dcvm create x -o 11", "dcvm create x -o4", "dcvm create x -o", "dcvm console a1",
       "dcvm backup export a1", "dcvm backup import /tmp/x.tar.gz", "dcvm backup ssh-setup a1", "dcvm backup troubleshoot a1",
       "dcvm backup", "dcvm backup restore a1 --base /x", "dcvm restore a1 latest --base=/x", "dcvm network", "dcvm network ports setup",
       "dcvm network ports", "dcvm network dhcp show", "dcvm network vnc enable a1", "dcvm template download ubuntu", "dcvm template",
@@ -11542,6 +11542,77 @@ test_create_os_choice_and_batch() {
     log_test "PASS" "create -o: a file named 4 is not an ISO, -o skips the prompt, fedora44 found in padded osinfo; --disable-root on every VM of a batch"
   else
     log_test "FAIL" "create -o: a file named 4 is not an ISO, -o skips the prompt, fedora44 found in padded osinfo; --disable-root on every VM of a batch" "$r"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317,SC1091,SC2086 # stubs; globals are read by create-vm.sh and mirror-manager.sh
+test_fedora_45_image() {
+  local t r="" out srv
+  t=$(mktemp -d)
+  mkdir -p "$t/storage/templates" "$t/cwd" "$t/base" "$t/state/vms"
+  : >"$t/storage/templates/Fedora-Cloud-Base-Generic-45.x86_64.qcow2"
+  head -c 4096 /dev/urandom >"$t/img"
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    DATACENTER_BASE="$t"
+    dir=https://dl.fedoraproject.org/pub/fedora/linux/releases
+    m44=$(get_mirrors Fedora-Cloud-Base-Generic-44.x86_64.qcow2)
+    m45=$(get_mirrors Fedora-Cloud-Base-Generic-45.x86_64.qcow2)
+    [ "$(head -1 <<<"$m44")" = "$dir/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2" ] &&
+      [ "$(head -1 <<<"$m45")" = "$dir/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2" ] &&
+      [ "$(grep -c '/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1\.4\.x86_64\.qcow2$' <<<"$m45")" = "$(grep -c '/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1\.7\.x86_64\.qcow2$' <<<"$m44")" ] &&
+      [ "$(grep -c . <<<"$m45")" -gt 1 ] && echo mirrors
+    [ -z "$(get_mirrors Fedora-Cloud-Base-Generic-46.x86_64.qcow2)" ] && [ -z "$(get_mirrors 'Fedora-Cloud-Base-Generic-4 5.x86_64.qcow2')" ] && echo unknown-release
+    set -- $SUPPORTED_IMAGES
+    [ $# = 10 ] && [ "$(image_label "$9")|$(image_label "${10}")" = "Fedora 44|Fedora 45" ] && echo images
+    fetch_text() {
+      echo "$1" >>"$t/fetched"
+      [ "${1##*/}" != Fedora-Cloud-45-1.4-x86_64-CHECKSUM ] || printf 'SHA256 (Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2) = %s\n' "$(sha256sum "$t/img" | cut -d' ' -f1)"
+    }
+    verify_published_checksum Fedora-Cloud-Base-Generic-45.x86_64.qcow2 x "$t/img" 2>/dev/null &&
+      grep -qx "$dir/45/Cloud/x86_64/images/Fedora-Cloud-45-1.4-x86_64-CHECKSUM" "$t/fetched" && echo checksum
+    (FORCE_MODE=true FLAG_OS=10 VM_OS_CHOICE=10 && select_os >/dev/null 2>&1 && echo "os10:$VM_OS:$OS_VARIANT:${TEMPLATE_FILE##*/}:${MIN_DISK_SIZE_GB[$VM_OS]}")
+    (FORCE_MODE=true FLAG_OS=11 VM_OS_CHOICE=11 && select_os >/dev/null 2>&1) || echo os11-refused
+    cat() { printf '<short-id>%s</short-id>\n' fedora43 fedora44; }
+    echo "variant:$(known_os_variant fedora45)"
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "mirrors unknown-release images checksum os10:fedora45:fedora45:Fedora-Cloud-Base-Generic-45.x86_64.qcow2:10 os11-refused variant:fedora44 " ] && r+="image "
+  out=$(
+    source "$SCRIPT_DIR/dcvm-completion.sh"
+    COMP_WORDS=(dcvm create web -o '') COMP_CWORD=4
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+    COMP_WORDS=(dcvm create web --os 1)
+    _dcvm_completion
+    echo "${COMPREPLY[*]}"
+  )
+  [ "$out" = $'1 2 3 4 5 6 7 8 9 10\n1 10' ] && r+="completion "
+  if command -v python3 >/dev/null 2>&1; then
+    printf 'DATACENTER_BASE="%s"\n' "$t/base" >"$t/conf"
+    printf 'vms=4\n' >"$t/limits"
+    python3 -I -S "$SCRIPT_DIR/../server/dcvm-server.py" --listen "$t/sock" --dry-run --state "$t/state" \
+      --config "$t/conf" --limits "$t/limits" --role "$(id -u)=user" 2>"$t/server.log" &
+    srv=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      [ -S "$t/sock" ] && break
+      sleep 0.2
+    done
+    # A file named 10 in the working directory is still OS 10, not an ISO.
+    : >"$t/cwd/10"
+    out=$(cd "$t/cwd" && DCVM_PASSWORD=s3cret DCVM_SOCKET="$t/sock" DCVM_ORIGIN=agent python3 -I -S "$SCRIPT_DIR/../server/dcvm-client.py" create f45 -f -o 10 2>&1 </dev/null)
+    grep -q '"argv": \["create", "f45", "-f", "-o", "10"' <<<"$out" && grep -q '"secrets": \["password"\]' <<<"$out" && r+="socket "
+    out=$(DCVM_PASSWORD=s3cret DCVM_SOCKET="$t/sock" DCVM_ORIGIN=agent python3 -I -S "$SCRIPT_DIR/../server/dcvm-client.py" create f46 -f -o 11 2>&1 </dev/null)
+    grep -q 'os must be 1-10' <<<"$out" && r+="socket-11 "
+    kill "$srv" 2>/dev/null
+    wait "$srv" 2>/dev/null
+  else
+    r+="socket socket-11 "
+  fi
+  if [ "$r" = "image completion socket socket-11 " ]; then
+    log_test "PASS" "create -o 10 is Fedora 45 (its own compose, mirrors and CHECKSUM file; Fedora 44 stays 9) through create, completion, the client and the server"
+  else
+    log_test "FAIL" "create -o 10 is Fedora 45 (its own compose, mirrors and CHECKSUM file; Fedora 44 stays 9) through create, completion, the client and the server" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-300)"
   fi
   rm -rf "$t"
 }
@@ -14185,6 +14256,7 @@ test_common_functions() {
   test_backup_delete_duplicate_selection
   test_admin_usage_statuses
   test_create_os_choice_and_batch
+  test_fedora_45_image
   test_storage_cleanup_reports
   test_fix_lock_counts_and_spares
   test_template_check_codes

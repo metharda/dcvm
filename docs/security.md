@@ -168,8 +168,9 @@ shows it.
   servers and well-known mirrors listed in `lib/utils/mirror-manager.sh`.
   Each download must be at least 100 MB and must match the checksum its
   publisher lists next to it: `SHA256SUMS` or `SHA512SUMS` in the same folder,
-  or `<file>.SHA256`, taken only from the official server (the first mirror
-  listed; the official servers publish them for all nine images), so no
+  `<file>.SHA256`, or Fedora's `Fedora-Cloud-<release>-<compose>-x86_64-CHECKSUM`,
+  taken only from the official server (the first mirror listed; the official
+  servers publish them for all ten images), so no
   mirror can vouch for its own file. A download that doesn't match is
   discarded and the next mirror is tried; if the official server gives no
   checksum (it is down, for example), the download is refused. GPG

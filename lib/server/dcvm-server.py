@@ -558,8 +558,8 @@ def parse_create(ctx, args, iso_mode):
             v, i = take_value(args, i, opt)
             if v.startswith("fd:"):
                 ctx["iso_fd"] = fd_ref(ctx, v)
-            elif not re.match(r"^[1-9]\Z", v):
-                raise Denied("--os must be 1-9, or an ISO file", "invalid-argument")
+            elif not re.match(r"^(?:[1-9]|10)\Z", v):
+                raise Denied("--os must be 1-10, or an ISO file", "invalid-argument")
             else:
                 out += ["-o", v]
         elif opt in ("--iso", "-o") and iso_mode:

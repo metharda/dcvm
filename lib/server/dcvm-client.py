@@ -96,7 +96,7 @@ def pull_secrets(argv):
         else:
             out.append(a)
         i += 1
-    iso = any((a.partition("=")[0] in ("-o", "--os")) and not re.match(r"^[1-9]\Z", a.partition("=")[2] or (argv[n + 1] if n + 1 < len(argv) else "1"))
+    iso = any((a.partition("=")[0] in ("-o", "--os")) and not re.match(r"^(?:[1-9]|10)\Z", a.partition("=")[2] or (argv[n + 1] if n + 1 < len(argv) else "1"))
               for n, a in enumerate(argv))
     for var, key in SECRET_ENV.items():
         # An agent's environment may carry these for cloud images; an ISO create would refuse them.
@@ -140,7 +140,7 @@ def attach_files(argv, files):
             opt, eq, val = a.partition("=")
             if opt in ("-o", "--os"):
                 v = val if eq else (out[i + 1] if i + 1 < len(out) else "")
-                if v and not re.match(r"^[1-9]\Z", v) and ("/" in v or v.endswith(".iso") or os.path.exists(v)):
+                if v and not re.match(r"^(?:[1-9]|10)\Z", v) and ("/" in v or v.endswith(".iso") or os.path.exists(v)):
                     ref = open_input(files, v, "ISO")
                     if eq:
                         out[i:i + 1] = [opt, ref]

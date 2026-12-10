@@ -117,7 +117,8 @@ An admin can give you an account on the host whose SSH logins run
 ## Operating systems (`-o`)
 
 1 Debian 13, 2 Debian 12, 3 Debian 11, 4 Ubuntu 24.04 (default),
-5 Ubuntu 22.04, 6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44.
+5 Ubuntu 22.04, 6 Ubuntu 20.04, 7 Arch Linux, 8 Kali Linux, 9 Fedora 44,
+10 Fedora 45.
 The login user is the OS name (`ubuntu`, `debian`, `archlinux`, `kali`, `fedora`),
 or `-u` (lowercase). Packages on first boot: `-k nginx,docker.io`.
 

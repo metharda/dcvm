@@ -278,6 +278,11 @@ Software inside a VM is updated by its own package manager:
 - **Kali** images are converted locally from the published archive, so the
   qcow2 file has no published checksum: their build can only come from the
   host or `--base`. Export Kali VMs with `--full`.
+- **Fedora** 44 and 45 images are each release's fixed build (one compose
+  per release, named in `mirror-manager.sh`), and dcvm does not search
+  Fedora's archive: their build comes from the host (its template or a kept
+  build) or `--base`. Export Fedora VMs for another host with `--full`,
+  unless that host already has the same Fedora image.
 - **A VM started outside dcvm** stays on its old build until dcvm next has
   it off. That is safe (the old build stays), it only keeps the old build on
   disk longer.
