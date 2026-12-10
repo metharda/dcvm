@@ -1258,9 +1258,11 @@ packages:
 $(
     # shellcheck disable=SC2086 # one package per word
     printf '  - %s\n' $base_packages
-  )$(if [ "$VM_OS" = archlinux ]; then echo "
-# The Arch image ships no pacman keyring; package_update runs after bootcmd. Retried until it works once.
+  )
+# netplan 1.2+ writes the networkd files at boot only from this unit, and Kali's preset disables it: later boots got no network.
 bootcmd:
+  - sh -c 'test -e /usr/lib/systemd/system/netplan-configure.service && ! systemctl -q is-enabled netplan-configure.service && systemctl enable netplan-configure.service || true'$(if [ "$VM_OS" = archlinux ]; then echo "
+# The Arch image ships no pacman keyring; package_update runs after bootcmd. Retried until it works once.
   - sh -c 'test -e /var/lib/dcvm-pacman-keyring && exit 0; for i in 1 2 3 4 5 6; do pacman-key --init && pacman-key --populate archlinux && pacman -Sy --noconfirm archlinux-keyring && touch /var/lib/dcvm-pacman-keyring && exit 0; sleep 10; done; exit 1'"; fi)
 
 write_files:
