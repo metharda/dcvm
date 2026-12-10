@@ -6395,7 +6395,7 @@ test_aria2c_download() {
     download_with_mirrors debian-13-genericcloud-amd64.qcow2 "$t/img.qcow2" 1024 2>/dev/null
   )
   if [ -f "$t/img.qcow2" ] && [ ! -f "$t/curl" ] && [ "$out" = https://m1/img.qcow2 ] &&
-    [ "$(grep -c '^https://m' "$t/args" 2>/dev/null)" = 4 ] && ! grep -q m5 "$t/args"; then
+    [ "$(grep -c '^https://m' "$t/args" 2>/dev/null)" = 4 ] && ! grep -q "https://m5/" "$t/args"; then
     log_test "PASS" "downloads use aria2c with the 4 fastest mirrors when it is installed"
   else
     log_test "FAIL" "downloads use aria2c with the 4 fastest mirrors when it is installed" "out=$out; $(tr '\n' ' ' <"$t/args" 2>/dev/null)"
