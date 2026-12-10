@@ -135,7 +135,7 @@ def checked(args):
         if opt in ("-o", "--os") or (a.startswith("-o") and not a.startswith("--")):
             v = val if eq else (args[i + 1] if i + 1 < len(args) else "")
             # An ISO path would be a host file opened for the VM; only the numbered cloud images.
-            if opt not in ("-o", "--os") or not re.match(r"[1-9]\Z", v):
+            if opt not in ("-o", "--os") or not re.match(r"(?:[1-9]|10)\Z", v):
                 not_here("create -o with an ISO")
         if opt not in SECRET_OPTS and a[:2] in ("-p", "-r") and len(a) > 2 and not a.startswith("--"):
             raise Refused("invalid-argument", "write %s VALUE or %s=VALUE" % (a[:2], a[:2]))
