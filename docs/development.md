@@ -120,7 +120,9 @@ same branch when it runs on its own). Reuse these before writing new code.
 Image downloads have one module, `lib/utils/mirror-manager.sh`
 (`rank_mirrors`, `download_with_mirrors`, `download_image_ui` with its
 progress view, `image_label`), sourced by `create`, `backup`, the installer
-and `dcvm template`.
+and `dcvm template`. The Fedora releases share one mirror list
+(`FEDORA_MIRRORS`) and differ only in their compose (`FEDORA_COMPOSES`);
+`fedora_release` maps a template name to its release.
 
 | Area | Functions |
 | :--- | :-------- |

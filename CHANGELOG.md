@@ -40,6 +40,7 @@ The 1.x stability promise starts here: command names, flags, `--json` fields, ex
 - limits.conf `default_ttl` gives users' VMs a TTL when create has no `--ttl` (#263)
 - limits.conf `reserve_memory_mb` and `reserve_disk_gb` keep room on the host (#264)
 - `--egress` and `dcvm egress` limit where a VM can connect (#262)
+- Fedora 45 Cloud as OS 10 (`create -o 10`), from the same ten mirrors and checked against Fedora's `CHECKSUM` file like Fedora 44, which stays OS 9; `-o` now completes the OS numbers
 
 ### Changed
 

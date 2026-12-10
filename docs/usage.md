@@ -30,7 +30,7 @@ dcvm create myvm
 ```
 
 The wizard will prompt you for:
-- Operating system (Debian 11/12/13, Ubuntu 20.04/22.04/24.04, Arch Linux, Kali Linux, Fedora 44). Debian 11 is end of life: it gets no security updates and installs packages from archive.debian.org
+- Operating system (Debian 11/12/13, Ubuntu 20.04/22.04/24.04, Arch Linux, Kali Linux, Fedora 44/45). Debian 11 is end of life: it gets no security updates and installs packages from archive.debian.org
 - Username (default: depends on OS, e.g. ubuntu)
 - Password
 - Root access settings
@@ -90,7 +90,7 @@ dcvm create myvm \
 - `-m, --memory`: Memory in MB (default: 2048)
 - `-c, --cpus`: Number of CPUs (default: 2)
 - `-d, --disk`: Disk size (default: 30G)
-- `-o, --os`: OS choice (1=Debian13, 2=Debian12, 3=Debian11, 4=Ubuntu24.04, 5=Ubuntu22.04, 6=Ubuntu20.04, 7=ArchLinux, 8=KaliLinux, 9=Fedora44)
+- `-o, --os`: OS choice (1=Debian13, 2=Debian12, 3=Debian11, 4=Ubuntu24.04, 5=Ubuntu22.04, 6=Ubuntu20.04, 7=ArchLinux, 8=KaliLinux, 9=Fedora44, 10=Fedora45)
 - `--ip`: Static IP address (e.g., 10.10.10.50) - uses DHCP if not specified
 - `--shared`: Other users' VMs may connect to this VM (see [Sharing a VM](#sharing-a-vm)); also for `create-iso`
 
@@ -735,7 +735,7 @@ Database server installed:
 | Ubuntu 20.04/22.04/24.04 | MySQL (`mysql-server`, service `mysql`) | `default-mysql-server` (MySQL, service `mysql`) |
 | Debian 11/12/13, Kali Linux | MariaDB (`mariadb-server`, service `mariadb`) | `default-mysql-server` (MariaDB, service `mariadb`) |
 | Arch Linux | MariaDB (`mariadb`, service `mariadb`) | MariaDB (`mariadb`, service `mariadb`) |
-| Fedora 44 | MariaDB (`mariadb-server`, service `mariadb`) | MariaDB (`mariadb-server`, service `mariadb`) |
+| Fedora 44/45 | MariaDB (`mariadb-server`, service `mariadb`) | MariaDB (`mariadb-server`, service `mariadb`) |
 
 Database accounts:
 

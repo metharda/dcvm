@@ -118,7 +118,7 @@ In a terminal, the installer asks (press Enter for the default):
 - Network name (default: `datacenter-net`)
 - Bridge name (default: `virbr-dc`)
 - Network subnet (default: `10.10.10`, for `10.10.10.0/24`)
-- Whether to download all nine cloud images now, or each one on its first
+- Whether to download all ten cloud images now, or each one on its first
   `dcvm create`
 - Whether to enable tab completion in your shell (default: yes)
 - Whether to set up the NFS shared folder (default: no; see
