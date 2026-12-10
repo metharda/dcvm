@@ -92,9 +92,9 @@ Options:
   -h, --help                     Show this help
 
 OS:
-  1 Debian 13    2 Debian 12      3 Debian 11      4 Ubuntu 24.04
-  5 Ubuntu 22.04 6 Ubuntu 20.04   7 Arch Linux     8 Kali Linux
-  9 Fedora 44    10 Fedora 45
+   1 Debian 13     2 Debian 12      3 Debian 11      4 Ubuntu 24.04
+   5 Ubuntu 22.04  6 Ubuntu 20.04   7 Arch Linux     8 Kali Linux
+   9 Fedora 44    10 Fedora 45
 
 Without -f, dcvm asks for every option you did not give.
 Several names, comma separated, create one VM each (root and dcvm admins only).
