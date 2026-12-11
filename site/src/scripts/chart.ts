@@ -1,5 +1,7 @@
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-chart] .toggle')) {
   const table = document.getElementById(button.getAttribute('aria-controls')!)!;
+  table.hidden = true;
+  button.hidden = false;
   button.addEventListener('click', () => {
     const open = button.getAttribute('aria-expanded') !== 'true';
     button.setAttribute('aria-expanded', String(open));

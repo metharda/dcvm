@@ -3,7 +3,13 @@ import { join } from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import schema from '../../bench/schema.json' with { type: 'json' };
 
-export type Run = { ok: boolean; usable_s: number | null; create_s: number | null; delete_s: number | null };
+export type Run = {
+  ok: boolean;
+  usable_s: number | null;
+  create_s: number | null;
+  delete_s: number | null;
+  oneshot_s?: number | null;
+};
 
 export type Tool = {
   id: 'dcvm' | 'multipass' | 'vagrant' | 'virt-install' | 'docker';
@@ -27,7 +33,7 @@ export type Results = {
   tools: Tool[];
 };
 
-export type Metric = 'usable_s' | 'create_s' | 'delete_s' | 'extra_disk_mb';
+export type Metric = 'usable_s' | 'create_s' | 'delete_s' | 'oneshot_s' | 'extra_disk_mb';
 
 export type Row = {
   id: Tool['id'];
@@ -50,7 +56,7 @@ export function summarize(values: number[]) {
 
 function values(tool: Tool, metric: Metric): (number | null)[] {
   if (metric === 'extra_disk_mb') return tool.runs.length ? [tool.extra_disk_mb] : [];
-  return tool.runs.map((run) => (run.ok ? run[metric] : null));
+  return tool.runs.map((run) => (run.ok ? (run[metric] ?? null) : null));
 }
 
 export function metricRows(results: Results, metric: Metric, kind: Tool['kind'] = 'vm'): Row[] {

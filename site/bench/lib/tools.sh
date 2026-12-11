@@ -253,7 +253,7 @@ bench_virt_install_wait_usable() { bench_poll bench_virt_install_run "$1" true; 
 
 bench_virt_install_delete() {
   x virsh -c "$BENCH_LIBVIRT" destroy "$1" >>"$BENCH_LOG" 2>&1
-  x virsh -c "$BENCH_LIBVIRT" undefine "$1" >>"$BENCH_LOG" 2>&1 &&
+  x virsh -c "$BENCH_LIBVIRT" undefine "$1" --nvram >>"$BENCH_LOG" 2>&1 &&
     x rm -rf "${BENCH_IMAGES:?}/$1"
 }
 
@@ -273,6 +273,10 @@ bench_docker_create() {
 }
 
 bench_docker_run() { x docker exec "$1" sh -c "$2"; }
+
+bench_docker_oneshot() {
+  x docker run --rm ubuntu:24.04 true >>"$BENCH_LOG" 2>&1
+}
 bench_docker_wait_usable() { bench_poll bench_docker_run "$1" true; }
 
 bench_docker_delete() {

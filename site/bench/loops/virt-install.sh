@@ -9,6 +9,6 @@ until ip=$(virsh domifaddr t1 --source lease | awk '/ipv4/ {sub("/.*", "", $4); 
 ssh "ubuntu@$ip" uname -a
 status=$?
 virsh destroy t1
-virsh undefine t1
+virsh undefine t1 --nvram
 rm -f t1.qcow2 t1-seed.iso user-data meta-data
 exit "$status"

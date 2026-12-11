@@ -195,31 +195,36 @@
           "ok": true,
           "usable_s": 0.9,
           "create_s": 0.6,
-          "delete_s": 0.4
+          "delete_s": 0.4,
+          "oneshot_s": 0.7
         },
         {
           "ok": true,
           "usable_s": 0.8,
           "create_s": 0.5,
-          "delete_s": 0.4
+          "delete_s": 0.4,
+          "oneshot_s": 0.6
         },
         {
           "ok": true,
           "usable_s": 1.0,
           "create_s": 0.6,
-          "delete_s": 0.5
+          "delete_s": 0.5,
+          "oneshot_s": 0.8
         },
         {
           "ok": true,
           "usable_s": 0.9,
           "create_s": 0.6,
-          "delete_s": 0.4
+          "delete_s": 0.4,
+          "oneshot_s": 0.7
         },
         {
           "ok": true,
           "usable_s": 0.8,
           "create_s": 0.5,
-          "delete_s": 0.4
+          "delete_s": 0.4,
+          "oneshot_s": 0.7
         }
       ],
       "extra_disk_mb": 0.1,

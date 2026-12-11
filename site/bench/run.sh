@@ -11,6 +11,7 @@ TOOLS=("${ALL_TOOLS[@]}")
 RUNS=5
 OUT=""
 BENCH_PAUSE=10
+BENCH_RUNS=/dev/null
 BENCH_LIVE=()
 declare -A BENCH_NAME=([dcvm]=dcvm [multipass]=Multipass [vagrant]=Vagrant ["virt-install"]=virt-install [docker]=Docker)
 declare -A BENCH_KIND=([dcvm]=vm [multipass]=vm [vagrant]=vm ["virt-install"]=vm [docker]=container)
@@ -108,7 +109,7 @@ running_vms() {
     show pgrep -a qemu-system
     return
   fi
-  if uses_libvirt; then virsh -c "$BENCH_LIBVIRT" list --name --state-running | sed '/^$/d'; fi
+  if uses_libvirt; then virsh -c "$BENCH_LIBVIRT" list --name --state-running | sed '/^$/d' || return; fi
   pgrep -a qemu-system || true
 }
 
@@ -150,7 +151,8 @@ untrack() {
 
 cleanup() {
   local status=$? entry tool name left=0
-  trap - EXIT INT TERM
+  trap - EXIT
+  trap '' INT TERM
   for entry in "${BENCH_LIVE[@]}"; do
     read -r tool name <<<"$entry"
     log "cleaning up $name"
@@ -159,6 +161,9 @@ cleanup() {
   if [ "${#BENCH_LIVE[@]}" -gt 0 ] && ! dry && [ -n "$(leftovers)" ]; then
     left=1
     log "these are still on the host, remove them by hand: $(leftovers | tr '\n' ' ')"
+  fi
+  if [ "$status" != 0 ] && [ -s "$BENCH_RUNS" ]; then
+    log "the finished runs are kept in $BENCH_RUNS"
   fi
   if ! dry && [ "$left" = 0 ] && [ -n "$BENCH_WORK" ] && [ -d "$BENCH_WORK" ]; then
     rm -rf "$BENCH_WORK"
@@ -180,7 +185,7 @@ forget() {
 }
 
 run_once() {
-  local tool=$1 name=$2 t0 t1 ok=true create=null usable=null delete=null
+  local tool=$1 name=$2 warmup=${3:-false} t0 t1 ok=true create=null usable=null delete=null oneshot=""
   track "$tool" "$name"
   t0=$(now)
   if "$(fn "$tool" create)" "$name"; then
@@ -197,9 +202,18 @@ run_once() {
     ok=false
     forget "$tool" "$name"
   fi
-  log "$name: ok=$ok usable=$usable create=$create delete=$delete (seconds)"
-  dry || printf '{"ok":%s,"usable_s":%s,"create_s":%s,"delete_s":%s}\n' "$ok" "$usable" "$create" "$delete" \
-    >>"$BENCH_WORK/runs-$tool.jsonl"
+  if declare -F "$(fn "$tool" oneshot)" >/dev/null; then
+    t1=$(now)
+    if "$(fn "$tool" oneshot)"; then
+      oneshot=$(since "$t1")
+    else
+      oneshot=null
+      ok=false
+    fi
+  fi
+  log "$name: ok=$ok usable=$usable create=$create delete=$delete${oneshot:+ oneshot=$oneshot} (seconds)"
+  dry || printf '{"tool":"%s","warmup":%s,"ok":%s,"usable_s":%s,"create_s":%s,"delete_s":%s%s}\n' \
+    "$tool" "$warmup" "$ok" "$usable" "$create" "$delete" "${oneshot:+,\"oneshot_s\":$oneshot}" >>"$BENCH_RUNS"
   x sync
   x sleep "$BENCH_PAUSE"
 }
@@ -253,8 +267,7 @@ host_json() {
 
 tool_json() {
   local tool=$1 loop="$BENCH_DIR/loops/$1.sh" runs version image
-  runs='[]'
-  [ ! -s "$BENCH_WORK/runs-$tool.jsonl" ] || runs=$(jq -s . "$BENCH_WORK/runs-$tool.jsonl")
+  runs=$(jq -s --arg tool "$tool" '[.[] | select(.tool == $tool and (.warmup | not)) | del(.tool, .warmup)]' "$BENCH_RUNS")
   version=$("$(fn "$tool" version)" 2>/dev/null) || version=""
   image=$("$(fn "$tool" image)" 2>/dev/null) || image=""
   jq -n --arg id "$tool" --arg name "${BENCH_NAME[$tool]}" --arg version "$version" --arg kind "${BENCH_KIND[$tool]}" \
@@ -300,7 +313,8 @@ main() {
     BENCH_PUBKEY="ssh-ed25519 AAAA... dcvm-bench"
   else
     [ "$EUID" -eq 0 ] || die "run it as root: it drives libvirt, Multipass and Docker"
-    [ ! -e "$OUT" ] || die "$OUT exists; pass --out to write somewhere else"
+    BENCH_RUNS=${OUT%.json}.runs.log
+    if [ -e "$OUT" ] || [ -e "$BENCH_RUNS" ]; then die "$OUT or $BENCH_RUNS exists; pass --out to write somewhere else"; fi
     require_commands
   fi
   preflight
@@ -314,7 +328,8 @@ main() {
     BENCH_KEY=$BENCH_WORK/id_ed25519
     DCVM_PASSWORD=$(head -c 18 /dev/urandom | base64)
     export DCVM_PASSWORD
-    log "writing $OUT; tool output goes to $BENCH_LOG"
+    : >"$BENCH_RUNS"
+    log "writing $OUT; each run goes to $BENCH_RUNS, tool output to $BENCH_LOG"
   fi
   x ssh-keygen -q -t ed25519 -N '' -C dcvm-bench -f "$BENCH_KEY"
   dry || BENCH_PUBKEY=$(cat "$BENCH_KEY.pub")
@@ -322,9 +337,8 @@ main() {
   for tool in "${TOOLS[@]}"; do
     log "warm-up: $tool"
     if [ "$tool" = virt-install ]; then bench_virt_install_prepare || die "could not download $BENCH_UBUNTU_URL"; fi
-    run_once "$tool" "bench-$tool-w"
+    run_once "$tool" "bench-$tool-w" true
   done
-  dry || rm -f "$BENCH_WORK"/runs-*.jsonl
 
   for ((round = 1; round <= RUNS; round++)); do
     mapfile -t order < <(shuffled "${TOOLS[@]}")

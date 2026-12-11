@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -62,6 +62,10 @@ describe('metricRows', () => {
   it('returns the container rows when asked for them', () => {
     expect(metricRows(sample, 'usable_s', 'container').map((r) => r.id)).toEqual(['docker']);
   });
+
+  it('reads the one-shot docker run time of a container', () => {
+    expect(metricRows(sample, 'oneshot_s', 'container')[0]).toMatchObject({ id: 'docker', median: 0.7, okRuns: 5, totalRuns: 5 });
+  });
 });
 
 describe('loadLatestResults', () => {
@@ -90,8 +94,19 @@ describe('loadLatestResults', () => {
     expect(() => loadLatestResults(dirWith({ 'bad.json': bad }))).toThrow(/\/tools\/0\/runs\/0\/create_s/);
   });
 
+  it('requires the one-shot time on container runs and refuses it on VM runs', () => {
+    const missing = copy();
+    delete missing.tools[4].runs[0].oneshot_s;
+    expect(() => loadLatestResults(dirWith({ 'missing.json': missing }))).toThrow(/\/tools\/4\/runs\/0 .*'oneshot_s'/);
+    const extra = copy();
+    extra.tools[0].runs[0].oneshot_s = 1;
+    expect(() => loadLatestResults(dirWith({ 'extra.json': extra }))).toThrow(/extra\.json.*\/tools\/0\/runs\/0/);
+  });
+
   it('accepts the committed placeholder, whose loop scripts match site/bench/loops', () => {
-    const placeholder = loadLatestResults('bench/results');
+    const dir = mkdtempSync(join(tmpdir(), 'dcvm-bench-'));
+    copyFileSync('bench/results/0000-00-00-placeholder.json', join(dir, 'placeholder.json'));
+    const placeholder = loadLatestResults(dir);
     expect(placeholder.placeholder).toBe(true);
     for (const tool of placeholder.tools) {
       expect(tool.runs).toEqual([]);

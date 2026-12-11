@@ -98,6 +98,19 @@ test('"Show as table" reveals a table with the same medians', async ({ page }) =
   }
 });
 
+test.describe('without JavaScript', () => {
+  test.use({ javaScriptEnabled: false });
+
+  test('every table is shown and no toggle is offered', async ({ page }) => {
+    await page.goto(FIXTURE);
+    for (const metric of metrics) {
+      const c = chart(page, `chart-${metric}`);
+      await expect(c.locator('table')).toBeVisible();
+      await expect(c.locator('.toggle')).toBeHidden();
+    }
+  });
+});
+
 test('the placeholder results show "Not measured yet" and no bars', async ({ page }) => {
   await page.goto(FIXTURE);
   const c = chart(page, 'chart-placeholder');

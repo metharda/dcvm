@@ -43,6 +43,13 @@
         "idle_mem_mb": { "$ref": "#/$defs/amount" },
         "loop_lines": { "type": "integer", "minimum": 1 },
         "loop_script": { "type": "string", "minLength": 1 }
+      },
+      "if": { "properties": { "kind": { "const": "container" } } },
+      "then": { "properties": { "runs": { "type": "array", "items": { "type": "object", "required": ["oneshot_s"] } } } },
+      "else": {
+        "properties": {
+          "runs": { "type": "array", "items": { "type": "object", "not": { "type": "object", "required": ["oneshot_s"] } } }
+        }
       }
     },
     "run": {
@@ -53,14 +60,16 @@
         "ok": { "type": "boolean" },
         "usable_s": { "$ref": "#/$defs/amount" },
         "create_s": { "$ref": "#/$defs/amount" },
-        "delete_s": { "$ref": "#/$defs/amount" }
+        "delete_s": { "$ref": "#/$defs/amount" },
+        "oneshot_s": { "$ref": "#/$defs/amount" }
       },
       "if": { "properties": { "ok": { "const": true } } },
       "then": {
         "properties": {
           "usable_s": { "$ref": "#/$defs/seconds" },
           "create_s": { "$ref": "#/$defs/seconds" },
-          "delete_s": { "$ref": "#/$defs/seconds" }
+          "delete_s": { "$ref": "#/$defs/seconds" },
+          "oneshot_s": { "$ref": "#/$defs/seconds" }
         }
       }
     }

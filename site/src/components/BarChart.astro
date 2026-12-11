@@ -86,10 +86,10 @@ const describe = (r: Row) =>
             ))}
           </div>
         </div>
-        <button type="button" class="toggle" aria-expanded="false" aria-controls={`${id}-table`}>
+        <button type="button" class="toggle" aria-expanded="false" aria-controls={`${id}-table`} hidden>
           Show as table
         </button>
-        <div class="table" id={`${id}-table`} hidden>
+        <div class="table" id={`${id}-table`}>
           <table>
             <caption>{title}</caption>
             <thead>

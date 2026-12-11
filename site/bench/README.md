@@ -26,8 +26,10 @@ The SSH check finds the VM's address with the tool's own command (`dcvm info`,
 would, and that time counts. Times are in seconds; MB means 2^20 bytes.
 
 Docker is timed the same way, with `docker run -d ubuntu:24.04 sleep infinity`
-as the create command and `docker exec <container> true` in place of SSH. The
-site shows it only next to the other approaches, never on the VM charts.
+as the create command and `docker exec <container> true` in place of SSH. Each
+Docker run also times `docker run --rm ubuntu:24.04 true` on its own
+(`oneshot_s`, recorded only for containers). The site shows Docker only next
+to the other approaches, never on the VM charts.
 
 ## The same job for every tool
 
@@ -76,7 +78,9 @@ left from an earlier run. It names everything it creates `bench-<tool>-<n>`
 and deletes only those: at the end of each run, and again on exit if a run
 fails or you press Ctrl-C. If a delete fails, it stops, so a leftover VM can't
 slow the runs after it. It never runs `dcvm uninstall`. Tool output goes to
-`results/<date>-<host>.log` (not committed).
+`results/<date>-<host>.log` and each finished run, as one JSON line, to
+`results/<date>-<host>.runs.log`; neither is committed. When a run stops
+early, the finished runs stay in that file.
 
 Afterwards, remove what the tools left behind if the host should go back to
 how it was: `multipass` (snap), the Vagrant box
