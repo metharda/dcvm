@@ -6,12 +6,12 @@ Output docs/demo/users.mp4
 Source docs/demo/_style.tape
 Source docs/demo/_login.tape
 
-Type "dcvm user add alice"
+Type "sudo dcvm user add alice"
 Sleep 400ms
 Enter
 Wait+Line@1m /lab#\s*$/
 Sleep 2s
-Type "dcvm user add bob"
+Type "sudo dcvm user add bob"
 Sleep 400ms
 Enter
 Wait+Line@1m /lab#\s*$/

@@ -5,6 +5,8 @@
 # command's output (stdout and stderr, as a terminal shows them) and timing,
 # and prints site/src/data/hero-session.json on stdout. The longest silence
 # of create and wait becomes a "waiting for ... (<n> s, shortened)" line.
+# Nothing is printed unless every step ran and passed, and the VM password
+# (DCVM_PASSWORD, ~/.demo-pass or /root/.demo-pass) is nowhere in the capture.
 #   capture-hero.sh > hero-session.json
 #   capture-hero.sh --build <folder>   print the JSON of a capture already made
 set -euo pipefail
@@ -28,10 +30,10 @@ stamp() {
 }
 
 build() {
-  python3 -I - "$1" <<'EOF'
+  python3 -I - "$1" "${steps[@]}" <<'EOF'
 import json, os, re, sys
 
-folder = sys.argv[1]
+folder, expected = sys.argv[1], sys.argv[2:]
 labels = {"dcvm create ": "waiting for SSH", "dcvm wait ": "waiting for first-boot setup"}
 escape = re.compile(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07|[@-_])")
 
@@ -45,8 +47,28 @@ def clean(text):
     return escape.sub("", text).rstrip("\r").split("\r")[-1].rstrip()
 
 
+passwords = {os.environ.get("DCVM_PASSWORD", "").strip()}
+for path in (os.path.expanduser("~/.demo-pass"), "/root/.demo-pass"):
+    try:
+        with open(path, encoding="utf-8") as f:
+            passwords.add(f.read().strip())
+    except OSError:
+        pass
+passwords.discard("")
+if not passwords:
+    sys.exit("capture-hero.sh: no VM password to check the capture against; set DCVM_PASSWORD")
+for name in sorted(os.listdir(folder)):
+    with open(os.path.join(folder, name), "rb") as f:
+        raw = f.read()
+    if any(p.encode() in raw for p in passwords):
+        sys.exit("capture-hero.sh: the VM password shows in the capture (%s); nothing printed" % name)
+
 user = read("user").strip()
-password = os.environ.get("DCVM_PASSWORD", "")
+cmds = []
+while os.path.exists(os.path.join(folder, "%d.cmd" % len(cmds))):
+    cmds.append(read("%d.cmd" % len(cmds)).rstrip("\n"))
+if cmds != expected:
+    sys.exit("capture-hero.sh: the capture has steps %s, not %s; nothing printed" % (cmds, expected))
 steps, i = [], 0
 while os.path.exists(os.path.join(folder, "%d.cmd" % i)):
     cmd = read("%d.cmd" % i).rstrip("\n")
@@ -65,12 +87,10 @@ while os.path.exists(os.path.join(folder, "%d.cmd" % i)):
     else:
         steps.append({"cmd": cmd, "out": out})
     i += 1
-if not steps:
-    sys.exit("capture-hero.sh: no capture in %s" % folder)
 session = {"placeholder": False, "title": user + "@lab", "prompt": user + "@lab$ ", "steps": steps}
 text = json.dumps(session, indent=2, ensure_ascii=False)
-if password and password in text:
-    sys.exit("capture-hero.sh: the VM password shows in the capture; nothing printed")
+if any(p in text for p in passwords):
+    sys.exit("capture-hero.sh: the VM password shows in the session; nothing printed")
 print(text)
 EOF
 }

@@ -73,10 +73,12 @@ jobs:
               [ "$tape" = quickstart ] || sudo bash docs/demo/prepare.sh "$tape"
               docker run --rm --network host -e LAB_HOST=127.0.0.1 -v "$PWD":/vhs -w /vhs dcvm-vhs "docs/demo/$tape.tape"
               [ "$tape" = screens ] || docker run --rm -v "$PWD":/vhs -w /vhs --entrypoint bash dcvm-vhs docs/demo/shrink.sh "docs/demo/$tape.gif"
-              [ ! -f "docs/demo/$tape.mp4" ] || docker run --rm -v "$PWD":/vhs -w /vhs --entrypoint bash dcvm-vhs docs/demo/site-media.sh "$tape"
+              [ ! -f "docs/demo/$tape.mp4" ] || docker run --rm -v "$PWD":/vhs -w /vhs --entrypoint bash dcvm-vhs docs/demo/site-media.sh "$tape" ||
+                echo "::warning::site media for $tape failed"
             fi
             echo "::endgroup::"
           done
+          sudo bash docs/demo/prepare.sh cleanup
           ls -la screens docs/demo/*.gif
 
       - name: Collect the installer log

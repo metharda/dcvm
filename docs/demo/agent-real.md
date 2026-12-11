@@ -1,8 +1,9 @@
 # Recording `agent-real`
 
 `agent-real.tape` records a real coding agent using dcvm: Claude Code on a Mac
-gets a plain task, "run this project's tests in a fresh Debian VM on node4 with
-dcvm, then clean up", and drives dcvm on node4 over SSH as the user `agent`,
+gets a plain task, "Run this project's tests in a fresh Debian VM on node4 with
+dcvm, then clean up. Run dcvm there as ssh agent@node4 dcvm <args>, without
+quotes around the dcvm part.", and drives dcvm on node4 over SSH as the user `agent`,
 the "agent on another machine" path in [users.md](../users.md#agents). Nothing
 past the task is scripted, so each take differs; keep one clean run.
 
@@ -69,10 +70,16 @@ vhs docs/demo/agent-real.tape     # writes docs/demo/agent-real-raw.mp4
 ssh agent@node4 dcvm list --json  # [] afterwards; else: ssh agent@node4 dcvm delete <vm> --yes
 ```
 
-The tape types the task, waits up to 45 minutes for the word `deleted` on
-screen, and keeps 2 minutes after it for the agent's summary. A take where
-the agent didn't run the tests in a VM, didn't clean up, or a denied command
-left it stuck, is discarded.
+The tape types the task, waits up to 45 minutes for dcvm's own delete output
+on screen (`✓ <vm> deleted`, or `"deleted":true` with `--json`), and keeps
+2 minutes after it for the agent's summary. A take where the agent didn't run
+the tests in a VM, didn't clean up, or a denied command left it stuck, is
+discarded.
+
+The allow rule `Bash(ssh agent@node4 dcvm:*)` matches only the unquoted form
+`ssh agent@node4 dcvm ...`. If the agent quotes the remote command
+(`ssh agent@node4 "dcvm ..."`), `dontAsk` refuses every such command and the
+take stalls: the task text asks for the unquoted form for this reason.
 
 ## Edit
 
