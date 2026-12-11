@@ -30,6 +30,8 @@ test('with the placeholder results, nothing measured shows a number', async ({ p
   await expect(compare(page).locator('figure[data-chart] .caption')).toHaveText(Array(4).fill('Not measured yet.'));
   await expect(startCell(page, 'dcvm').locator('.value')).toHaveText('Not measured yet');
   await expect(startCell(page, 'docker').locator('.value')).toHaveText('Not measured yet');
+  await expect(startCell(page, 'dcvm').locator('.note')).toHaveCount(0);
+  await expect(compare(page).locator('.block .caption')).not.toContainText('benchmark host');
   await expect(compare(page).locator('.method')).toContainText('Not measured yet.');
 });
 
@@ -39,6 +41,8 @@ test('with results, the start times are the measured medians and the quoted figu
   await expect(startCell(page, 'docker').locator('.value')).toHaveText('0.9 s');
   await expect(startCell(page, 'firecracker').locator('.value')).toHaveText('≤ 125 ms');
   await expect(startCell(page, 'firecracker')).toContainText('Quoted');
+  await expect(startCell(page, 'dcvm').locator('.note')).toHaveText('Measured, median of 5 runs: dcvm create until SSH answers.');
+  await expect(compare(page).locator('.block .caption')).toContainText('benchmark host');
   await expect(startCell(page, 'cloud').locator('.value')).toHaveText('Not documented');
   const method = compare(page).locator('.method');
   await expect(method).toContainText('Measured on node3');

@@ -73,9 +73,10 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
   <div class="block">
     <h3 id="approaches-title">VMs, containers and microVMs</h3>
     <p>
-      Containers start faster than any VM: there is no operating system to boot. A VM is still the right call when an
-      agent's work needs its own kernel, a full distribution with systemd and its services, or Docker inside it
-      without <code>--privileged</code>, and when it shouldn't share the host's kernel with everything else.
+      Containers start faster than a full VM: there is no operating system to boot. A microVM with a minimal kernel and
+      root file system comes close, but isn't a full distribution. A VM is still the right call when an agent's work
+      needs its own kernel, a full distribution with systemd and its services, or Docker inside it without{' '}
+      <code>--privileged</code>, and when it shouldn't share the host's kernel with everything else.
     </p>
     <div class="scroll" role="region" aria-labelledby="approaches-title" tabindex="0">
       <table class="grid approaches">
@@ -111,7 +112,7 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
             ))
           }
           <tr>
-            <th scope="row">Start to first command</th>
+            <th scope="row">Start time</th>
             {
               comparisons.approaches.map((a, i) => {
                 const s = starts[i];
@@ -125,25 +126,27 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
                         {formatValue(s.value)} {s.unit}
                       </span>
                     )}
-                    <span class="note">
-                      {s.source === 'measured' && (
-                        <>
-                          Measured{s.runs > 0 && `, median of ${s.runs} runs`},{' '}
-                          {code(s.note ?? '').map((p) => (p.code ? <code>{p.part}</code> : p.part))}.
-                        </>
-                      )}
-                      {s.source === 'quoted' && (
-                        <>
-                          Quoted: {code(s.note ?? '').map((p) => (p.code ? <code>{p.part}</code> : p.part))}.{' '}
-                          <a href={s.url}>Source</a>
-                        </>
-                      )}
-                      {s.source === 'not documented' && (
-                        <>
-                          {s.note} {s.url && <a href={s.url}>Source</a>}
-                        </>
-                      )}
-                    </span>
+                    {(s.source !== 'measured' || s.value !== null) && (
+                      <span class="note">
+                        {s.source === 'measured' && (
+                          <>
+                            Measured, median of {s.runs} runs:{' '}
+                            {code(s.note ?? '').map((p) => (p.code ? <code>{p.part}</code> : p.part))}.
+                          </>
+                        )}
+                        {s.source === 'quoted' && (
+                          <>
+                            Quoted: {code(s.note ?? '').map((p) => (p.code ? <code>{p.part}</code> : p.part))}.{' '}
+                            <a href={s.url}>Source</a>
+                          </>
+                        )}
+                        {s.source === 'not documented' && (
+                          <>
+                            {s.note} {s.url && <a href={s.url}>Source</a>}
+                          </>
+                        )}
+                      </span>
+                    )}
                   </td>
                 );
               })
@@ -171,8 +174,15 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
       </table>
     </div>
     <p class="caption">
-      Measured: dcvm and Docker on the benchmark host above; Docker counts from <code>docker run -d</code> until{' '}
-      <code>docker exec</code> works. Quoted: from the project's or provider's own documentation, linked in the cell.
+      {
+        !results.placeholder && (
+          <>
+            Measured: dcvm and Docker on the benchmark host above, from the create command until a command runs
+            inside.{' '}
+          </>
+        )
+      }
+      Quoted: from the project's or provider's own documentation, linked in the cell.
     </p>
   </div>
 

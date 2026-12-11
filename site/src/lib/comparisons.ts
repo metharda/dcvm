@@ -48,7 +48,9 @@ function checkCell(where: string, cell: Cell | undefined, dcvm: boolean): string
 
 function checkText(where: string, cell: TextCell | undefined, dcvm: boolean): string[] {
   if (!cell?.text) return [`${where}: missing`];
-  return checkUrl(where, cell.url, dcvm, 'needs a url');
+  const problems = checkUrl(where, cell.url, dcvm, 'needs a url');
+  if (dcvm && cell.quote) problems.push(`${where}: dcvm cells link to the docs instead of quoting`);
+  return problems;
 }
 
 function checkStart(where: string, start: Start, results: Results): string[] {
@@ -65,7 +67,10 @@ function checkStart(where: string, start: Start, results: Results): string[] {
     if (!(typeof start.value === 'number' && start.value > 0) || !['s', 'ms'].includes(start.unit)) problems.push(`${where}: quoted needs a value in s or ms`);
     return problems;
   }
-  if (start.source === 'not documented') return start.quote && !start.url ? [`${where}: a quote needs a url`] : checkUrl(where, start.url, false);
+  if (start.source === 'not documented') {
+    if ('value' in start || 'unit' in start) return [`${where}: "not documented" can't have a value or unit`];
+    return start.quote && !start.url ? [`${where}: a quote needs a url`] : checkUrl(where, start.url, false);
+  }
   return [`${where}: source must be measured, quoted or not documented`];
 }
 

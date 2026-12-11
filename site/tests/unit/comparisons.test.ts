@@ -44,6 +44,18 @@ describe('validateComparisons', () => {
     expect(validateComparisons(c, sample)).toEqual([`features "${c.features.rows[0].feature}" dcvm: url must start with docs/`]);
   });
 
+  it('reports a quote on a dcvm text cell', () => {
+    const c = copy();
+    approach(c, 'dcvm').boundary = { ...approach(c, 'dcvm').boundary, quote: 'KVM' };
+    expect(validateComparisons(c, sample)).toEqual(['approaches dcvm boundary: dcvm cells link to the docs instead of quoting']);
+  });
+
+  it('reports a value or unit on a "not documented" start', () => {
+    const c = copy();
+    approach(c, 'cloud').start = { ...approach(c, 'cloud').start, value: 60, unit: 's' } as never;
+    expect(validateComparisons(c, sample)).toEqual(['approaches cloud start: "not documented" can\'t have a value or unit']);
+  });
+
   it('reports a quoted start without a url and a quote', () => {
     const c = copy();
     approach(c, 'firecracker').start = { source: 'quoted', value: 125, unit: 'ms' } as never;

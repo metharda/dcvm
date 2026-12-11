@@ -15,7 +15,7 @@
       },
       "docker_inside": {
         "value": "yes",
-        "note": "`-k docker.io` installs, enables and starts it.",
+        "note": "`-k docker` or `-k docker.io` installs Docker (`docker.io` on Debian, Ubuntu and Kali, `docker` on Arch Linux), enables and starts it.",
         "url": "docs/usage/#service-setup-for--k-packages"
       },
       "needs_root": {
@@ -26,7 +26,7 @@
         "text": "KVM. VMs of different owners can't reach each other.",
         "url": "docs/security/#isolation-between-vms"
       },
-      "start": { "source": "measured", "tool": "dcvm", "note": "until SSH answers" }
+      "start": { "source": "measured", "tool": "dcvm", "note": "`dcvm create` until SSH answers" }
     },
     {
       "id": "docker",
@@ -59,7 +59,7 @@
         "url": "https://docs.docker.com/learn/content/what-is-a-container/",
         "quote": "containers that share a kernel are separated by that kernel, while VMs are separated by the hardware boundary the hypervisor creates."
       },
-      "start": { "source": "measured", "tool": "docker", "note": "until `docker exec` works" }
+      "start": { "source": "measured", "tool": "docker", "note": "`docker run -d` until `docker exec` works" }
     },
     {
       "id": "firecracker",
@@ -91,7 +91,7 @@
         "source": "quoted",
         "value": 125,
         "unit": "ms",
-        "note": "at most, to the guest's `/sbin/init`, with a minimal kernel and root file system",
+        "note": "from the API call to the guest's `/sbin/init`, not to a shell, with a minimal kernel and root file system; an upper bound",
         "url": "https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md",
         "quote": "It takes <= 125 ms to go from receiving the Firecracker InstanceStart API call to the start of the Linux guest user-space /sbin/init process."
       }
@@ -154,19 +154,19 @@
           },
           "vagrant": {
             "value": "partial",
-            "note": "vagrant-libvirt can use the user's own `qemu:///session`, which some distributions set.",
+            "note": "Opt-in: vagrant-libvirt can use the user's own `qemu:///session`, which some distributions set by default.",
             "url": "https://vagrant-libvirt.github.io/vagrant-libvirt/installation.html",
             "quote": "Some distributions patch the local vagrant environment to ensure vagrant-libvirt uses qemu:///session"
           },
           "virt-install": {
             "value": "partial",
-            "note": "With `--connect qemu:///session`, a libvirtd running as the user.",
+            "note": "Opt-in: `--connect qemu:///session` uses a libvirtd running as the user.",
             "url": "https://github.com/virt-manager/virt-manager/blob/main/man/virt-install.rst",
             "quote": "For creating KVM and QEMU guests for libvirtd running as the regular user."
           },
           "docker": {
-            "value": "yes",
-            "note": "In rootless mode. The `docker` group grants root-level privileges.",
+            "value": "partial",
+            "note": "Opt-in: rootless mode, which each user sets up. The usual `docker` group grants root-level privileges.",
             "url": "https://docs.docker.com/engine/security/rootless/",
             "quote": "Rootless mode lets you run the Docker daemon and containers as a non-root user"
           }
@@ -254,8 +254,8 @@
           "vagrant": { "value": "not documented" },
           "virt-install": { "value": "not documented" },
           "docker": {
-            "value": "partial",
-            "note": "Rootless mode gives each user a daemon of their own; on a shared daemon, the `docker` group grants root-level privileges.",
+            "value": "no",
+            "note": "Everyone in the `docker` group has root-level privileges on the shared daemon.",
             "url": "https://docs.docker.com/engine/install/linux-postinstall/",
             "quote": "The docker group grants root-level privileges to the user."
           }
@@ -321,13 +321,13 @@
           },
           "virt-install": {
             "value": "no",
-            "note": "`--wait` waits for an install to complete, not for SSH.",
+            "note": "`--wait` is about an install finishing; with `--noautoconsole` it starts the VM and exits without waiting for it to boot.",
             "url": "https://github.com/virt-manager/virt-manager/blob/main/man/virt-install.rst",
-            "quote": "Configure how virt-install will wait for the install to complete."
+            "quote": "or in the case of --noautoconsole, simply kick off the install and exit."
           },
           "docker": {
-            "value": "partial",
-            "note": "Containers have no SSH; a HEALTHCHECK reports when the app inside is ready.",
+            "value": "no",
+            "note": "`docker run` doesn't wait for the app inside; a HEALTHCHECK only reports when it's ready.",
             "url": "https://docs.docker.com/reference/dockerfile/#healthcheck",
             "quote": "The HEALTHCHECK instruction tells Docker how to test a container to check that it's still working."
           }
