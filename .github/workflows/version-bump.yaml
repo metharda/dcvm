@@ -35,7 +35,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          changed=$(git -C repo-head diff --name-only "$BASE_SHA...$HEAD_SHA")
+          changed=$(git -C repo-head diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
           if [[ -n "$changed" ]] && ! grep -qvE '^(site/|docs/demo/|\.github/workflows/pages\.yml$)' <<<"$changed"; then
             echo "::notice::Only site/demo files changed; no version bump needed"
             echo "skip=true" >> "$GITHUB_OUTPUT"
