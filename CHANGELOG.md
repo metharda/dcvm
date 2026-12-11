@@ -14,7 +14,7 @@ history, so the commit or PR is listed for each release.
 
 ### Added
 
-- A website with live demos, measured comparisons and the docs: https://metharda.github.io/dcvm/
+- A website with recorded demos, measured comparisons and the docs: https://metharda.github.io/dcvm/
 
 ## [1.0.0] - 2026-12-10
 

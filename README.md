@@ -9,7 +9,7 @@
 [![Runs on KVM + libvirt](https://img.shields.io/badge/runs%20on-KVM%20%2B%20libvirt-0E7490?logo=linux&logoColor=white)](docs/architecture.md)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Website with live demos and the docs: <https://metharda.github.io/dcvm/>
+Website with recorded demos and the docs: <https://metharda.github.io/dcvm/>
 
 <img src="docs/demo/hero.gif" width="800" alt="Terminal recording: 'dcvm create web -f -p $VM_PASSWORD -k nginx --ip 10.10.10.50' prints one line per step (image, user, root login, network, nginx, cloud-init, disk, VM) and a 'web is booting' box with its address, login and resources. After first boot, 'curl -s 10.10.10.50' returns 'Welcome to web, Nginx server running!', and 'ssh ubuntu@10.10.10.50' logs in with the generated key and reports Ubuntu 24.04.5 LTS with nginx active.">
 

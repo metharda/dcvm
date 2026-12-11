@@ -166,12 +166,14 @@ npm run build           # syncs the docs, builds into dist/ and validates every 
 npm run test:unit
 npm run test:e2e        # builds a fixture site into dist-fixtures and tests it in Chromium
 npm run check:sources   # fetches every source URL in the comparison data and checks its quote
-npm run og              # redraws the social card
+npm run og              # redraws the social card and stamps which hero session it shows
 npm run check:release   # fails while a placeholder remains
 ```
 
 `check:release` fails while the hero session, any recording or the benchmark
 results are still placeholders, so the site can't be deployed half-finished.
+It also fails when the social card was drawn from an older hero session: run
+`npm run og` after changing `src/data/hero-session.json`.
 
 ### The benchmark
 
@@ -186,9 +188,12 @@ run it and what it leaves behind.
 
 [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) tests and
 builds the site on every pull request that touches `site/`, `docs/`,
-`lib/agents.md`, `dcvm` or the workflow, and deploys from `main`. The
-repository's Pages source must be *GitHub Actions*. A pull request that only
-changes `site/**`, `docs/demo/**` or `pages.yml` skips the version bump check.
+`lib/agents.md`, `dcvm` or the workflow, and deploys from `main`. Pushes to
+`main` and manual runs also run `check:sources`; if it fails, the run shows
+a warning and still deploys, so a source site that is briefly down can't
+block a release. The repository's Pages source must be *GitHub Actions*. A
+pull request that only changes `site/**`, `docs/demo/**` or `pages.yml`
+skips the version bump check.
 
 ## Recording the demos
 
