@@ -141,6 +141,54 @@ and `dcvm template`. The Fedora releases share one mirror list
 | Credentials | `read_password` (no echo), `generate_password_hash` (SHA-512 crypt), `generate_random_mac` |
 | Prompts | `interactive_prompt_memory_common`, `interactive_prompt_cpus_common`, `interactive_prompt_disk_common`, `interactive_prompt_static_ip_common`, `confirm_action`, `require_confirmation` |
 
+## Website
+
+The site at <https://metharda.github.io/dcvm/> is an [Astro](https://astro.build/)
+project in `site/`, with the docs under Starlight.
+
+- `site/src/pages` and `site/src/components` hold the landing page. Its data
+  (use cases, comparison, recordings, benchmark) is JSON in `site/src/data`.
+- The docs are copied from `docs/*.md` and `lib/agents.md` into
+  `site/src/content/docs/docs` every time you run `dev` or `build`. That
+  folder is git-ignored: edit the sources, never the copy. Relative links to
+  repo files are rewritten to GitHub URLs, and a link to a file that doesn't
+  exist fails the sync.
+- `site/scripts` has the sync, the source check and the social card.
+  Benchmark code and results are in `site/bench`.
+
+Use the Node version in `site/.nvmrc`. From `site/`:
+
+```bash
+npm ci
+npm run dev             # syncs the docs and serves the site locally
+npm run build           # syncs the docs, builds into dist/ and validates every link
+npm run test:unit
+npm run test:e2e        # builds a fixture site into dist-fixtures and tests it in Chromium
+npm run check:sources   # fetches every source URL in the comparison data and checks its quote
+npm run og              # redraws the social card
+npm run check:release   # fails while a placeholder remains
+```
+
+`check:release` fails while the hero session, any recording or the benchmark
+results are still placeholders, so the site can't be deployed half-finished.
+
+### The benchmark
+
+`site/bench/run.sh` times dcvm, Multipass, Vagrant, virt-install and Docker
+on one host and writes `site/bench/results/<date>-<host>.json`. The site
+reads the newest file in that folder when it builds, so a new run changes
+the charts without any other edit. See
+[site/bench/README.md](../site/bench/README.md) for what it measures, how to
+run it and what it leaves behind.
+
+### Deploying
+
+[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) tests and
+builds the site on every pull request that touches `site/`, `docs/`,
+`lib/agents.md`, `dcvm` or the workflow, and deploys from `main`. The
+repository's Pages source must be *GitHub Actions*. A pull request that only
+changes `site/**`, `docs/demo/**` or `pages.yml` skips the version bump check.
+
 ## Recording the demos
 
 The GIFs in the README are recorded from real sessions with

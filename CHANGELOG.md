@@ -12,6 +12,10 @@ history, so the commit or PR is listed for each release.
 
 ## [Unreleased]
 
+### Added
+
+- A website with live demos, measured comparisons and the docs: https://metharda.github.io/dcvm/
+
 ## [1.0.0] - 2026-12-10
 
 The 1.x stability promise starts here: command names, flags, `--json` fields, exit codes, JSON error codes, config keys, the on-disk layout and the socket protocol only change additively until 2.0 ([docs/compatibility.md](docs/compatibility.md)). Upgrading from 0.9.x: see "Upgrading to 1.0" in [docs/installation.md](docs/installation.md).
