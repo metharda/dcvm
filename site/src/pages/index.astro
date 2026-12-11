@@ -5,11 +5,11 @@ import Footer from '../components/Footer.astro';
 import InstallBlock from '../components/InstallBlock.astro';
 import HeroTerminal from '../components/HeroTerminal.astro';
 import UseCaseTabs from '../components/UseCaseTabs.astro';
+import AgentsSection from '../components/AgentsSection.astro';
 import site from '../data/site.json';
 
 const base = import.meta.env.BASE_URL;
 const sections = [
-  { id: 'agents', label: 'Built for agents' },
   { id: 'how', label: 'How it works' },
   { id: 'compare', label: 'How it compares' },
   { id: 'install', label: 'Install' },
@@ -39,6 +39,12 @@ const sections = [
       <div class="wrap">
         <h2 id="uses-title">What it's for</h2>
         <UseCaseTabs />
+      </div>
+    </section>
+    <section id="agents" class="band" aria-labelledby="agents-title">
+      <div class="wrap">
+        <h2 id="agents-title">Built for agents</h2>
+        <AgentsSection />
       </div>
     </section>
     {sections.map(({ id, label }) => <section id={id} class="band" aria-label={label} />)}

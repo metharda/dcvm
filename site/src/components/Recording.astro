@@ -2,15 +2,16 @@
 import CopyButton from './CopyButton.astro';
 import { findRecording, type Recording } from '../lib/recordings';
 
-type Props = { id: string } | { recording: Recording };
+type Props = ({ id: string } | { recording: Recording }) & { stacked?: boolean };
 
 const rec = 'recording' in Astro.props ? Astro.props.recording : findRecording(Astro.props.id);
 const src = `${import.meta.env.BASE_URL}demo/${rec.id}`;
 const commands = rec.commands.join('\n');
 const blurb = rec.blurb.split('`');
+const { stacked = false } = Astro.props;
 ---
 
-<figure class="recording" data-recording={rec.media ? '' : undefined}>
+<figure class:list={['recording', { stacked }]} data-recording={rec.media ? '' : undefined}>
   <div class="frame" data-frame>
     {
       rec.media ? (
@@ -223,7 +224,7 @@ const blurb = rec.blurb.split('`');
   }
 
   @media (min-width: 900px) {
-    .recording {
+    .recording:not(.stacked) {
       grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
       grid-template-rows: auto 1fr;
       grid-template-areas: 'frame text' 'frame caption';

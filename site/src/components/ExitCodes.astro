@@ -1,0 +1,136 @@
+---
+import { readFileSync } from 'node:fs';
+import { parseExitCodes } from '../lib/agents-md';
+
+const rows = parseExitCodes(readFileSync('../lib/agents.md', 'utf8'));
+const base = import.meta.env.BASE_URL;
+---
+
+<div class="exit-codes">
+  <h3 id="exit-codes-title">Exit codes and error codes</h3>
+  <p>
+    These stay the same through 1.x. A failed <code>--json</code> command prints <code class="json"
+      >{'{"api":1,"error":{"code":...,"message":...}}'}</code
+    > on stdout instead of its result, with one of the codes below.
+  </p>
+  <div class="scroll" role="region" aria-labelledby="exit-codes-title" tabindex="0">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Status</th>
+          <th scope="col">Meaning</th>
+          <th scope="col">Error codes</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          rows.map((r) => (
+            <tr>
+              <td class="status">
+                <code>{r.status}</code>
+              </td>
+              <td>{r.meaning.split('`').map((part, i) => (i % 2 ? <code>{part}</code> : part))}</td>
+              <td class="codes">
+                {r.codes.map((c, i) => (
+                  <Fragment>
+                    {i > 0 && ', '}
+                    <code>{c}</code>
+                  </Fragment>
+                ))}
+              </td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+  </div>
+  <p class="caption">
+    From <code>dcvm help agents</code>. <code>dcvm exec</code> exits with the remote command's status, or 255 if SSH failed.
+  </p>
+  <p>
+    <a href={`${base}docs/compatibility/#errors`}>Every exit status and error code, in Compatibility</a>
+  </p>
+</div>
+
+<style>
+  h3 {
+    margin: 0;
+    font-size: 1.5rem;
+    line-height: 1.25;
+  }
+
+  p {
+    margin: 0.75rem 0 0;
+  }
+
+  h3 + p {
+    margin: 0.75rem 0 1.5rem;
+    color: var(--ink-muted);
+    text-wrap: pretty;
+  }
+
+  code {
+    font-size: 0.85em;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .json {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .scroll {
+    overflow-x: auto;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+  }
+
+  table {
+    width: 100%;
+    min-width: 34rem;
+    border-collapse: collapse;
+    font-size: 1rem;
+    line-height: 1.5;
+  }
+
+  th,
+  td {
+    padding: 0.7rem 1rem;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  th {
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink-muted);
+    font-size: 0.9rem;
+    font-weight: 700;
+  }
+
+  tbody tr + tr td {
+    border-top: 1px solid var(--rule);
+  }
+
+  .status {
+    width: 4.5rem;
+  }
+
+  .status code {
+    font-size: 0.9375rem;
+  }
+
+  .codes {
+    width: 30%;
+  }
+
+  .codes code {
+    white-space: nowrap;
+  }
+
+  .caption {
+    margin-top: 0.75rem;
+  }
+</style>
