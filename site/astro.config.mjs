@@ -32,9 +32,13 @@ const sidebar = ['Start', 'Guides', 'Reference', 'Project'].map((group) => {
   return { label: group, items };
 });
 
+const site = 'https://metharda.github.io';
+const base = '/dcvm';
+const ogImage = `${site}${base}/og.png`;
+
 export default defineConfig({
-  site: 'https://metharda.github.io',
-  base: '/dcvm',
+  site,
+  base,
   trailingSlash: 'always',
   prefetch: false,
   redirects: { '/docs': '/dcvm/docs/installation/' },
@@ -57,6 +61,10 @@ export default defineConfig({
     starlight({
       title: 'dcvm',
       description: 'Disposable VMs for AI agents, from one command.',
+      head: [
+        { tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: ogImage } },
+      ],
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/metharda/dcvm' }],
       customCss: ['./src/styles/tokens.css', './src/styles/starlight.css'],
       expressiveCode: { themes: ['catppuccin-mocha'] },

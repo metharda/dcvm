@@ -1,0 +1,93 @@
+---
+import FigCreateFlow from './figures/FigCreateFlow.astro';
+
+const base = import.meta.env.BASE_URL;
+---
+
+<div class="how">
+  <FigCreateFlow />
+  <ol class="steps" role="list">
+    <li>
+      <p>
+        <strong>Image.</strong> Each OS maps to one official cloud image, downloaded once from the fastest mirror
+        into <code>/srv/<wbr />datacenter/<wbr />storage/<wbr />templates</code>.
+      </p>
+    </li>
+    <li>
+      <p>
+        <strong>Disk.</strong> The VM gets a qcow2 overlay on that image, so creating it takes seconds and it only
+        stores its own changes.
+      </p>
+    </li>
+    <li>
+      <p>
+        <strong>Seed.</strong> dcvm writes a cloud-init seed with the user, the password hash, your SSH key, packages
+        and network settings.
+      </p>
+    </li>
+    <li>
+      <p>
+        <strong>Boot.</strong> <code>virt-install</code> defines the VM on the NAT network and sets it to start with
+        the host; cloud-init finishes the setup inside the guest.
+      </p>
+    </li>
+  </ol>
+  <p class="more">
+    More detail, including networking and backups, is in <a href={`${base}docs/architecture/`}>Architecture</a>.
+  </p>
+</div>
+
+<style>
+  .how {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3rem;
+  }
+
+  .steps {
+    display: grid;
+    gap: 2rem 3rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: step;
+  }
+
+  li {
+    display: grid;
+    grid-template-columns: 2.5rem minmax(0, 1fr);
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+    counter-increment: step;
+  }
+
+  li p {
+    margin: 0;
+    text-wrap: pretty;
+  }
+
+  li::before {
+    content: counter(step);
+    color: var(--link);
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  code {
+    font-size: 0.85em;
+    overflow-wrap: anywhere;
+  }
+
+  .more {
+    margin: 0;
+    color: var(--ink-muted);
+  }
+
+  @media (min-width: 720px) {
+    .steps {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>

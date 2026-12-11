@@ -1,0 +1,78 @@
+---
+import '../src/styles/fonts.css';
+import '../src/styles/tokens.css';
+import '../src/styles/base.css';
+import HeroTerminal from '../src/components/HeroTerminal.astro';
+import site from '../src/data/site.json';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>dcvm social card</title>
+  </head>
+  <body>
+    <main class="card">
+      <p class="wordmark" translate="no">dcvm</p>
+      <h1 class="hero-title">{site.tagline}</h1>
+      <div class="term"><HeroTerminal /></div>
+    </main>
+  </body>
+</html>
+
+<style>
+  .card {
+    display: flex;
+    flex-direction: column;
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+    padding: 56px 64px 0;
+  }
+
+  .wordmark {
+    margin: 0;
+    font-size: 34px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1;
+  }
+
+  .hero-title {
+    margin: 26px 0 54px;
+    max-width: 21ch;
+    font-size: 62px;
+  }
+
+  .term {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .term :global(.mat) {
+    --mat-pad: 28px;
+    padding-bottom: 0;
+  }
+
+  .term :global(.window) {
+    border-radius: 10px 10px 0 0;
+  }
+
+  .term :global(.bar) {
+    min-height: 3rem;
+  }
+
+  .term :global(.title) {
+    font-size: 18px;
+  }
+
+  .term :global(.screen) {
+    height: auto;
+    overflow: hidden;
+    font-size: 24px;
+  }
+
+  .term :global(.caption) {
+    display: none;
+  }
+</style>

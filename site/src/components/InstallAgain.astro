@@ -1,0 +1,78 @@
+---
+import InstallBlock from './InstallBlock.astro';
+
+const requirements = [
+  { name: 'CPU', parts: ['x86_64 with VT-x or AMD-V enabled (', '/dev/kvm', ' present); nested virtualization works for a VM host'] },
+  { name: 'Memory', parts: ['4 GB minimum, 8 GB or more for several VMs'] },
+  { name: 'Disk', parts: ['50 GB or more free'] },
+  { name: 'Host OS', parts: ['Debian, Ubuntu, Arch Linux or Fedora, or a derivative, with systemd'] },
+  { name: 'Access', parts: ['root to install, internet for packages and images; afterwards members of the ', 'dcvm', ' group need no root'] },
+];
+---
+
+<div class="install">
+  <dl>
+    {
+      requirements.map((r) => (
+        <div>
+          <dt>{r.name}</dt>
+          <dd>{r.parts.map((part, i) => (i % 2 ? <code>{part}</code> : part))}</dd>
+        </div>
+      ))
+    }
+  </dl>
+  <div class="run">
+    <InstallBlock />
+    <p>
+      The installer asks a few questions; the defaults are fine. It installs QEMU/KVM, libvirt and the image tools,
+      creates the <code>datacenter-net</code> network and <code>/srv/datacenter</code>, and installs
+      the <code>dcvm</code> command.
+    </p>
+  </div>
+</div>
+
+<style>
+  .install {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3rem;
+  }
+
+  dl {
+    margin: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  dl > div {
+    display: grid;
+    gap: 0.25rem 2rem;
+    padding-block: 0.9rem;
+    border-top: 1px solid var(--rule);
+  }
+
+  dt {
+    color: var(--ink-muted);
+  }
+
+  dd {
+    margin: 0;
+    max-width: 68ch;
+    text-wrap: pretty;
+  }
+
+  .run p {
+    margin: 1.5rem 0 0;
+    text-wrap: pretty;
+  }
+
+  code {
+    font-size: 0.85em;
+    white-space: nowrap;
+  }
+
+  @media (min-width: 600px) {
+    dl > div {
+      grid-template-columns: 7rem minmax(0, 1fr);
+    }
+  }
+</style>

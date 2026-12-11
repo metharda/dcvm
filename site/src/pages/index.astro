@@ -7,6 +7,8 @@ import HeroTerminal from '../components/HeroTerminal.astro';
 import UseCaseTabs from '../components/UseCaseTabs.astro';
 import AgentsSection from '../components/AgentsSection.astro';
 import CompareSection from '../components/CompareSection.astro';
+import HowItWorks from '../components/HowItWorks.astro';
+import InstallAgain from '../components/InstallAgain.astro';
 import { loadLatest } from '../lib/bench';
 import site from '../data/site.json';
 
@@ -14,7 +16,7 @@ const base = import.meta.env.BASE_URL;
 const bench = loadLatest('bench/results');
 ---
 
-<Landing>
+<Landing title="dcvm: ready Linux VMs, one command each">
   <a class="skip" href="#main">Skip to content</a>
   <Header />
   <main id="main">
@@ -45,14 +47,24 @@ const bench = loadLatest('bench/results');
         <AgentsSection />
       </div>
     </section>
-    <section id="how" class="band" aria-label="How it works" />
+    <section id="how" class="band" aria-labelledby="how-title">
+      <div class="wrap">
+        <h2 id="how-title">How it works</h2>
+        <HowItWorks />
+      </div>
+    </section>
     <section id="compare" class="band" aria-labelledby="compare-title">
       <div class="wrap">
         <h2 id="compare-title">How it compares</h2>
         <CompareSection results={bench.results} file={bench.file} />
       </div>
     </section>
-    <section id="install" class="band" aria-label="Install" />
+    <section id="install" class="band" aria-labelledby="install-title">
+      <div class="wrap">
+        <h2 id="install-title">Install</h2>
+        <InstallAgain />
+      </div>
+    </section>
   </main>
   <Footer />
 </Landing>
@@ -109,10 +121,6 @@ const bench = loadLatest('bench/results');
 
   .band h2 {
     margin: 0 0 2rem;
-  }
-
-  .band:empty {
-    display: none;
   }
 
   @media (min-width: 900px) {
