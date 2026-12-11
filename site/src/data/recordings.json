@@ -24,7 +24,7 @@
       "curl -s 10.10.10.50",
       "ssh ubuntu@10.10.10.50 'cat /etc/issue.net; systemctl is-active nginx'"
     ],
-    "caption": "Real time; the minute of first boot while cloud-init installs nginx is cut and labelled.",
+    "caption": "Real time; the minute of first boot while cloud-init installs nginx is cut and labelled. VM_PASSWORD was set off camera.",
     "media": false
   },
   {
@@ -48,8 +48,8 @@
     "title": "One host for a whole class",
     "blurb": "Root adds each student once; from then on they run dcvm from their own accounts, without sudo. Each student sees only their own VMs, and VMs of different students can’t reach each other. Quotas in `/etc/dcvm/limits.conf` refuse a VM that would go over them before anything is made: bob’s second command asks for more memory than his quota (`quota-exceeded`, exit 77).",
     "commands": [
-      "dcvm user add alice",
-      "dcvm user add bob",
+      "sudo dcvm user add alice",
+      "sudo dcvm user add bob",
       "cat /etc/dcvm/limits.conf",
       "dcvm create lab1 -f",
       "dcvm create lab2 -f"
@@ -104,10 +104,10 @@
     "blurb": "Claude Code on a laptop gets a plain task: run this project’s tests in a fresh Debian VM on another machine, then clean up. It logs in over SSH as a user in the `dcvm` group and runs the same commands a person would.",
     "commands": [
       "scp -r ./project agent@host:project",
-      "ssh agent@host \"dcvm create ci1 -o 1 --ttl 2h --wait --json -p 'pass word'\"",
-      "ssh agent@host \"dcvm cp project ci1:project\"",
-      "ssh agent@host \"dcvm exec ci1 -- 'cd project && make test'\"",
-      "ssh agent@host \"dcvm delete ci1 --yes\""
+      "ssh agent@host dcvm create ci1 -o 1 --ttl 2h --wait --json -p pass-word",
+      "ssh agent@host dcvm cp project ci1:project",
+      "ssh agent@host dcvm exec ci1 -- \"'cd project && make test'\"",
+      "ssh agent@host dcvm delete ci1 --yes"
     ],
     "caption": "A real, unscripted session; long waits are sped up and labelled with the factor.",
     "media": false

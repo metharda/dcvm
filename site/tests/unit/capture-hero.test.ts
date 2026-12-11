@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,17 +10,22 @@ const script = fileURLToPath(new URL('../../../docs/demo/capture-hero.sh', impor
 const fixture = fileURLToPath(new URL('../fixtures/hero-capture', import.meta.url));
 const temps: string[] = [];
 
+function temp() {
+  const dir = mkdtempSync(join(tmpdir(), 'hero-capture-'));
+  temps.push(dir);
+  return dir;
+}
+
 function build(folder: string, env: Record<string, string> = {}) {
   return execFileSync('bash', [script, '--build', folder], {
     encoding: 'utf8',
-    env: { ...process.env, DCVM_PASSWORD: '', ...env },
+    env: { ...process.env, HOME: temp(), DCVM_PASSWORD: 'not-in-the-capture', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
 
 function copy() {
-  const dir = mkdtempSync(join(tmpdir(), 'hero-capture-'));
-  temps.push(dir);
+  const dir = temp();
   cpSync(fixture, dir, { recursive: true });
   return dir;
 }
@@ -79,7 +84,27 @@ describe('capture-hero.sh --build', () => {
     expect(() => build(dir)).toThrow(/step 3 .* exited 2/);
   });
 
+  it('prints nothing when a step is missing', () => {
+    const dir = copy();
+    for (const ext of ['cmd', 'out', 'rc', 'end']) rmSync(join(dir, `5.${ext}`));
+    expect(() => build(dir)).toThrow(/the capture has steps .*, not /);
+  });
+
   it('prints nothing when the VM password shows in the output', () => {
     expect(() => build(fixture, { DCVM_PASSWORD: 'drops punctuation' })).toThrow(/password shows/);
+  });
+
+  it('finds the password in raw output that a terminal would overwrite', () => {
+    const dir = copy();
+    appendFileSync(join(dir, '2.out'), '900\ts3cret-pw\rdone\n');
+    expect(() => build(dir, { DCVM_PASSWORD: 's3cret-pw' })).toThrow(/password shows in the capture \(2\.out\)/);
+  });
+
+  it('checks against ~/.demo-pass too, and needs some password to check', () => {
+    const home = temp();
+    writeFileSync(join(home, '.demo-pass'), 'drops punctuation\n');
+    expect(() => build(fixture, { HOME: home, DCVM_PASSWORD: '' })).toThrow(/password shows/);
+    mkdirSync(join(home, 'empty'));
+    expect(() => build(fixture, { HOME: join(home, 'empty'), DCVM_PASSWORD: '' })).toThrow(/no VM password/);
   });
 });
