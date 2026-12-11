@@ -50,7 +50,7 @@ dcvm/
 │       ├── dcvm-completion.sh  # bash completion
 │       └── test-suite.sh       # repository test suite
 ├── docs/
-│   ├── demo/                   # VHS tapes, the GIFs they produce, shrink.sh
+│   ├── demo/                   # VHS tapes, the GIFs they produce, their scripts
 │   └── examples/
 ├── .github/workflows/          # lint, format, test, version-bump
 ├── CHANGELOG.md
@@ -197,10 +197,11 @@ skips the version bump check.
 
 ## Recording the demos
 
-The GIFs in the README are recorded from real sessions with
-[VHS](https://github.com/charmbracelet/vhs) v0.12.1. Each `docs/demo/*.tape`
-types real commands into a real dcvm host; nothing is mocked. Waits for a VM
-to boot are hidden, and each GIF says so in its caption or on screen.
+The GIFs in the README and the videos on the website are recorded from real
+sessions with [VHS](https://github.com/charmbracelet/vhs) v0.12.1. Each
+`docs/demo/*.tape` types real commands into a real dcvm host; nothing is
+mocked. Waits for a VM to boot are hidden, and each recording says so in its
+caption or on screen.
 
 They are recorded on a GitHub-hosted runner by
 [`.github/workflows/demos.yml`](../.github/workflows/demos.yml): the runner is
@@ -208,25 +209,47 @@ a fresh Ubuntu 24.04 VM with KVM, so it serves as the dcvm host and is thrown
 away afterwards. Run it from the Actions tab (*Record demos*) or with:
 
 ```bash
-gh workflow run demos.yml -f tapes="hero backup daily"   # README GIFs from this checkout
-gh workflow run demos.yml -f tapes=quickstart            # install GIF; installs from main
-gh workflow run demos.yml -f tapes=screens               # screenshots of every long screen
-gh run download --name demos                             # GIFs and screenshots
+gh workflow run demos.yml                       # every GIF, site video and the hero session
+gh workflow run demos.yml -f tapes="hero backup" # some of them, in the table's order
+gh workflow run demos.yml -f tapes=quickstart   # install GIF; installs from main
+gh workflow run demos.yml -f tapes=screens      # screenshots of every long screen
+gh run download --name demos                    # GIFs, videos and screenshots
 ```
 
-| Tape | GIF | Starting state (set by `docs/demo/prepare.sh`) |
-| :--- | :-- | :--------------------------------------------- |
-| `hero.tape` | `hero.gif` | dcvm installed from the checkout, Ubuntu 24.04 image downloaded, no VMs |
-| `backup.tape` | `backup.gif` (3x playback) | `web` from `hero.tape`, booted |
-| `daily.tape` | `daily.gif` | `web` and `ctf` (Debian 13) running |
+Put the downloaded `docs/demo/*.gif` and `site/public/demo/*` in the same
+folders of the repository, then set `"media": true` for each new video in
+`site/src/data/recordings.json`. The commands listed beside a video there
+must be typed in its tape, in the same order; `npm run test:unit` in `site/`
+checks it.
+
+| Tape | Output | Starting state (set by `docs/demo/prepare.sh`) |
+| :--- | :----- | :--------------------------------------------- |
+| `hero.tape` | `hero.gif`, site video | dcvm installed from the checkout, Ubuntu 24.04 image downloaded, no VMs |
+| `backup.tape` | `backup.gif` (3x playback), site video | `web` from `hero.tape`, booted |
+| `daily.tape` | `daily.gif`, site video | `web` and `ctf` (Debian 13) running |
+| `agent-loop.tape` | `agent-loop.gif`, site video | User `agent` (added with `dcvm user add`) with the sample project in `~/project`; no `vm1`; `jq` on the host |
+| `users.tape` | `users.gif`, site video | Accounts `alice` and `bob`, not yet dcvm users; `/etc/dcvm/limits.conf` with 2 VMs and 4096 MB per user, 1024 MB for bob; no `lab1` or `lab2` |
+| `agent-isolation.tape` | `agent-isolation.gif`, site video | Users `agent` and `alice`; alice's `lab` at 10.10.10.60, not shared; agent's `vm1` answering on SSH |
+| `agent-ttl.tape` | `agent-ttl.gif`, site video | User `agent` with no `vm1`; `jq` on the host |
 | `quickstart.tape` | `quickstart.gif` (4x playback) | A fresh runner; it runs the README one-liner, so it shows `main` |
 | `screens.tape` | screenshots | A fresh runner; installs from the checkout |
+| `agent-real.tape` | site video | Claude Code on a Mac and dcvm on node4; recorded by hand, see [docs/demo/agent-real.md](demo/agent-real.md) |
 
 `_style.tape` holds the shared look (JetBrains Mono 16, 1200x720, Catppuccin
 Mocha, colourful window bar, teal margin) and `_login.tape` the hidden SSH
 login to `$LAB_HOST`, which sets a plain `lab# ` prompt and exports
-`VM_PASSWORD` from a root-only file, so no password is typed on camera. The
-same tapes work against any dcvm host you can SSH into as root: put the key in
+`VM_PASSWORD` from a root-only file, so no password is typed on camera.
+`_login-user.tape` logs in the same way and then becomes the user the tape
+names with `Env DEMO_USER`, with a `<user>@lab$ ` prompt and `DCVM_PASSWORD`
+from that user's `~/.demo-pass` (mode 600). The tapes that switch users do so
+off camera, with `su -`. VHS types into a terminal, where `dcvm create` asks
+questions, so the users' tapes pass `-f`; an agent without a terminal needs
+none.
+
+The same tapes work against any dcvm host you can SSH into as root, such as a
+nested test host: copy the checkout to `/root/dcvm-src` there (or set
+`DCVM_SRC` for `prepare.sh`), write a VM password to `/root/.demo-pass`
+(mode 600), run `prepare.sh <tape>` as root before each tape, put the key in
 `./key` and run
 `docker run --rm --network host -e LAB_HOST=<host> -v "$PWD":/vhs -w /vhs <vhs image with openssh-client> docs/demo/hero.tape`.
 
@@ -242,3 +265,33 @@ ffmpeg -v error -i docs/demo/hero.gif -vf "fps=1/2,scale=600:-1,tile=4x4" -frame
 The workflow runs `docs/demo/shrink.sh` on each GIF: 20 fps keeps typing and
 spinners smooth, and a 64-colour palette built from all pixels keeps the
 coloured labels.
+
+Each tape also writes `docs/demo/<name>.mp4` (git-ignored), and
+`docs/demo/site-media.sh <name>` makes the website's files from it:
+`site/public/demo/<name>.webm` (VP9) and `.mp4` (H.264), each at most 1.5 MB,
+and a `.jpg` poster of at most 80 KB, the last frame unless you pass a time
+(`site-media.sh users 00:00:20`). It lowers the quality step by step until a
+file fits, and fails if none does. It needs ffmpeg; the workflow runs it in
+the VHS image. Check the videos as you check the GIFs.
+
+### The hero session
+
+The terminal at the top of the website replays `site/src/data/hero-session.json`,
+captured from a real run by `docs/demo/capture-hero.sh`. The workflow's
+`hero-session` step captures it into `screens/hero-session.json`. On another
+host, run `prepare.sh agent-loop` as root, which also puts the script in
+`agent`'s home, then:
+
+```bash
+sudo -iu agent bash capture-hero.sh > hero-session.json
+```
+
+It runs the agent loop without a terminal, as an agent does (`create` with
+`-k make`, as Ubuntu's cloud image has no `make`; `wait`; `cp`; `exec`;
+`delete`), keeps each command's output as a terminal shows it, and turns the
+longest silence of `create` and `wait` into a line such as
+`waiting for SSH (54 s, shortened)`. It stops without printing anything when
+a step fails or the VM password shows in the output. Copy the result to
+`site/src/data/hero-session.json` and run `npm run og` in `site/`.
+`capture-hero.sh --build <folder>` prints the JSON of a capture already made;
+the unit tests use it.
