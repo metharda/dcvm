@@ -1,0 +1,53 @@
+---
+export type Part = { t: string; c?: Cls };
+export type Line = string | Part | Part[];
+type Cls = 'l' | 'm' | 's' | 'ms';
+type Variant = 'wide' | 'narrow';
+
+interface Props {
+  v: Variant;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  lines: Line[];
+  main?: boolean;
+  align?: 'start' | 'middle';
+  top?: boolean;
+}
+
+const size: Record<Variant, Record<Cls, number>> = {
+  wide: { l: 16, m: 15, s: 14, ms: 14 },
+  narrow: { l: 14.5, m: 14, s: 13, ms: 13 },
+};
+
+const { v, x, y, w, h, lines, main = false, align = 'middle', top: fromTop = false } = Astro.props;
+const parts = lines.map((line, i): Part[] => {
+  if (Array.isArray(line)) return line;
+  if (typeof line === 'string') return [{ t: line, c: i === 0 ? 'l' : 's' }];
+  return [line];
+});
+const px = parts.map((line) => Math.max(...line.map((p) => size[v][p.c ?? 'l'])));
+const pitch = px.map((s) => s * 1.4);
+let top = fromTop ? y + 10 : y + (h - pitch.reduce((a, b) => a + b, 0)) / 2;
+const rows = parts.map((line, i) => {
+  const baseline = top + (pitch[i] - px[i]) / 2 + px[i] * 0.8;
+  top += pitch[i];
+  return { line, baseline };
+});
+const tx = align === 'middle' ? x + w / 2 : x + 12;
+---
+
+<g data-node>
+  <rect class:list={['box', { main }]} x={x} y={y} width={w} height={h} rx="6" />
+  {
+    rows.map(({ line, baseline }) => (
+      <text class={line[0].c ?? 'l'} x={tx} y={baseline} text-anchor={align}>
+        {line.map((p) => (
+          <tspan class={p.c ?? 'l'}>{p.t}</tspan>
+        ))}
+      </text>
+    ))
+  }
+  <slot />
+</g>

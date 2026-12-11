@@ -1,0 +1,28 @@
+---
+interface Props {
+  id: string;
+  v: 'wide' | 'narrow';
+  width: number;
+  height: number;
+  title: string;
+  desc: string;
+}
+
+const { id, v, width, height, title, desc } = Astro.props;
+const heads = ['link', 'ok', 'no', 'muted'];
+---
+
+<svg class={v} viewBox={`0 0 ${width} ${height}`} role="img" aria-labelledby={`${id}-title ${id}-desc`}>
+  <title id={`${id}-title`}>{title}</title>
+  <desc id={`${id}-desc`}>{desc}</desc>
+  <defs>
+    {
+      heads.map((h) => (
+        <marker id={`${id}-${h}`} viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path class={`head-${h}`} d="M0 0.5 L9 5 L0 9.5 z" />
+        </marker>
+      ))
+    }
+  </defs>
+  <slot />
+</svg>

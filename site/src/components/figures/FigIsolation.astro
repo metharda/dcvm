@@ -1,0 +1,70 @@
+---
+import Figure from './Figure.astro';
+import Diagram from './Diagram.astro';
+import Node from './Node.astro';
+
+const title = "Owners can't reach each other";
+const desc =
+  "Three VMs on the bridge virbr-dc, 10.10.10.0/24, where the host is 10.10.10.1. vm1 is agent's VM; db and web are alice's. db and web reach each other: they have the same owner. vm1 and db are blocked from each other in both directions, not even ARP gets through. web is shared with dcvm share, so vm1 may connect to it as well; web only replies to those connections and can't open its own to vm1.";
+const w = 'fig-iso-wide';
+const n = 'fig-iso-narrow';
+const head = (id: string, h: string) => `url(#${id}-${h})`;
+const vms = [
+  { name: 'vm1', who: "agent's VM" },
+  { name: 'db', who: "alice's VM" },
+  { name: 'web', who: "alice's VM, shared" },
+];
+---
+
+<Figure name="isolation">
+  <Diagram id={w} v="wide" width={880} height={272} title={title} desc={desc}>
+    <Node v="wide" main align="start" x={24} y={24} w={832} h={44} lines={[{ t: 'virbr-dc 10.10.10.0/24', c: 'm' }]}>
+      <text class="s" x="844" y="51" text-anchor="end">datacenter-net, host 10.10.10.1</text>
+    </Node>
+    {
+      vms.map((vm, i) => (
+        <Fragment>
+          <path class="wire muted" d={`M${124 + i * 316} 68V116`} />
+          <Node v="wide" x={32 + i * 316} y={116} w={184} h={72} lines={[{ t: vm.name, c: 'm' }, vm.who]} />
+        </Fragment>
+      ))
+    }
+    <path class="wire no" d="M216 152H348" />
+    <circle class="cross-bg" cx="282" cy="152" r="10" />
+    <path class="cross" d="M276 146L288 158M288 146L276 158" />
+    <text class="s" x="282" y="136" text-anchor="middle">blocked:</text>
+    <text class="s" x="282" y="182" text-anchor="middle">not even ARP</text>
+    <path class="wire ok" d="M535 152H661" marker-start={head(w, 'ok')} marker-end={head(w, 'ok')} />
+    <text class="s" x="598" y="140" text-anchor="middle">same owner</text>
+    <path class="wire ok" d="M124 188V228H756V191" marker-end={head(w, 'ok')} />
+    <text class="s" x="440" y="256" text-anchor="middle">
+      web is shared (<tspan class="ms">dcvm share</tspan>): every owner's VMs may connect to it
+    </text>
+  </Diagram>
+  <Diagram id={n} v="narrow" width={340} height={500} title={title} desc={desc}>
+    <Node v="narrow" main align="start" x={16} y={16} w={308} h={56} lines={[{ t: 'virbr-dc 10.10.10.0/24', c: 'm' }, 'datacenter-net, host 10.10.10.1']} />
+    <path class="wire muted" d="M28 72V380" />
+    {
+      vms.map((vm, i) => (
+        <Fragment>
+          <path class="wire muted" d={`M28 ${124 + i * 128}H48`} />
+          <Node v="narrow" x={48} y={96 + i * 128} w={212} h={56} lines={[{ t: vm.name, c: 'm' }, vm.who]} />
+        </Fragment>
+      ))
+    }
+    <path class="wire no" d="M112 152V224" />
+    <circle class="cross-bg" cx="112" cy="188" r="10" />
+    <path class="cross" d="M106 182L118 194M118 182L106 194" />
+    <text class="s" x="132" y="183">blocked:</text>
+    <text class="s" x="132" y="202">not even ARP</text>
+    <path class="wire ok" d="M112 283V349" marker-start={head(n, 'ok')} marker-end={head(n, 'ok')} />
+    <text class="s" x="132" y="321">same owner</text>
+    <path class="wire ok" d="M260 124H304V440H154V411" marker-end={head(n, 'ok')} />
+    <text class="s" x="16" y="468">web is shared (<tspan class="ms">dcvm share</tspan>): every</text>
+    <text class="s" x="16" y="487">owner's VMs may connect to it</text>
+  </Diagram>
+  <Fragment slot="caption">
+    Each VM's network filter lets it reach the host, its owner's other VMs and shared VMs, never another owner's VMs.
+    <code>dcvm unshare web</code> makes web private again.
+  </Fragment>
+</Figure>

@@ -8,8 +8,10 @@ import { manifest, external } from './scripts/docs-manifest.mjs';
 const fixtures = process.env.DCVM_SITE_FIXTURES === '1' && {
   name: 'dcvm-test-fixtures',
   hooks: {
-    'astro:config:setup': ({ injectRoute }) =>
-      injectRoute({ pattern: '/test-fixtures/recordings', entrypoint: './tests/fixtures/recordings-page.astro' }),
+    'astro:config:setup': ({ injectRoute }) => {
+      injectRoute({ pattern: '/test-fixtures/recordings', entrypoint: './tests/fixtures/recordings-page.astro' });
+      injectRoute({ pattern: '/test-fixtures/figures', entrypoint: './tests/fixtures/figures-page.astro' });
+    },
   },
 };
 

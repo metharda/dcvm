@@ -1,0 +1,29 @@
+---
+import Landing from '../../src/layouts/Landing.astro';
+import FigAgentLoop from '../../src/components/figures/FigAgentLoop.astro';
+import FigSocket from '../../src/components/figures/FigSocket.astro';
+import FigIsolation from '../../src/components/figures/FigIsolation.astro';
+import FigCreateFlow from '../../src/components/figures/FigCreateFlow.astro';
+---
+
+<Landing title="Figure fixtures">
+  <main class="wrap">
+    <h1>Figure fixtures</h1>
+    <section id="agents" aria-label="Built for agents">
+      <FigAgentLoop />
+      <FigSocket />
+      <FigIsolation />
+    </section>
+    <section id="how" aria-label="How it works">
+      <FigCreateFlow />
+    </section>
+  </main>
+</Landing>
+
+<style>
+  section {
+    display: grid;
+    gap: 3rem;
+    margin-block: 3rem;
+  }
+</style>
