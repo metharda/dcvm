@@ -253,7 +253,7 @@ Planned for 1.x, all additive: host keys known before first boot
 | [virt-install](https://github.com/virt-manager/virt-manager/blob/main/man/virt-install.rst) | Full control over every libvirt install method and device | Linux with libvirt |
 | [quickemu](https://github.com/quickemu-project/quickemu) | Desktop VMs, including macOS and Windows guests, without root | Linux, macOS |
 
-The [website](https://metharda.github.io/dcvm/#compare) has measured numbers for creation time, disk and memory use, and how long an agent script needs for each tool.
+The [website](https://metharda.github.io/dcvm/#compare) has measured numbers for how long a VM takes to be usable, to create and to delete, and how much disk it adds.
 
 Choose dcvm when you want a lab on one Linux box with the image, user, key,
 network and ports handled for you. Choose another tool for a macOS or Windows

@@ -146,9 +146,10 @@ and `dcvm template`. The Fedora releases share one mirror list
 The site at <https://metharda.github.io/dcvm/> is an [Astro](https://astro.build/)
 project in `site/`, with the docs under Starlight.
 
-- `site/src/pages` and `site/src/components` hold the landing page. Its data
-  (use cases, comparison, recordings, benchmark) is JSON in `site/src/data`.
-- The docs are copied from `docs/*.md` and `lib/agents.md` into
+- `site/src/pages` and `site/src/components` hold the landing page. `site/src/data`
+  has the hero session, the recordings (which fill the use-case tabs) and the
+  comparison tables as JSON; benchmark results are in `site/bench/results`.
+- The docs are copied from `docs/*.md`, `docs/examples/*.md` and `lib/agents.md` into
   `site/src/content/docs/docs` every time you run `dev` or `build`. That
   folder is git-ignored: edit the sources, never the copy. Relative links to
   repo files are rewritten to GitHub URLs, and a link to a file that doesn't
