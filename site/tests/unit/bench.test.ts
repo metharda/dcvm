@@ -104,9 +104,9 @@ describe('loadLatestResults', () => {
     expect(() => loadLatestResults(dirWith({ 'extra.json': extra }))).toThrow(/extra\.json.*\/tools\/0\/runs\/0/);
   });
 
-  it('accepts the committed placeholder, whose loop scripts match site/bench/loops', () => {
+  it('accepts the placeholder, whose loop scripts match site/bench/loops', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dcvm-bench-'));
-    copyFileSync('bench/results/0000-00-00-placeholder.json', join(dir, 'placeholder.json'));
+    copyFileSync('tests/fixtures/bench/placeholder.json', join(dir, 'placeholder.json'));
     const placeholder = loadLatestResults(dir);
     expect(placeholder.placeholder).toBe(true);
     for (const tool of placeholder.tools) {

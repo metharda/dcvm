@@ -3,7 +3,7 @@ import Landing from '../../src/layouts/Landing.astro';
 import BarChart from '../../src/components/BarChart.astro';
 import { metricRows, type Results } from '../../src/lib/bench';
 import sample from './bench/sample.json';
-import placeholderFile from '../../bench/results/0000-00-00-placeholder.json';
+import placeholderFile from './bench/placeholder.json';
 
 const results = sample as Results;
 const failed: Results = structuredClone(results);

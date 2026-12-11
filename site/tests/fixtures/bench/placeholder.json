@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "placeholder": true,
+  "date": "0000-00-00",
+  "host": {
+    "name": null,
+    "cpu": null,
+    "ram_gb": null,
+    "disk": null,
+    "os": null,
+    "kernel": null
+  },
+  "libvirtd_mem_mb": null,
+  "tools": [
+    {
+      "id": "dcvm",
+      "name": "dcvm",
+      "version": null,
+      "kind": "vm",
+      "image": "ubuntu-24.04-server-cloudimg-amd64.img (dcvm -o 4)",
+      "runs": [],
+      "extra_disk_mb": null,
+      "idle_mem_mb": null,
+      "loop_lines": 5,
+      "loop_script": "dcvm create t1 --ttl 1h --wait --json\ndcvm exec t1 -- uname -a\nstatus=$?\ndcvm delete t1 --yes --json\nexit \"$status\"\n"
+    },
+    {
+      "id": "multipass",
+      "name": "Multipass",
+      "version": null,
+      "kind": "vm",
+      "image": "Multipass image 24.04",
+      "runs": [],
+      "extra_disk_mb": null,
+      "idle_mem_mb": null,
+      "loop_lines": 5,
+      "loop_script": "multipass launch 24.04 --name t1\nmultipass exec t1 -- uname -a\nstatus=$?\nmultipass delete --purge t1\nexit \"$status\"\n"
+    },
+    {
+      "id": "vagrant",
+      "name": "Vagrant",
+      "version": null,
+      "kind": "vm",
+      "image": "cloud-image/ubuntu-24.04",
+      "runs": [],
+      "extra_disk_mb": null,
+      "idle_mem_mb": null,
+      "loop_lines": 7,
+      "loop_script": "cd \"$(mktemp -d)\" || exit\nvagrant init --minimal cloud-image/ubuntu-24.04\nvagrant up --provider=libvirt\nvagrant ssh -c 'uname -a'\nstatus=$?\nvagrant destroy -f\nexit \"$status\"\n"
+    },
+    {
+      "id": "virt-install",
+      "name": "virt-install",
+      "version": null,
+      "kind": "vm",
+      "image": "noble-server-cloudimg-amd64.img",
+      "runs": [],
+      "extra_disk_mb": null,
+      "idle_mem_mb": null,
+      "loop_lines": 13,
+      "loop_script": "cd /var/lib/libvirt/images || exit\nqemu-img create -f qcow2 -F qcow2 -b noble-server-cloudimg-amd64.img t1.qcow2\nprintf '#cloud-config\\nssh_authorized_keys: [\"%s\"]\\n' \"$(cat ~/.ssh/id_ed25519.pub)\" >user-data\nprintf 'instance-id: t1\\n' >meta-data\ngenisoimage -output t1-seed.iso -volid cidata -joliet -rock user-data meta-data\nvirt-install --name t1 --memory 2048 --vcpus 2 --import --disk t1.qcow2 --disk t1-seed.iso,device=cdrom --os-variant ubuntu24.04 --network network=default --graphics none --noautoconsole\nuntil ip=$(virsh domifaddr t1 --source lease | awk '/ipv4/ {sub(\"/.*\", \"\", $4); print $4}') && [ -n \"$ip\" ] && ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new \"ubuntu@$ip\" true; do sleep 1; done\nssh \"ubuntu@$ip\" uname -a\nstatus=$?\nvirsh destroy t1\nvirsh undefine t1 --nvram\nrm -f t1.qcow2 t1-seed.iso user-data meta-data\nexit \"$status\"\n"
+    },
+    {
+      "id": "docker",
+      "name": "Docker",
+      "version": null,
+      "kind": "container",
+      "image": "ubuntu:24.04",
+      "runs": [],
+      "extra_disk_mb": null,
+      "idle_mem_mb": null,
+      "loop_lines": 1,
+      "loop_script": "docker run --rm ubuntu:24.04 uname -a\n"
+    }
+  ]
+}

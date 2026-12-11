@@ -42,6 +42,8 @@ const textRows = [
   { label: 'Isolation boundary', key: 'boundary' },
 ] as const;
 const starts = comparisons.approaches.map((a) => startOf(a, results));
+const loops = results.tools.filter((t) => t.kind === 'vm');
+const mb = (v: number) => (v === 0 ? '0' : formatValue(v));
 ---
 
 <div class="compare">
@@ -132,6 +134,12 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
                           <>
                             Measured, median of {s.runs} runs:{' '}
                             {code(s.note ?? '').map((p) => (p.code ? <code>{p.part}</code> : p.part))}.
+                            {s.oneshot != null && (
+                              <>
+                                {' '}
+                                Median of a one-off <code>docker run --rm ubuntu:24.04 true</code>: {formatValue(s.oneshot)} s.
+                              </>
+                            )}
                           </>
                         )}
                         {s.source === 'quoted' && (
@@ -173,7 +181,7 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
         </tbody>
       </table>
     </div>
-    <p class="caption">
+    <p class="caption" data-approaches-caption>
       {
         !results.placeholder && (
           <>
@@ -227,6 +235,62 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
           }
         </tbody>
       </table>
+    </div>
+  </div>
+
+  <div class="block">
+    <h3 id="loops-title">What an agent writes</h3>
+    <p>
+      The shortest script for each tool that creates a VM, waits for it, runs a test, reads its exit status and deletes
+      the VM, and the memory the tool’s own processes hold while nothing runs.
+    </p>
+    <div class="scroll narrow" role="region" aria-labelledby="loops-title" tabindex="0">
+      <table class="grid loops">
+        <thead>
+          <tr>
+            <td></td>
+            <th scope="col">Lines of shell</th>
+            <th scope="col">Memory while idle</th>
+          </tr>
+        </thead>
+        <tbody>
+          {
+            loops.map((t) => (
+              <tr data-tool={t.id}>
+                <th scope="row">{t.name}</th>
+                <td data-col={t.id} data-lines>
+                  <span class="value number">{t.loop_lines}</span>
+                </td>
+                <td data-col={t.id} data-mem={t.idle_mem_mb ?? 'none'}>
+                  {t.idle_mem_mb === null ? (
+                    <span class="value">Not measured yet</span>
+                  ) : (
+                    <span class="value number">{mb(t.idle_mem_mb)} MB</span>
+                  )}
+                  {t.idle_mem_mb === 0 && <span class="note">Nothing of its own stays running</span>}
+                </td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+    <p class="caption" data-libvirt>
+      Lines of shell count the script’s non-blank lines. Memory counts only each tool’s own processes, with no VM and
+      no command running; libvirt’s daemons, which every libvirt tool needs, are counted once, separately:{' '}
+      {results.libvirtd_mem_mb == null ? 'not measured yet.' : `${mb(results.libvirtd_mem_mb)} MB.`}
+    </p>
+    <div class="scripts">
+      {
+        loops.map((t) => (
+          <details data-tool={t.id}>
+            <summary>
+              The {t.name} script, {t.loop_lines} {t.loop_lines === 1 ? 'line' : 'lines'}
+            </summary>
+            <pre tabindex="0"><code translate="no">{t.loop_script}</code></pre>
+          </details>
+        ))
+      }
     </div>
   </div>
 
@@ -381,6 +445,62 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
 
   .block .caption {
     margin-top: -0.25rem;
+  }
+
+  .narrow,
+  .scripts {
+    max-width: 52rem;
+  }
+
+  .loops thead th,
+  .loops tbody td {
+    min-width: 0;
+  }
+
+  [data-mem='none'] .value {
+    color: var(--ink-muted);
+    font-weight: 400;
+  }
+
+  .scripts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+  }
+
+  .scripts :focus-visible {
+    outline-offset: -2px;
+  }
+
+  details:last-child pre {
+    border-radius: 0 0 7px 7px;
+  }
+
+  details + details {
+    border-top: 1px solid var(--rule);
+  }
+
+  summary {
+    padding: 0.65rem 0.75rem;
+    font-size: 1rem;
+    cursor: pointer;
+  }
+
+  details pre {
+    margin: 0;
+    padding: 0.9rem 1rem;
+    overflow-x: auto;
+    border-top: 1px solid var(--rule);
+    background: var(--surface);
+    font-size: 0.8125rem;
+    line-height: 1.7;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+  }
+
+  details pre code {
+    font: inherit;
   }
 
   .nongoals {

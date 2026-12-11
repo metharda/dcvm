@@ -1,4 +1,4 @@
-import { summarize, type Results } from './bench';
+import { metricRows, summarize, type Results } from './bench';
 
 export type Value = 'yes' | 'no' | 'partial' | 'not documented';
 export type Cell = { value: Value; note?: string; url?: string; quote?: string };
@@ -94,7 +94,16 @@ export function validateComparisons(c: Comparisons, results: Results): string[] 
   return problems;
 }
 
-export type StartShown = { source: Start['source']; value: number | null; unit: 's' | 'ms' | null; runs: number; note?: string; url?: string; quote?: string };
+export type StartShown = {
+  source: Start['source'];
+  value: number | null;
+  unit: 's' | 'ms' | null;
+  runs: number;
+  oneshot?: number | null;
+  note?: string;
+  url?: string;
+  quote?: string;
+};
 
 export function startOf(a: Approach, results: Results): StartShown {
   const { start } = a;
@@ -102,5 +111,7 @@ export function startOf(a: Approach, results: Results): StartShown {
   if (start.source === 'not documented') return { ...start, value: null, unit: null, runs: 0 };
   const tool = results.tools.find((t) => t.id === start.tool);
   const ok = (tool?.runs ?? []).filter((r) => r.ok && r.usable_s !== null).map((r) => r.usable_s!);
-  return { source: 'measured', value: ok.length ? summarize(ok).median : null, unit: 's', runs: ok.length, note: start.note };
+  const shown: StartShown = { source: 'measured', value: ok.length ? summarize(ok).median : null, unit: 's', runs: ok.length, note: start.note };
+  if (tool?.kind === 'container') shown.oneshot = metricRows(results, 'oneshot_s', 'container').find((r) => r.id === tool.id)?.median ?? null;
+  return shown;
 }

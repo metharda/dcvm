@@ -5,6 +5,7 @@ import { startOf, validateComparisons, type Comparisons } from '../../src/lib/co
 
 const real: Comparisons = JSON.parse(readFileSync('src/data/comparisons.json', 'utf8'));
 const sample: Results = JSON.parse(readFileSync('tests/fixtures/bench/sample.json', 'utf8'));
+const placeholder: Results = JSON.parse(readFileSync('tests/fixtures/bench/placeholder.json', 'utf8'));
 const copy = (): Comparisons => structuredClone(real);
 const approach = (c: Comparisons, id: string) => c.approaches.find((a) => a.id === id)!;
 
@@ -12,6 +13,7 @@ describe('validateComparisons', () => {
   it('finds nothing wrong with the real file, against the newest results and the sample', () => {
     expect(validateComparisons(real, loadLatestResults('bench/results'))).toEqual([]);
     expect(validateComparisons(real, sample)).toEqual([]);
+    expect(validateComparisons(real, placeholder)).toEqual([]);
   });
 
   it('reports a non-dcvm feature cell that says yes, no or partial without a source', () => {
@@ -88,7 +90,13 @@ describe('startOf', () => {
   });
 
   it('has no value while the results are a placeholder', () => {
-    expect(startOf(approach(real, 'dcvm'), loadLatestResults('bench/results'))).toMatchObject({ value: null, source: 'measured' });
+    expect(startOf(approach(real, 'dcvm'), placeholder)).toMatchObject({ value: null, source: 'measured' });
+    expect(startOf(approach(real, 'docker'), placeholder)).toMatchObject({ value: null, oneshot: null });
+  });
+
+  it('adds the median one-shot run to a container start, and only to it', () => {
+    expect(startOf(approach(real, 'docker'), sample).oneshot).toBe(0.7);
+    expect(startOf(approach(real, 'dcvm'), sample)).not.toHaveProperty('oneshot');
   });
 
   it('passes a quoted start through', () => {
