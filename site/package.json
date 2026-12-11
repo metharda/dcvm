@@ -8,8 +8,9 @@
     "build": "npm run sync && astro build",
     "preview": "astro preview",
     "test:unit": "vitest run",
-    "test:e2e": "DCVM_SITE_FIXTURES=1 npm run build && playwright test",
+    "test:e2e": "playwright test",
     "check:sources": "node scripts/check-sources.mjs",
+    "check:release": "node scripts/check-release.mjs",
     "og": "npm run sync && node scripts/make-og.mjs"
   },
   "dependencies": {

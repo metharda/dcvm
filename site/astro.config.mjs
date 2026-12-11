@@ -38,6 +38,7 @@ const base = '/dcvm';
 const ogImage = `${site}${base}/og.png`;
 
 export default defineConfig({
+  outDir: fixtures ? './dist-fixtures' : './dist',
   site,
   base,
   trailingSlash: 'always',
