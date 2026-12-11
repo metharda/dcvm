@@ -43,7 +43,10 @@ to the other approaches, never on the VM charts.
   Multipass's own key.
 - Vagrant: a generated `Vagrantfile` for the `cloud-image/ubuntu-24.04` box
   with the libvirt provider. The `/vagrant` synced folder is turned off: the
-  other tools share no folder, and it would use NFS.
+  other tools share no folder, and it would use NFS. The box update check
+  stays on, as it is by default: each `vagrant up` checks online
+  whether the box has a newer version, and that check counts in its
+  create time.
 - virt-install: a qcow2 overlay on `noble-server-cloudimg-amd64.img` from
   cloud-images.ubuntu.com and a NoCloud seed made with `genisoimage`, on
   libvirt's `default` network.

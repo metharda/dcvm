@@ -58,6 +58,11 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Check the comparison sources still say what we quote
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: npm run check:sources
+
       - name: Check the site is ready to release
         if: github.event_name != 'pull_request'
         run: npm run check:release
