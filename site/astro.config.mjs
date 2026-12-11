@@ -47,7 +47,11 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/metharda/dcvm' }],
       customCss: ['./src/styles/tokens.css', './src/styles/starlight.css'],
       expressiveCode: { themes: ['catppuccin-mocha'] },
-      components: { SiteTitle: './src/components/starlight/SiteTitle.astro' },
+      components: {
+        SiteTitle: './src/components/starlight/SiteTitle.astro',
+        ThemeSelect: './src/components/starlight/ThemeSelect.astro',
+        ThemeProvider: './src/components/starlight/ThemeProvider.astro',
+      },
       sidebar,
       plugins: [starlightLinksValidator(), starlightLlmsTxt()],
     }),

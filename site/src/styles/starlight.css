@@ -1,4 +1,7 @@
-:root {
+:root,
+:root[data-theme='light'],
+[data-theme='light'] ::backdrop {
+  color-scheme: dark;
   --sl-color-bg: var(--page);
   --sl-color-bg-nav: var(--page);
   --sl-color-bg-sidebar: var(--page);
@@ -24,11 +27,6 @@
   --sl-text-body: 1.125rem;
   --sl-line-height: 1.6;
   --sl-content-width: 68ch;
-}
-
-starlight-theme-select,
-starlight-theme-select + * {
-  display: none;
 }
 
 .sl-markdown-content :not(pre) > code {
