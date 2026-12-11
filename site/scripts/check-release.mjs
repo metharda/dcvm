@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,13 @@ const problems = [];
 
 if (readJson('src/data/hero-session.json').placeholder) {
   problems.push('hero-session.json is still a placeholder (placeholder: true)');
+}
+
+const stamp = join(root, 'scripts/og-source.sha256');
+const heroHash = createHash('sha256').update(readFileSync(join(root, 'src/data/hero-session.json'))).digest('hex');
+if (!existsSync(stamp)) problems.push('og.png: scripts/og-source.sha256 is missing; run npm run og');
+else if (readFileSync(stamp, 'utf8').split(/\s/)[0] !== heroHash) {
+  problems.push('og.png was made from another hero-session.json; run npm run og');
 }
 
 for (const r of readJson('src/data/recordings.json')) {

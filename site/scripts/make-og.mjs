@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dev } from 'astro';
 import { chromium } from '@playwright/test';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = fileURLToPath(new URL('../public/og.png', import.meta.url));
+const hero = new URL('../src/data/hero-session.json', import.meta.url);
+const stamp = fileURLToPath(new URL('og-source.sha256', import.meta.url));
 
 const ogRoute = {
   name: 'dcvm-og-card',
@@ -21,7 +25,8 @@ try {
   await page.goto(`http://localhost:${server.address.port}/dcvm/og-card/`);
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: out });
-  console.log(`wrote ${out}`);
+  writeFileSync(stamp, `${createHash('sha256').update(readFileSync(hero)).digest('hex')}  src/data/hero-session.json\n`);
+  console.log(`wrote ${out} and ${stamp}`);
 } finally {
   await browser.close();
   await server.stop();
