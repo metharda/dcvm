@@ -1,0 +1,117 @@
+---
+interface Props {
+  text: string;
+  label: string;
+}
+
+const { text, label } = Astro.props;
+---
+
+<span class="copy">
+  <button type="button" class="copy-button" aria-label={label} data-copy={text} hidden>
+    <span class="stack" aria-hidden="true">
+      <svg class="icon icon-copy" viewBox="0 0 16 16" width="16" height="16">
+        <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+        <path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" />
+      </svg>
+      <svg class="icon icon-done" viewBox="0 0 16 16" width="16" height="16">
+        <path d="M3 8.5l3.2 3L13 4.5" />
+      </svg>
+    </span>
+    <span class="stack words" aria-hidden="true">
+      <span class="word-idle">Copy</span>
+      <span class="word-done">Copied</span>
+      <span class="word-failed">Blocked</span>
+    </span>
+  </button>
+  <span class="copy-status" aria-live="polite"></span>
+</span>
+
+<script>
+  import '../scripts/copy.ts';
+</script>
+
+<style>
+  .copy {
+    display: flex;
+  }
+
+  .copy-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0 1rem;
+    border: 0;
+    border-left: 1px solid var(--rule);
+    background: transparent;
+    color: var(--ink-muted);
+    font: inherit;
+    font-size: 0.9rem;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .copy-button[hidden] {
+    display: none;
+  }
+
+  .copy-button:hover {
+    color: var(--ink);
+  }
+
+  .icon {
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .stack {
+    display: grid;
+  }
+
+  .stack > * {
+    grid-area: 1 / 1;
+  }
+
+  .icon-done,
+  .word-done,
+  .word-failed,
+  .copy-button[data-copied] .icon-copy,
+  .copy-button[data-copied] .word-idle,
+  .copy-button[data-failed] .word-idle {
+    visibility: hidden;
+  }
+
+  .copy-button[data-copied] .icon-done,
+  .copy-button[data-copied] .word-done,
+  .copy-button[data-failed] .word-failed {
+    visibility: visible;
+  }
+
+  .copy-button[data-copied] {
+    color: var(--link);
+  }
+
+  @media (max-width: 479px) {
+    .copy-button {
+      padding-inline: 0.85rem;
+    }
+
+    .copy-button:not([data-failed]) .words {
+      display: none;
+    }
+  }
+
+  .copy-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+</style>

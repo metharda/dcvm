@@ -1,9 +1,108 @@
 ---
 import Landing from '../layouts/Landing.astro';
+import Header from '../components/Header.astro';
+import Footer from '../components/Footer.astro';
+import InstallBlock from '../components/InstallBlock.astro';
+import site from '../data/site.json';
+
+const base = import.meta.env.BASE_URL;
+const sections = [
+  { id: 'uses', label: "What it's for" },
+  { id: 'agents', label: 'Built for agents' },
+  { id: 'how', label: 'How it works' },
+  { id: 'compare', label: 'How it compares' },
+  { id: 'install', label: 'Install' },
+];
 ---
 
 <Landing>
-  <main>
-    <h1 class="hero-title">dcvm</h1>
+  <a class="skip" href="#main">Skip to content</a>
+  <Header />
+  <main id="main">
+    <div class="wrap hero">
+      <div class="hero-copy">
+        <h1 class="hero-title">{site.tagline}</h1>
+        <p class="hero-sub">
+          dcvm builds VMs from ten cloud images or any installer ISO, on KVM and libvirt. People and their agents use it
+          from their own accounts without root, and each sees only their own VMs.
+        </p>
+        <InstallBlock />
+        <p class="hero-links">
+          <a class="primary" href={`${base}docs/`}>Read the docs</a>
+          <a href={site.repo}>View on GitHub</a>
+        </p>
+      </div>
+      <div class="hero-terminal" data-slot="hero-terminal"></div>
+    </div>
+    {sections.map(({ id, label }) => <section id={id} class="band" aria-label={label} />)}
   </main>
+  <Footer />
 </Landing>
+
+<style>
+  .hero {
+    display: grid;
+    gap: 3rem;
+    padding-block: 3rem 4.5rem;
+  }
+
+  .hero-copy {
+    min-width: 0;
+  }
+
+  .hero-title {
+    margin: 0;
+    text-wrap: balance;
+  }
+
+  .hero-sub {
+    margin: 1.5rem 0 2.25rem;
+    font-size: 1.25rem;
+    line-height: 1.5;
+    color: var(--ink-muted);
+    text-wrap: pretty;
+  }
+
+  .hero-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem 1.75rem;
+    margin: 2.25rem 0 0;
+  }
+
+  .primary {
+    padding: 0.65rem 1.15rem;
+    border-radius: 6px;
+    background: var(--link);
+    color: var(--page);
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .primary:hover {
+    background: var(--ink);
+  }
+
+  .band {
+    border-top: 1px solid var(--rule);
+    padding-block: 4.5rem;
+  }
+
+  .band:empty {
+    display: none;
+  }
+
+  @media (min-width: 900px) {
+    .hero {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+      align-items: center;
+      gap: 4rem;
+      padding-block: 5.5rem 7rem;
+    }
+
+    .band {
+      padding-block: 7rem;
+    }
+  }
+</style>

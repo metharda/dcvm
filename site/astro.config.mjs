@@ -24,6 +24,7 @@ export default defineConfig({
   site: 'https://metharda.github.io',
   base: '/dcvm',
   trailingSlash: 'always',
+  prefetch: false,
   redirects: { '/docs': '/dcvm/docs/installation/' },
   integrations: [
     mermaid({
