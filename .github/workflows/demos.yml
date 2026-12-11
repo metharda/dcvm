@@ -78,8 +78,11 @@ jobs:
             fi
             echo "::endgroup::"
           done
-          sudo bash docs/demo/prepare.sh cleanup
           ls -la screens docs/demo/*.gif
+
+      - name: Restore the host's limits
+        if: always()
+        run: sudo bash docs/demo/prepare.sh cleanup
 
       - name: Collect the installer log
         if: always()

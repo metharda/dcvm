@@ -17,6 +17,6 @@ Sleep 8s
 Type "Run this project's tests in a fresh Debian VM on node4 with dcvm, then clean up. Run dcvm there as ssh agent@node4 dcvm <args>, without quotes around the dcvm part."
 Sleep 800ms
 Enter
-# dcvm's own delete output (text or --json), not the agent's prose.
-Wait+Screen@45m /(✓|\+) [A-Za-z0-9_-]+ deleted|"deleted": ?true/
-Sleep 2m
+# Broad on purpose: a missed trigger loses the whole take, an early one only needs a longer tail.
+Wait+Screen@45m /deleted/
+Sleep 5m
