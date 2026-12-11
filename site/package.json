@@ -14,12 +14,15 @@
     "@astrojs/starlight": "0.43.2",
     "@fontsource-variable/atkinson-hyperlegible-next": "5.3.0",
     "@fontsource-variable/jetbrains-mono": "5.3.0",
-    "astro": "7.4.1"
+    "astro": "7.4.11"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=22.23.4"
   }
 }
