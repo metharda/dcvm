@@ -1,0 +1,338 @@
+{
+  "approaches": [
+    {
+      "id": "dcvm",
+      "name": "VM made by dcvm",
+      "own_kernel": {
+        "value": "yes",
+        "note": "Each VM boots the kernel of its cloud image, on KVM.",
+        "url": "docs/base-images/#why-this-matters"
+      },
+      "full_distro": {
+        "value": "yes",
+        "note": "Debian, Ubuntu, Arch Linux, Kali or Fedora, from their cloud images.",
+        "url": "docs/agent-guide/#operating-systems--o"
+      },
+      "docker_inside": {
+        "value": "yes",
+        "note": "`-k docker.io` installs, enables and starts it.",
+        "url": "docs/usage/#service-setup-for--k-packages"
+      },
+      "needs_root": {
+        "text": "No: an account in the `dcvm` group. Root installs dcvm once.",
+        "url": "docs/users/"
+      },
+      "boundary": {
+        "text": "KVM. VMs of different owners can't reach each other.",
+        "url": "docs/security/#isolation-between-vms"
+      },
+      "start": { "source": "measured", "tool": "dcvm", "note": "until SSH answers" }
+    },
+    {
+      "id": "docker",
+      "name": "Docker container",
+      "own_kernel": {
+        "value": "no",
+        "note": "Every container shares the host's kernel.",
+        "url": "https://docs.docker.com/learn/content/what-is-a-container/",
+        "quote": "It’s still a process, so every container on a machine shares that machine’s kernel."
+      },
+      "full_distro": {
+        "value": "no",
+        "note": "One main process; Docker advises against systemd inside.",
+        "url": "https://docs.docker.com/engine/containers/multi-service_container/",
+        "quote": "Handling such processes this way is superior to using a full-fledged init process such as sysvinit or systemd to handle process lifecycle within your container."
+      },
+      "docker_inside": {
+        "value": "partial",
+        "note": "Only with `--privileged`, which Docker says is not a sandbox.",
+        "url": "https://docs.docker.com/reference/cli/docker/container/run/",
+        "quote": "This flag exists to allow special use-cases, like running Docker within Docker."
+      },
+      "needs_root": {
+        "text": "The daemon runs as root, unless you set up rootless mode.",
+        "url": "https://docs.docker.com/engine/security/",
+        "quote": "This daemon requires root privileges unless you opt-in to Rootless mode"
+      },
+      "boundary": {
+        "text": "The host's kernel.",
+        "url": "https://docs.docker.com/learn/content/what-is-a-container/",
+        "quote": "containers that share a kernel are separated by that kernel, while VMs are separated by the hardware boundary the hypervisor creates."
+      },
+      "start": { "source": "measured", "tool": "docker", "note": "until `docker exec` works" }
+    },
+    {
+      "id": "firecracker",
+      "name": "Firecracker microVM",
+      "own_kernel": {
+        "value": "yes",
+        "note": "You give it a kernel image and a root file system.",
+        "url": "https://github.com/firecracker-microvm/firecracker/blob/main/README.md",
+        "quote": "Start the microVM using a given kernel image, root file system, and boot arguments."
+      },
+      "full_distro": {
+        "value": "partial",
+        "note": "You build the root file system; it needs at least an init system.",
+        "url": "https://github.com/firecracker-microvm/firecracker/blob/main/docs/rootfs-and-kernel-setup.md",
+        "quote": "A rootfs image is just a file system image, that hosts at least an init system."
+      },
+      "docker_inside": { "value": "not documented" },
+      "needs_root": {
+        "text": "Read and write access to `/dev/kvm`, through the `kvm` group or an ACL, or root.",
+        "url": "https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md",
+        "quote": "Firecracker requires read/write access to /dev/kvm"
+      },
+      "boundary": {
+        "text": "KVM, with a minimal set of devices.",
+        "url": "https://github.com/firecracker-microvm/firecracker/blob/main/README.md",
+        "quote": "It excludes unnecessary devices and guest-facing functionality to reduce the memory footprint and attack surface area of each microVM."
+      },
+      "start": {
+        "source": "quoted",
+        "value": 125,
+        "unit": "ms",
+        "note": "at most, to the guest's `/sbin/init`, with a minimal kernel and root file system",
+        "url": "https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md",
+        "quote": "It takes <= 125 ms to go from receiving the Firecracker InstanceStart API call to the start of the Linux guest user-space /sbin/init process."
+      }
+    },
+    {
+      "id": "cloud",
+      "name": "Cloud VM (Amazon EC2)",
+      "own_kernel": {
+        "value": "yes",
+        "note": "You can compile and boot a custom kernel.",
+        "url": "https://docs.aws.amazon.com/linux/al2/ug/UserProvidedKernels.html",
+        "quote": "If you need a custom kernel on your Amazon EC2 instances, you can start with an AMI that is close to what you want, compile the custom kernel on your instance, and update the bootloader to point to the new kernel."
+      },
+      "full_distro": {
+        "value": "yes",
+        "note": "Amazon Linux 2023 runs systemd.",
+        "url": "https://docs.aws.amazon.com/linux/al2023/ug/resource-limiting-systemd.html",
+        "quote": "On Amazon Linux 2023 (AL2023), we recommend using systemd to control what resources can be used by processes, or groups of processes."
+      },
+      "docker_inside": {
+        "value": "yes",
+        "note": "AWS documents installing Docker Engine on an instance.",
+        "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/create-container-image.html",
+        "quote": "we provide the following steps to launch an Amazon EC2 instance using Amazon Linux 2023 and install Docker Engine and the Docker CLI."
+      },
+      "needs_root": {
+        "text": "Not on your machine: an AWS account.",
+        "url": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/EC2_GetStarted.html",
+        "quote": "When you create your AWS account, you can get started with Amazon EC2 for free using the AWS Free Tier."
+      },
+      "boundary": {
+        "text": "The provider's hypervisor (Nitro on current instance types).",
+        "url": "https://docs.aws.amazon.com/ec2/latest/instancetypes/ec2-nitro-instances.html",
+        "quote": "Nitro hypervisor - A lightweight hypervisor that manages memory and CPU allocation and delivers performance that is indistinguishable from bare metal for most workloads."
+      },
+      "start": {
+        "source": "not documented",
+        "note": "AWS gives no boot time; its FAQ says instances typically begin to boot within 10 minutes of the request.",
+        "url": "https://aws.amazon.com/ec2/faqs/",
+        "quote": "It typically takes less than 10 minutes from the issue of the RunInstances call to the point where all requested instances begin their boot sequences."
+      }
+    }
+  ],
+  "features": {
+    "tools": ["dcvm", "multipass", "vagrant", "virt-install", "docker"],
+    "rows": [
+      {
+        "feature": "Use without root or sudo",
+        "cells": {
+          "dcvm": {
+            "value": "yes",
+            "note": "Members of the `dcvm` group; not root-equivalent.",
+            "url": "docs/users/#roles"
+          },
+          "multipass": {
+            "value": "yes",
+            "note": "After `multipass authenticate` with a passphrase an admin sets.",
+            "url": "https://documentation.ubuntu.com/multipass/en/latest/explanation/authentication/",
+            "quote": "the user’s OpenSSL certificate will be accepted by the daemon and the socket will then be open for all users to connect."
+          },
+          "vagrant": {
+            "value": "partial",
+            "note": "vagrant-libvirt can use the user's own `qemu:///session`, which some distributions set.",
+            "url": "https://vagrant-libvirt.github.io/vagrant-libvirt/installation.html",
+            "quote": "Some distributions patch the local vagrant environment to ensure vagrant-libvirt uses qemu:///session"
+          },
+          "virt-install": {
+            "value": "partial",
+            "note": "With `--connect qemu:///session`, a libvirtd running as the user.",
+            "url": "https://github.com/virt-manager/virt-manager/blob/main/man/virt-install.rst",
+            "quote": "For creating KVM and QEMU guests for libvirtd running as the regular user."
+          },
+          "docker": {
+            "value": "yes",
+            "note": "In rootless mode. The `docker` group grants root-level privileges.",
+            "url": "https://docs.docker.com/engine/security/rootless/",
+            "quote": "Rootless mode lets you run the Docker daemon and containers as a non-root user"
+          }
+        }
+      },
+      {
+        "feature": "JSON output",
+        "cells": {
+          "dcvm": {
+            "value": "yes",
+            "note": "`--json` on `create`, `list`, `info`, `wait`, `delete` and more.",
+            "url": "docs/compatibility/#json-output"
+          },
+          "multipass": {
+            "value": "yes",
+            "note": "`--format json` on `list` and `info`.",
+            "url": "https://documentation.ubuntu.com/multipass/en/latest/reference/command-line-interface/list/",
+            "quote": "You can also use the --format option to get machine-readable output (CSV, JSON, or YAML)"
+          },
+          "vagrant": {
+            "value": "no",
+            "note": "`--machine-readable` prints comma-separated lines.",
+            "url": "https://developer.hashicorp.com/vagrant/docs/cli/machine-readable",
+            "quote": "The machine readable format is a line-oriented, comma-delimited text format."
+          },
+          "virt-install": {
+            "value": "no",
+            "note": "None of its options prints JSON.",
+            "url": "https://github.com/virt-manager/virt-manager/blob/main/man/virt-install.rst"
+          },
+          "docker": {
+            "value": "yes",
+            "note": "`--format json` on `ps`, `inspect` and others.",
+            "url": "https://docs.docker.com/reference/cli/docker/container/ls/",
+            "quote": "To list all running containers in JSON format, use the json directive"
+          }
+        }
+      },
+      {
+        "feature": "Deletes the machine after a set time (TTL)",
+        "cells": {
+          "dcvm": {
+            "value": "yes",
+            "note": "`--ttl 2h`; a crashed run leaves nothing behind.",
+            "url": "docs/usage/#time-to-live"
+          },
+          "multipass": {
+            "value": "no",
+            "note": "None of `launch`'s options deletes the instance later.",
+            "url": "https://documentation.ubuntu.com/multipass/en/latest/reference/command-line-interface/launch/"
+          },
+          "vagrant": {
+            "value": "no",
+            "note": "None of `vagrant up`'s options destroys the machine later.",
+            "url": "https://developer.hashicorp.com/vagrant/docs/cli/up"
+          },
+          "virt-install": {
+            "value": "no",
+            "note": "`--destroy-on-exit` powers the VM off when its console closes; nothing deletes it later.",
+            "url": "https://github.com/virt-manager/virt-manager/blob/main/man/virt-install.rst",
+            "quote": "When the VM console window is exited, destroy (force poweroff) the VM."
+          },
+          "docker": {
+            "value": "no",
+            "note": "`--rm` removes a container when it exits, not after a set time.",
+            "url": "https://docs.docker.com/reference/cli/docker/container/run/",
+            "quote": "Automatically remove the container and its associated anonymous volumes when it exits"
+          }
+        }
+      },
+      {
+        "feature": "Isolation between users' machines",
+        "cells": {
+          "dcvm": {
+            "value": "yes",
+            "note": "Users see only their own VMs, and VMs of different owners can't reach each other.",
+            "url": "docs/security/#isolation-between-vms"
+          },
+          "multipass": {
+            "value": "no",
+            "note": "Anyone who can talk to the daemon controls every instance.",
+            "url": "https://documentation.ubuntu.com/multipass/en/latest/explanation/security/security-architecture/",
+            "quote": "Anyone who can talk to the daemon can fully control Multipass, including mounting host folders into instances and changing security settings for all instances."
+          },
+          "vagrant": { "value": "not documented" },
+          "virt-install": { "value": "not documented" },
+          "docker": {
+            "value": "partial",
+            "note": "Rootless mode gives each user a daemon of their own; on a shared daemon, the `docker` group grants root-level privileges.",
+            "url": "https://docs.docker.com/engine/install/linux-postinstall/",
+            "quote": "The docker group grants root-level privileges to the user."
+          }
+        }
+      },
+      {
+        "feature": "Stable, documented exit codes",
+        "cells": {
+          "dcvm": {
+            "value": "yes",
+            "note": "Listed with error codes; they stay the same through 1.x.",
+            "url": "docs/compatibility/#exit-statuses"
+          },
+          "multipass": {
+            "value": "partial",
+            "note": "`launch` documents 75 for a timeout; there is no full list.",
+            "url": "https://documentation.ubuntu.com/multipass/en/latest/reference/command-line-interface/launch/",
+            "quote": "If the timeout expires, the command exits with status 75."
+          },
+          "vagrant": { "value": "not documented" },
+          "virt-install": { "value": "not documented" },
+          "docker": {
+            "value": "partial",
+            "note": "`docker run` documents 125, 126 and 127; otherwise it exits with the command's status.",
+            "url": "https://docs.docker.com/engine/containers/run/#exit-status",
+            "quote": "Exit code 125 indicates that the error is with Docker daemon itself."
+          }
+        }
+      },
+      {
+        "feature": "Safe to retry create and delete",
+        "cells": {
+          "dcvm": {
+            "value": "yes",
+            "note": "The same `create` returns the VM with `\"created\": false`; deleting a VM that is gone exits 0.",
+            "url": "docs/compatibility/#retries"
+          },
+          "multipass": { "value": "not documented" },
+          "vagrant": { "value": "not documented" },
+          "virt-install": { "value": "not documented" },
+          "docker": { "value": "not documented" }
+        }
+      },
+      {
+        "feature": "Waits until the machine is ready",
+        "cells": {
+          "dcvm": {
+            "value": "yes",
+            "note": "`create --wait` waits for SSH; `dcvm wait` also for first-boot setup.",
+            "url": "docs/usage/#waiting-until-a-vm-is-ready"
+          },
+          "multipass": {
+            "value": "yes",
+            "note": "`launch` waits for the instance to boot and initialise.",
+            "url": "https://documentation.ubuntu.com/multipass/en/latest/reference/command-line-interface/launch/",
+            "quote": "Use the --timeout option to change how long Multipass waits for the machine to boot and initialise."
+          },
+          "vagrant": {
+            "value": "yes",
+            "note": "`vagrant up` waits up to `boot_timeout` (300 s by default).",
+            "url": "https://developer.hashicorp.com/vagrant/docs/vagrantfile/machine_settings",
+            "quote": "The time in seconds that Vagrant will wait for the machine to boot and be accessible. By default this is 300 seconds."
+          },
+          "virt-install": {
+            "value": "no",
+            "note": "`--wait` waits for an install to complete, not for SSH.",
+            "url": "https://github.com/virt-manager/virt-manager/blob/main/man/virt-install.rst",
+            "quote": "Configure how virt-install will wait for the install to complete."
+          },
+          "docker": {
+            "value": "partial",
+            "note": "Containers have no SSH; a HEALTHCHECK reports when the app inside is ready.",
+            "url": "https://docs.docker.com/reference/dockerfile/#healthcheck",
+            "quote": "The HEALTHCHECK instruction tells Docker how to test a container to check that it's still working."
+          }
+        }
+      }
+    ]
+  }
+}

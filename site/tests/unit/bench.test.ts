@@ -2,7 +2,7 @@ import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { loadLatestResults, metricRows, summarize, type Results } from '../../src/lib/bench';
+import { loadLatest, loadLatestResults, metricRows, summarize, type Results } from '../../src/lib/bench';
 
 const sample: Results = JSON.parse(readFileSync('tests/fixtures/bench/sample.json', 'utf8'));
 const copy = (): Results => structuredClone(sample);
@@ -73,6 +73,7 @@ describe('loadLatestResults', () => {
     const older = { ...copy(), date: '2026-03-04' };
     const newer = { ...copy(), date: '2026-11-30' };
     expect(loadLatestResults(dirWith({ 'b.json': older, 'a.json': newer })).date).toBe('2026-11-30');
+    expect(loadLatest(dirWith({ 'b.json': older, 'a.json': newer })).file).toBe('a.json');
   });
 
   it('throws on an invalid file, naming the file and the field', () => {

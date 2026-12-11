@@ -6,14 +6,12 @@ import InstallBlock from '../components/InstallBlock.astro';
 import HeroTerminal from '../components/HeroTerminal.astro';
 import UseCaseTabs from '../components/UseCaseTabs.astro';
 import AgentsSection from '../components/AgentsSection.astro';
+import CompareSection from '../components/CompareSection.astro';
+import { loadLatest } from '../lib/bench';
 import site from '../data/site.json';
 
 const base = import.meta.env.BASE_URL;
-const sections = [
-  { id: 'how', label: 'How it works' },
-  { id: 'compare', label: 'How it compares' },
-  { id: 'install', label: 'Install' },
-];
+const bench = loadLatest('bench/results');
 ---
 
 <Landing>
@@ -47,7 +45,14 @@ const sections = [
         <AgentsSection />
       </div>
     </section>
-    {sections.map(({ id, label }) => <section id={id} class="band" aria-label={label} />)}
+    <section id="how" class="band" aria-label="How it works" />
+    <section id="compare" class="band" aria-labelledby="compare-title">
+      <div class="wrap">
+        <h2 id="compare-title">How it compares</h2>
+        <CompareSection results={bench.results} file={bench.file} />
+      </div>
+    </section>
+    <section id="install" class="band" aria-label="Install" />
   </main>
   <Footer />
 </Landing>

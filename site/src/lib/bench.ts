@@ -82,9 +82,13 @@ function check(file: string, data: unknown): Results {
   return data as Results;
 }
 
-export function loadLatestResults(dir: string): Results {
+export function loadLatest(dir: string): { file: string; results: Results } {
   const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
   if (!files.length) throw new Error(`${dir} has no results file`);
-  const all = files.map((f) => check(join(dir, f), JSON.parse(readFileSync(join(dir, f), 'utf8'))));
-  return all.reduce((newest, r) => (r.date > newest.date ? r : newest));
+  const all = files.map((file) => ({ file, results: check(join(dir, file), JSON.parse(readFileSync(join(dir, file), 'utf8'))) }));
+  return all.reduce((newest, r) => (r.results.date > newest.results.date ? r : newest));
+}
+
+export function loadLatestResults(dir: string): Results {
+  return loadLatest(dir).results;
 }
