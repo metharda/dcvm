@@ -5,7 +5,7 @@
 # Needs ffmpeg; the VHS Docker image has it. Run from the repository root.
 set -euo pipefail
 
-[ $# -gt 0 ] || set -- docs/demo/hero.gif docs/demo/quickstart.gif docs/demo/backup.gif docs/demo/daily.gif
+[ $# -gt 0 ] || set -- docs/demo/{hero,quickstart,backup,daily,agent-loop,users,agent-isolation,agent-ttl}.gif
 
 for g in "$@"; do
   [ -f "$g" ] || continue

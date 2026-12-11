@@ -122,3 +122,6 @@ site/dist-fixtures/
 site/test-results/
 site/playwright-report/
 site/public/demo/*.gif
+
+# Demos: the tapes' MP4s, made into site/public/demo by docs/demo/site-media.sh
+docs/demo/*.mp4

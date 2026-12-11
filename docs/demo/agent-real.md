@@ -1,0 +1,108 @@
+# Recording `agent-real`
+
+`agent-real.tape` records a real coding agent using dcvm: Claude Code on a Mac
+gets a plain task, "run this project's tests in a fresh Debian VM on node4 with
+dcvm, then clean up", and drives dcvm on node4 over SSH as the user `agent`,
+the "agent on another machine" path in [users.md](../users.md#agents). Nothing
+past the task is scripted, so each take differs; keep one clean run.
+
+It can't run in CI: it needs the Mac's logged-in `claude`, so VHS runs on the
+Mac (Homebrew), not in Docker.
+
+## Once, on node4
+
+Ask the owner first: node4 runs other VMs, and each step changes the host.
+
+1. dcvm 1.0 or later: `dcvm version`.
+2. A user `agent` in the `dcvm` group, with the Mac's public key:
+
+   ```bash
+   sudo useradd -m -s /bin/bash agent
+   sudo dcvm user add agent
+   sudo install -d -m 700 -o agent -g agent ~agent/.ssh
+   sudo tee -a ~agent/.ssh/authorized_keys < mac-key.pub
+   sudo chown agent: ~agent/.ssh/authorized_keys
+   ```
+
+3. From the Mac: `ssh agent@node4 dcvm whoami` says `user`, and
+   `ssh agent@node4 dcvm list --json` prints `[]`.
+
+## Once, on the Mac
+
+```bash
+brew install vhs                          # brings ttyd and ffmpeg
+brew install --cask font-jetbrains-mono   # the font in _style.tape
+```
+
+Claude Code must be logged in. The project the agent works on is
+`agent-real-project/`: a Makefile whose `test` target runs `test.sh`, and
+`.claude/settings.json`, which allows only `Bash(ssh agent@node4 dcvm:*)`,
+`Bash(scp:*)` and `Read`. It is copied to `/tmp`, so no home folder or user
+name shows in Claude Code's header:
+
+```bash
+rm -rf /tmp/agent-real-project
+cp -R docs/demo/agent-real-project /tmp/agent-real-project
+```
+
+The tape starts Claude Code with a clean profile:
+
+| Flag | Why |
+| :--- | :-- |
+| `--safe-mode` | No CLAUDE.md or memory, skills, plugins, hooks, MCP servers, custom commands, agents or output styles |
+| `--setting-sources project` | Only the project's `.claude/settings.json`; no user or local settings |
+| `--strict-mcp-config` | No MCP servers, as none is given with `--mcp-config` |
+| `--permission-mode dontAsk` | Anything outside the allow list is refused at once instead of asking, so the unattended recording can't stop at a prompt |
+
+Before the first take, start it once by hand in `/tmp/agent-real-project`
+with the same flags, off camera: accept the folder trust question, check that
+`/permissions` lists the three rules (if `--safe-mode` drops them, record
+without it and keep the other flags), and look at what the header shows.
+Then quit.
+
+## Record
+
+From the repository root, with node4 free of `agent`'s VMs:
+
+```bash
+vhs docs/demo/agent-real.tape     # writes docs/demo/agent-real-raw.mp4
+ssh agent@node4 dcvm list --json  # [] afterwards; else: ssh agent@node4 dcvm delete <vm> --yes
+```
+
+The tape types the task, waits up to 45 minutes for the word `deleted` on
+screen, and keeps 2 minutes after it for the agent's summary. A take where
+the agent didn't run the tests in a VM, didn't clean up, or a denied command
+left it stuck, is discarded.
+
+## Edit
+
+Speed up long thinking and waits, and say so on screen. For example, keep
+0-40 s, play 40-400 s 8 times faster with a label, keep the rest:
+
+```bash
+ffmpeg -i docs/demo/agent-real-raw.mp4 -filter_complex "
+  [0:v]trim=0:40,setpts=PTS-STARTPTS[a];
+  [0:v]trim=40:400,setpts=(PTS-STARTPTS)/8,drawtext=text='sped up 8x':x=w-tw-48:y=48:fontsize=26:fontcolor=white:box=1:boxcolor=0x0E7490:boxborderw=10[b];
+  [0:v]trim=400,setpts=PTS-STARTPTS[c];
+  [a][b][c]concat=n=3:v=1:a=0[v]" -map "[v]" -an docs/demo/agent-real.mp4
+```
+
+If the header shows an account email, organisation or plan, cover it for the
+whole clip with `drawbox=x=...:y=...:w=...:h=...:color=0x1E1E2E:t=fill` in
+the same filter. Then check every frame, at 1 frame per second, for names,
+emails, organisations, host addresses, keys and tokens:
+
+```bash
+ffmpeg -v error -i docs/demo/agent-real.mp4 -vf "fps=1,scale=600:-1,tile=6x6" sheet-%02d.png
+```
+
+## Site media
+
+```bash
+bash docs/demo/site-media.sh agent-real
+```
+
+writes `site/public/demo/agent-real.{webm,mp4,jpg}`. In
+`site/src/data/recordings.json`, replace `agent-real`'s commands with up to
+five the agent really ran (as it typed them), mention the speed-up factor in
+the caption, and set `"media": true`.
