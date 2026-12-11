@@ -113,3 +113,10 @@ testing/__pycache__/
 # Python bytecode (py_compile checks)
 __pycache__/
 *.pyc
+
+# Website (site/)
+node_modules/
+site/.astro/
+site/src/content/docs/docs/
+site/test-results/
+site/playwright-report/
