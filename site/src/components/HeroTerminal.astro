@@ -1,0 +1,187 @@
+---
+import TerminalFrame from './TerminalFrame.astro';
+import data from '../data/hero-session.json';
+import type { Session } from '../scripts/hero-terminal';
+
+const session = data as Session;
+const [, who, sign] = session.prompt.match(/^(.*?)([$#]\s*)$/) ?? ['', session.prompt, ''];
+
+type Part = { text: string; tone?: string };
+type Row = { kind: 'cmd' | 'out' | 'wait'; text: string };
+
+const rows: Row[] = session.steps.flatMap((step): Row[] =>
+  'cmd' in step
+    ? [{ kind: 'cmd', text: step.cmd }, ...step.out.map((text): Row => ({ kind: 'out', text }))]
+    : [{ kind: 'wait', text: step.wait }, ...(step.out ?? []).map((text): Row => ({ kind: 'out', text }))],
+);
+
+function paint(text: string): Part[] {
+  const json = text.match(/^(\s*)("(?:[^"\\]|\\.)*")(: )(.*?)(,?)$/);
+  if (json) {
+    const [, indent, key, colon, value, comma] = json;
+    const tone = value.startsWith('"') ? 'ok' : value === 'null' ? 'dim' : undefined;
+    return [{ text: indent }, { text: key, tone: 'info' }, { text: colon }, { text: value, tone }, { text: comma }];
+  }
+  const step = text.match(/^(\s*)(✓)( .*)$/);
+  if (step) return [{ text: step[1] }, { text: step[2], tone: 'ok' }, { text: step[3] }];
+  return [{ text }];
+}
+---
+
+<section class="hero-term" data-hero aria-label="Recorded session: an agent creates a VM, runs its tests in it and deletes it">
+  <TerminalFrame title={session.title}>
+    <Fragment slot="bar">
+      <button type="button" class="tool" data-pause aria-pressed="false" hidden>
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M5.5 3.5v9M10.5 3.5v9" /></svg>
+        <span class="word">Pause</span>
+      </button>
+      <button type="button" class="tool" data-replay hidden>
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <path d="M3 8a5 5 0 1 0 1.5-3.6" /><path d="M3.5 2v3h3" />
+        </svg>
+        <span class="word">Replay</span>
+      </button>
+    </Fragment>
+    <div class="screen" tabindex="0">
+      <pre data-transcript translate="no"><code>{rows.map((row) => <span data-row class={row.kind}>{row.kind === 'cmd' ? <Fragment><span class="who">{who}</span>{sign}<span data-cmd>{row.text}</span></Fragment> : row.kind === 'wait' ? row.text : paint(row.text).map((p) => (p.tone ? <span class={p.tone}>{p.text}</span> : p.text))}{'\n'}</span>)}<span data-row><span class="who">{who}</span>{sign}<span data-cmd class="cursor"></span></span></code></pre>
+    </div>
+  </TerminalFrame>
+  {session.placeholder && <p class="caption">Placeholder session, not yet captured from a real run.</p>}
+</section>
+
+<script>
+  import { mountHero, type Session } from '../scripts/hero-terminal';
+  import session from '../data/hero-session.json';
+
+  const root = document.querySelector<HTMLElement>('[data-hero]');
+  if (root && matchMedia('(prefers-reduced-motion: no-preference)').matches) mountHero(root, session as Session);
+</script>
+
+<style>
+  .hero-term {
+    container-type: inline-size;
+    min-width: 0;
+  }
+
+  .screen {
+    --screen-pad: 12px;
+    position: relative;
+    height: calc(24 * 1.45em + var(--screen-pad));
+    margin-top: var(--screen-pad);
+    overflow: auto;
+    padding: 0 var(--screen-pad) var(--screen-pad);
+    font-size: clamp(13px, (100cqi - 2 * var(--mat-pad) - 2 * var(--screen-pad)) / 33.8, 16px);
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+  }
+
+  .screen:focus-visible {
+    outline-offset: -2px;
+  }
+
+  pre {
+    width: max-content;
+    min-width: 100%;
+    margin: 0;
+    font: inherit;
+  }
+
+  code {
+    font: inherit;
+  }
+
+  .hero-term[data-playing] pre[data-transcript] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .who,
+  .ok {
+    color: var(--term-green);
+  }
+
+  .info {
+    color: var(--term-blue);
+  }
+
+  .dim,
+  .wait {
+    color: var(--ink-muted);
+  }
+
+  .cursor::after {
+    content: '';
+    display: inline-block;
+    width: 0.6em;
+    height: 1.15em;
+    vertical-align: -0.2em;
+    background: var(--ink-muted);
+  }
+
+  .tool {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 2rem;
+    margin: 0;
+    padding: 0 0.6rem;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-muted);
+    font: inherit;
+    font-size: 0.85rem;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .tool[hidden] {
+    display: none;
+  }
+
+  .tool:hover {
+    color: var(--ink);
+  }
+
+  .tool:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .tool[aria-pressed='true'] {
+    background: var(--rule);
+    color: var(--link);
+  }
+
+  .tool svg {
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .caption {
+    margin: 0.75rem 0 0;
+  }
+
+  @media (max-width: 479px) {
+    .word {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+
+  @media (min-width: 600px) {
+    .screen {
+      --screen-pad: 16px;
+    }
+  }
+</style>

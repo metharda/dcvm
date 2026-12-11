@@ -3,6 +3,7 @@ import Landing from '../layouts/Landing.astro';
 import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
 import InstallBlock from '../components/InstallBlock.astro';
+import HeroTerminal from '../components/HeroTerminal.astro';
 import site from '../data/site.json';
 
 const base = import.meta.env.BASE_URL;
@@ -32,7 +33,7 @@ const sections = [
           <a href={site.repo}>View on GitHub</a>
         </p>
       </div>
-      <div class="hero-terminal" data-slot="hero-terminal"></div>
+      <HeroTerminal />
     </div>
     {sections.map(({ id, label }) => <section id={id} class="band" aria-label={label} />)}
   </main>

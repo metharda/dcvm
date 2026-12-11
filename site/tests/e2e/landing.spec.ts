@@ -19,7 +19,7 @@ test('copy button puts exactly the install command on the clipboard', async ({ p
   const button = page.getByRole('button', { name: /copy the install command/i }).first();
   await button.click();
   await expect(button).toHaveAttribute('data-copied', '');
-  await expect(page.locator('[aria-live="polite"]').first()).toHaveText('Copied');
+  await expect(page.locator('.copy', { has: button }).locator('[aria-live="polite"]')).toHaveText('Copied');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(site.install);
 });
 

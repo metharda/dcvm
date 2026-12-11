@@ -1,0 +1,90 @@
+---
+interface Props {
+  title: string;
+}
+
+const { title } = Astro.props;
+---
+
+<div class="mat">
+  <div class="window">
+    <div class="bar">
+      <span class="lights" aria-hidden="true"><span></span><span></span><span></span></span>
+      <span class="title">{title}</span>
+      <span class="tools"><slot name="bar" /></span>
+    </div>
+    <div class="body"><slot /></div>
+  </div>
+</div>
+
+<style>
+  .mat {
+    --mat-pad: 16px;
+    padding: var(--mat-pad);
+    background: var(--mat);
+  }
+
+  .window {
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--surface);
+  }
+
+  .bar {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 2.5rem;
+    padding: 0.25rem 0.5rem 0.25rem 0.9rem;
+  }
+
+  .lights {
+    display: flex;
+    gap: 7px;
+  }
+
+  .lights span {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--term-red);
+  }
+
+  .lights span:nth-child(2) {
+    background: var(--term-yellow);
+  }
+
+  .lights span:nth-child(3) {
+    background: var(--term-green);
+  }
+
+  .title {
+    color: var(--ink-muted);
+    font-size: 0.85rem;
+    white-space: nowrap;
+  }
+
+  .tools {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.25rem;
+  }
+
+  .body {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--ink);
+  }
+
+  @media (min-width: 600px) {
+    .mat {
+      --mat-pad: 24px;
+    }
+
+    .body {
+      font-size: 1rem;
+    }
+  }
+</style>

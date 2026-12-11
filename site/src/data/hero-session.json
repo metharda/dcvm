@@ -1,0 +1,44 @@
+{
+  "placeholder": true,
+  "title": "agent@lab",
+  "prompt": "agent@lab$ ",
+  "steps": [
+    { "cmd": "dcvm create vm1 --ttl 2h --wait --json | jq", "out": [] },
+    {
+      "wait": "waiting for SSH (54 s, shortened)",
+      "out": [
+        "{",
+        "  \"api\": 1,",
+        "  \"name\": \"vm1\",",
+        "  \"state\": \"running\",",
+        "  \"ip\": \"10.10.10.23\",",
+        "  \"user\": \"ubuntu\",",
+        "  \"expires\": 1797006000,",
+        "  \"egress\": \"open\",",
+        "  \"ready\": true,",
+        "  \"display_password\": null,",
+        "  \"created\": true",
+        "}"
+      ]
+    },
+    { "cmd": "dcvm cp ./project vm1:/home/ubuntu/project", "out": [] },
+    {
+      "cmd": "dcvm exec vm1 -- 'cd project && make test'",
+      "out": ["python3 -m pytest -q", "........................                    [100%]", "24 passed in 0.61s"]
+    },
+    { "cmd": "echo $?", "out": ["0"] },
+    {
+      "cmd": "dcvm delete vm1 --yes",
+      "out": [
+        "",
+        "Deleting vm1",
+        "",
+        "  ✓ Stopped         shut down",
+        "  ✓ DHCP lease      released (10.10.10.23)",
+        "  ✓ Disk and files  /srv/datacenter/vms/vm1",
+        "",
+        "✓ vm1 deleted  No DHCP leases found, no VM or disk left"
+      ]
+    }
+  ]
+}
