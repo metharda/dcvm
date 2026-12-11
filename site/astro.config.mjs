@@ -5,6 +5,14 @@ import starlightLlmsTxt from 'starlight-llms-txt';
 import mermaid from 'astro-mermaid';
 import { manifest, external } from './scripts/docs-manifest.mjs';
 
+const fixtures = process.env.DCVM_SITE_FIXTURES === '1' && {
+  name: 'dcvm-test-fixtures',
+  hooks: {
+    'astro:config:setup': ({ injectRoute }) =>
+      injectRoute({ pattern: '/test-fixtures/recordings', entrypoint: './tests/fixtures/recordings-page.astro' }),
+  },
+};
+
 const toItem = (e) => ({ label: e.label, slug: `docs/${e.slug}` });
 const inGroup = (g) => manifest.filter((e) => e.group === g && !e.subgroup);
 const subgroup = (g) => manifest.filter((e) => e.group === g && e.subgroup);
@@ -56,5 +64,6 @@ export default defineConfig({
       sidebar,
       plugins: [starlightLinksValidator(), starlightLlmsTxt()],
     }),
+    fixtures,
   ],
 });

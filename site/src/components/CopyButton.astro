@@ -2,13 +2,14 @@
 interface Props {
   text: string;
   label: string;
+  compact?: boolean;
 }
 
-const { text, label } = Astro.props;
+const { text, label, compact = false } = Astro.props;
 ---
 
 <span class="copy">
-  <button type="button" class="copy-button" aria-label={label} data-copy={text} hidden>
+  <button type="button" class:list={['copy-button', { compact }]} aria-label={label} data-copy={text} hidden>
     <span class="stack" aria-hidden="true">
       <svg class="icon icon-copy" viewBox="0 0 16 16" width="16" height="16">
         <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
@@ -94,6 +95,14 @@ const { text, label } = Astro.props;
 
   .copy-button[data-copied] {
     color: var(--link);
+  }
+
+  .compact {
+    padding-inline: 0.85rem;
+  }
+
+  .compact:not([data-failed]) .words {
+    display: none;
   }
 
   @media (max-width: 479px) {

@@ -4,11 +4,11 @@ import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
 import InstallBlock from '../components/InstallBlock.astro';
 import HeroTerminal from '../components/HeroTerminal.astro';
+import UseCaseTabs from '../components/UseCaseTabs.astro';
 import site from '../data/site.json';
 
 const base = import.meta.env.BASE_URL;
 const sections = [
-  { id: 'uses', label: "What it's for" },
   { id: 'agents', label: 'Built for agents' },
   { id: 'how', label: 'How it works' },
   { id: 'compare', label: 'How it compares' },
@@ -35,6 +35,12 @@ const sections = [
       </div>
       <HeroTerminal />
     </div>
+    <section id="uses" class="band" aria-labelledby="uses-title">
+      <div class="wrap">
+        <h2 id="uses-title">What it's for</h2>
+        <UseCaseTabs />
+      </div>
+    </section>
     {sections.map(({ id, label }) => <section id={id} class="band" aria-label={label} />)}
   </main>
   <Footer />
@@ -88,6 +94,10 @@ const sections = [
   .band {
     border-top: 1px solid var(--rule);
     padding-block: 4.5rem;
+  }
+
+  .band h2 {
+    margin: 0 0 2rem;
   }
 
   .band:empty {
