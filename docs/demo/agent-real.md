@@ -70,11 +70,13 @@ vhs docs/demo/agent-real.tape     # writes docs/demo/agent-real-raw.mp4
 ssh agent@node4 dcvm list --json  # [] afterwards; else: ssh agent@node4 dcvm delete <vm> --yes
 ```
 
-The tape types the task, waits up to 45 minutes for dcvm's own delete output
-on screen (`✓ <vm> deleted`, or `"deleted":true` with `--json`), and keeps
-2 minutes after it for the agent's summary. A take where the agent didn't run
-the tests in a VM, didn't clean up, or a denied command left it stuck, is
-discarded.
+The tape types the task, waits up to 45 minutes for the word "deleted" on
+screen, and keeps 5 minutes after it; the edit trims the tail. The match is
+broad because Claude Code folds long command output, so dcvm's own delete line
+may never be visible, and a wait that runs out loses the whole take. If the
+word came from the agent's prose before the delete ran, the take ends too
+early: record it again. A take where the agent didn't run the tests in a VM,
+didn't clean up, or a denied command left it stuck, is discarded.
 
 The allow rule `Bash(ssh agent@node4 dcvm:*)` matches only the unquoted form
 `ssh agent@node4 dcvm ...`. If the agent quotes the remote command

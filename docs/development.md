@@ -250,10 +250,12 @@ none.
 host: it adds the accounts `agent`, `alice` and `bob`, makes them dcvm users,
 and leaves their VMs behind. It deletes a VM only when it belongs to the
 tape's own user, and stops (asking you to remove or rename it) when a VM of
-that name belongs to someone else, or when the home folder holds another
-`project`. The `users` tape replaces `/etc/dcvm/limits.conf` with small
+that name belongs to someone else, or when the home folder already holds a
+different `project` or `capture-hero.sh` (for example after the script changed
+in a newer checkout). The `users` tape replaces `/etc/dcvm/limits.conf` with small
 quotas; `prepare.sh cleanup` puts back the file that was there (or removes it
-if there was none). The workflow runs it after the last tape.
+if there was none). The workflow runs it after the recording step, even when a
+tape failed.
 
 The same tapes work against any dcvm host you can SSH into as root, such as a
 nested test host: copy the checkout to `/root/dcvm-src` there (or set
