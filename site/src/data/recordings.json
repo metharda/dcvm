@@ -104,7 +104,7 @@
     "blurb": "Claude Code on a laptop gets a plain task: run this project’s tests in a fresh Debian VM on another machine, then clean up. It logs in over SSH as a user in the `dcvm` group and runs the same commands a person would.",
     "commands": [
       "scp -r ./project agent@host:project",
-      "ssh agent@host dcvm create ci1 -o 1 --ttl 2h --wait --json -p pass-word",
+      "ssh agent@host dcvm create ci1 -o 1 --ttl 2h --wait --json",
       "ssh agent@host dcvm cp project ci1:project",
       "ssh agent@host dcvm exec ci1 -- \"'cd project && make test'\"",
       "ssh agent@host dcvm delete ci1 --yes"
