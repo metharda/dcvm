@@ -1,9 +1,55 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import starlightLinksValidator from 'starlight-links-validator';
+import starlightLlmsTxt from 'starlight-llms-txt';
+import mermaid from 'astro-mermaid';
+import { manifest, external } from './scripts/docs-manifest.mjs';
+
+const toItem = (e) => ({ label: e.label, slug: `docs/${e.slug}` });
+const inGroup = (g) => manifest.filter((e) => e.group === g && !e.subgroup);
+const subgroup = (g) => manifest.filter((e) => e.group === g && e.subgroup);
+
+const sidebar = ['Start', 'Guides', 'Reference', 'Project'].map((group) => {
+  const items = inGroup(group).map(toItem);
+  if (group === 'Start') {
+    items.push({ label: 'Examples', items: subgroup('Start').map(toItem) });
+  }
+  if (group === 'Project') {
+    items.push(...external.filter((e) => e.group === group).map(({ label, link }) => ({ label, link })));
+  }
+  return { label: group, items };
+});
 
 export default defineConfig({
   site: 'https://metharda.github.io',
   base: '/dcvm',
   trailingSlash: 'always',
-  integrations: [starlight({ title: 'dcvm' })],
+  redirects: { '/docs': '/dcvm/docs/installation/' },
+  integrations: [
+    mermaid({
+      theme: 'dark',
+      mermaidConfig: {
+        themeVariables: {
+          background: '#181825',
+          primaryColor: '#1E1E2E',
+          primaryTextColor: '#CDD6F4',
+          primaryBorderColor: '#0E7490',
+          lineColor: '#A6ADC8',
+          secondaryColor: '#1E1E2E',
+          tertiaryColor: '#181825',
+          fontFamily: "'Atkinson Hyperlegible Next Variable', system-ui, sans-serif",
+        },
+      },
+    }),
+    starlight({
+      title: 'dcvm',
+      description: 'Disposable VMs for AI agents, from one command.',
+      social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/metharda/dcvm' }],
+      customCss: ['./src/styles/tokens.css', './src/styles/starlight.css'],
+      expressiveCode: { themes: ['catppuccin-mocha'] },
+      components: { SiteTitle: './src/components/starlight/SiteTitle.astro' },
+      sidebar,
+      plugins: [starlightLinksValidator(), starlightLlmsTxt()],
+    }),
+  ],
 });

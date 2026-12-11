@@ -1,0 +1,41 @@
+:root {
+  --sl-color-bg: var(--page);
+  --sl-color-bg-nav: var(--page);
+  --sl-color-bg-sidebar: var(--page);
+  --sl-color-bg-inline-code: var(--surface);
+  --sl-color-text: var(--ink);
+  --sl-color-text-accent: var(--link);
+  --sl-color-white: var(--ink);
+  --sl-color-gray-1: var(--ink);
+  --sl-color-gray-2: var(--ink-muted);
+  --sl-color-gray-3: var(--ink-muted);
+  --sl-color-gray-4: var(--chart-gray);
+  --sl-color-gray-5: var(--rule);
+  --sl-color-gray-6: var(--surface);
+  --sl-color-black: var(--page);
+  --sl-color-hairline: var(--rule);
+  --sl-color-hairline-light: var(--rule);
+  --sl-color-hairline-shade: var(--rule);
+  --sl-color-accent-low: #0b3a47;
+  --sl-color-accent: var(--mat);
+  --sl-color-accent-high: var(--link);
+  --sl-font: var(--font-text);
+  --sl-font-mono: var(--font-mono);
+  --sl-text-body: 1.125rem;
+  --sl-line-height: 1.6;
+  --sl-content-width: 68ch;
+}
+
+starlight-theme-select,
+starlight-theme-select + * {
+  display: none;
+}
+
+.sl-markdown-content :not(pre) > code {
+  font-family: var(--sl-font-mono);
+}
+
+.mermaid {
+  margin-block: 1.5rem;
+  overflow-x: auto;
+}
