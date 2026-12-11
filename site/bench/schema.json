@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "dcvm benchmark results",
+  "type": "object",
+  "required": ["schema", "placeholder", "date", "host", "tools"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "placeholder": { "type": "boolean" },
+    "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "host": {
+      "type": "object",
+      "required": ["name", "cpu", "ram_gb", "disk", "os", "kernel"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/text" },
+        "cpu": { "$ref": "#/$defs/text" },
+        "ram_gb": { "$ref": "#/$defs/amount" },
+        "disk": { "$ref": "#/$defs/text" },
+        "os": { "$ref": "#/$defs/text" },
+        "kernel": { "$ref": "#/$defs/text" }
+      }
+    },
+    "libvirtd_mem_mb": { "$ref": "#/$defs/amount" },
+    "tools": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/tool" } }
+  },
+  "$defs": {
+    "text": { "type": ["string", "null"] },
+    "amount": { "type": ["number", "null"], "minimum": 0 },
+    "seconds": { "type": "number", "minimum": 0 },
+    "tool": {
+      "type": "object",
+      "required": ["id", "name", "version", "kind", "image", "runs", "extra_disk_mb", "idle_mem_mb", "loop_lines", "loop_script"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "enum": ["dcvm", "multipass", "vagrant", "virt-install", "docker"] },
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "$ref": "#/$defs/text" },
+        "kind": { "enum": ["vm", "container"] },
+        "image": { "type": "string", "minLength": 1 },
+        "runs": { "type": "array", "items": { "$ref": "#/$defs/run" } },
+        "extra_disk_mb": { "$ref": "#/$defs/amount" },
+        "idle_mem_mb": { "$ref": "#/$defs/amount" },
+        "loop_lines": { "type": "integer", "minimum": 1 },
+        "loop_script": { "type": "string", "minLength": 1 }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["ok", "usable_s", "create_s", "delete_s"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": { "type": "boolean" },
+        "usable_s": { "$ref": "#/$defs/amount" },
+        "create_s": { "$ref": "#/$defs/amount" },
+        "delete_s": { "$ref": "#/$defs/amount" }
+      },
+      "if": { "properties": { "ok": { "const": true } } },
+      "then": {
+        "properties": {
+          "usable_s": { "$ref": "#/$defs/seconds" },
+          "create_s": { "$ref": "#/$defs/seconds" },
+          "delete_s": { "$ref": "#/$defs/seconds" }
+        }
+      }
+    }
+  }
+}

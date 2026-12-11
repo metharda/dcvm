@@ -1,0 +1,231 @@
+{
+  "schema": 1,
+  "placeholder": false,
+  "date": "2026-12-20",
+  "host": {
+    "name": "node3",
+    "cpu": "Intel(R) Core(TM) i5-3470 CPU @ 3.20GHz",
+    "ram_gb": 15.5,
+    "disk": "HDD, ST1000DM003 (931.5G)",
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "kernel": "6.12.57+deb13-amd64"
+  },
+  "libvirtd_mem_mb": 38.2,
+  "tools": [
+    {
+      "id": "dcvm",
+      "name": "dcvm",
+      "version": "1.0.0",
+      "kind": "vm",
+      "image": "ubuntu-24.04-server-cloudimg-amd64.img (dcvm -o 4)",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 38.4,
+          "create_s": 4.1,
+          "delete_s": 1.9
+        },
+        {
+          "ok": true,
+          "usable_s": 36.9,
+          "create_s": 3.9,
+          "delete_s": 2.1
+        },
+        {
+          "ok": true,
+          "usable_s": 41.2,
+          "create_s": 4.4,
+          "delete_s": 1.8
+        },
+        {
+          "ok": true,
+          "usable_s": 37.5,
+          "create_s": 4.0,
+          "delete_s": 2.0
+        },
+        {
+          "ok": true,
+          "usable_s": 39.0,
+          "create_s": 4.2,
+          "delete_s": 2.2
+        }
+      ],
+      "extra_disk_mb": 212.4,
+      "idle_mem_mb": 0,
+      "loop_lines": 5,
+      "loop_script": "# dcvm loop\n"
+    },
+    {
+      "id": "multipass",
+      "name": "Multipass",
+      "version": "1.16.1",
+      "kind": "vm",
+      "image": "multipass 24.04",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 61.0,
+          "create_s": 60.1,
+          "delete_s": 4.5
+        },
+        {
+          "ok": true,
+          "usable_s": 58.7,
+          "create_s": 57.9,
+          "delete_s": 4.8
+        },
+        {
+          "ok": false,
+          "usable_s": null,
+          "create_s": null,
+          "delete_s": 6.1
+        },
+        {
+          "ok": true,
+          "usable_s": 63.4,
+          "create_s": 62.8,
+          "delete_s": 4.6
+        },
+        {
+          "ok": true,
+          "usable_s": 60.2,
+          "create_s": 59.5,
+          "delete_s": 4.4
+        }
+      ],
+      "extra_disk_mb": 260.9,
+      "idle_mem_mb": 41.7,
+      "loop_lines": 5,
+      "loop_script": "# multipass loop\n"
+    },
+    {
+      "id": "vagrant",
+      "name": "Vagrant",
+      "version": "2.3.7, vagrant-libvirt 0.12.2",
+      "kind": "vm",
+      "image": "cloud-image/ubuntu-24.04 v20260926.0.0",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 72.3,
+          "create_s": 71.0,
+          "delete_s": 6.2
+        },
+        {
+          "ok": true,
+          "usable_s": 70.8,
+          "create_s": 69.6,
+          "delete_s": 5.9
+        },
+        {
+          "ok": true,
+          "usable_s": 75.1,
+          "create_s": 73.8,
+          "delete_s": 6.5
+        },
+        {
+          "ok": true,
+          "usable_s": 71.9,
+          "create_s": 70.5,
+          "delete_s": 6.1
+        },
+        {
+          "ok": true,
+          "usable_s": 73.4,
+          "create_s": 72.2,
+          "delete_s": 6.0
+        }
+      ],
+      "extra_disk_mb": 245.0,
+      "idle_mem_mb": 0,
+      "loop_lines": 7,
+      "loop_script": "# vagrant loop\n"
+    },
+    {
+      "id": "virt-install",
+      "name": "virt-install",
+      "version": "5.0.0, libvirt 11.3.0",
+      "kind": "vm",
+      "image": "noble-server-cloudimg-amd64.img",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 33.5,
+          "create_s": 2.8,
+          "delete_s": 0.9
+        },
+        {
+          "ok": true,
+          "usable_s": 35.2,
+          "create_s": 3.0,
+          "delete_s": 1.0
+        },
+        {
+          "ok": true,
+          "usable_s": 34.1,
+          "create_s": 2.7,
+          "delete_s": 0.8
+        },
+        {
+          "ok": true,
+          "usable_s": 32.9,
+          "create_s": 2.9,
+          "delete_s": 1.1
+        },
+        {
+          "ok": true,
+          "usable_s": 36.0,
+          "create_s": 3.1,
+          "delete_s": 0.9
+        }
+      ],
+      "extra_disk_mb": 198.3,
+      "idle_mem_mb": 0,
+      "loop_lines": 12,
+      "loop_script": "# virt-install loop\n"
+    },
+    {
+      "id": "docker",
+      "name": "Docker",
+      "version": "28.5.2",
+      "kind": "container",
+      "image": "ubuntu:24.04",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 0.9,
+          "create_s": 0.6,
+          "delete_s": 0.4
+        },
+        {
+          "ok": true,
+          "usable_s": 0.8,
+          "create_s": 0.5,
+          "delete_s": 0.4
+        },
+        {
+          "ok": true,
+          "usable_s": 1.0,
+          "create_s": 0.6,
+          "delete_s": 0.5
+        },
+        {
+          "ok": true,
+          "usable_s": 0.9,
+          "create_s": 0.6,
+          "delete_s": 0.4
+        },
+        {
+          "ok": true,
+          "usable_s": 0.8,
+          "create_s": 0.5,
+          "delete_s": 0.4
+        }
+      ],
+      "extra_disk_mb": 0.1,
+      "idle_mem_mb": 95.3,
+      "loop_lines": 1,
+      "loop_script": "# docker loop\n"
+    }
+  ]
+}

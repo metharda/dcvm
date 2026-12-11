@@ -11,6 +11,7 @@ const fixtures = process.env.DCVM_SITE_FIXTURES === '1' && {
     'astro:config:setup': ({ injectRoute }) => {
       injectRoute({ pattern: '/test-fixtures/recordings', entrypoint: './tests/fixtures/recordings-page.astro' });
       injectRoute({ pattern: '/test-fixtures/figures', entrypoint: './tests/fixtures/figures-page.astro' });
+      injectRoute({ pattern: '/test-fixtures/charts', entrypoint: './tests/fixtures/charts-page.astro' });
     },
   },
 };

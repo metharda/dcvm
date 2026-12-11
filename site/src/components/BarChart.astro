@@ -1,0 +1,365 @@
+---
+import type { Metric, Row } from '../lib/bench';
+import { formatTick, formatValue, niceMax, ticks } from '../lib/chart';
+
+interface Props {
+  title: string;
+  metric: Metric;
+  unit: string;
+  rows: Row[];
+  id?: string;
+}
+
+const { title, metric, unit, rows, id = `chart-${metric}` } = Astro.props;
+const measured = rows.some((r) => r.totalRuns > 0);
+const top = niceMax(Math.max(0, ...rows.map((r) => r.max ?? 0)));
+const axis = ticks(top);
+const pct = (v: number) => `${+((v / top) * 100).toFixed(3)}%`;
+const label = (v: number) => `${formatValue(v)} ${unit}`;
+const partial = (r: Row) => r.okRuns < r.totalRuns;
+const runsNote = (r: Row) => `${r.okRuns} of ${r.totalRuns} runs succeeded`;
+const describe = (r: Row) =>
+  r.median === null ? `${r.name}, no successful run` : `${r.name}, median ${label(r.median)}${partial(r) ? `, ${runsNote(r)}` : ''}`;
+---
+
+<figure class="chart" id={id} data-chart data-metric={metric} aria-labelledby={`${id}-title`}>
+  <h3 id={`${id}-title`}>{title}</h3>
+  {
+    measured ? (
+      <>
+        <div class="plot" style={`--rows: ${rows.length}`}>
+          <svg class="grid" aria-hidden="true">
+            {axis.map((t) => (
+              <line x1={pct(t)} x2={pct(t)} y1="0" y2="100%" />
+            ))}
+          </svg>
+          {rows.map((r, i) => (
+            <div
+              class="row"
+              style={`grid-row: ${i + 1}`}
+              data-bar={r.id}
+              tabindex="0"
+              role="img"
+              aria-label={describe(r)}
+              aria-describedby={`${id}-tip-${r.id}`}
+            >
+              <span class="name">{r.name}</span>
+              <div class="track">
+                {r.median !== null && (
+                  <svg width="100%" height="24" aria-hidden="true">
+                    <rect class="bar" x="0" y="1" width={pct(r.median)} height="22" rx="4" />
+                    {r.median / top > 0.03 && <rect class="bar" x="0" y="1" width="4" height="22" />}
+                    {r.max! > r.min! && (
+                      <g class="whisker">
+                        <line class="halo" x1={pct(r.min!)} x2={pct(r.max!)} y1="12" y2="12" />
+                        <line class="halo" x1={pct(r.min!)} x2={pct(r.min!)} y1="7" y2="17" />
+                        <line class="halo" x1={pct(r.max!)} x2={pct(r.max!)} y1="7" y2="17" />
+                        <line x1={pct(r.min!)} x2={pct(r.max!)} y1="12" y2="12" />
+                        <line x1={pct(r.min!)} x2={pct(r.min!)} y1="7" y2="17" />
+                        <line x1={pct(r.max!)} x2={pct(r.max!)} y1="7" y2="17" />
+                      </g>
+                    )}
+                    <text x={pct(r.max!)} dx="8" y="12">
+                      {label(r.median)}
+                    </text>
+                  </svg>
+                )}
+                {partial(r) && <span class="note">{runsNote(r)}</span>}
+                <div class="tip" id={`${id}-tip-${r.id}`} role="tooltip">
+                  {r.median === null ? <strong>No successful run</strong> : <strong>{label(r.median)} median</strong>}
+                  <span class="tip-name">{r.name}</span>
+                  <ol>
+                    {r.runs.map((v, n) => (
+                      <li>
+                        <span>Run {n + 1}</span>
+                        <span>{v === null ? 'failed' : label(v)}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              </div>
+            </div>
+          ))}
+          <div class="axis" style={`grid-row: ${rows.length + 1}`} aria-hidden="true">
+            {axis.map((t) => (
+              <span style={`left: ${pct(t)}`}>{formatTick(t)}</span>
+            ))}
+          </div>
+        </div>
+        <button type="button" class="toggle" aria-expanded="false" aria-controls={`${id}-table`}>
+          Show as table
+        </button>
+        <div class="table" id={`${id}-table`} hidden>
+          <table>
+            <caption>{title}</caption>
+            <thead>
+              <tr>
+                <th scope="col">Tool</th>
+                <th scope="col">Median ({unit})</th>
+                <th scope="col">Min ({unit})</th>
+                <th scope="col">Max ({unit})</th>
+                <th scope="col">Runs succeeded</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr data-row={r.id}>
+                  <th scope="row">{r.name}</th>
+                  <td>{r.median === null ? 'failed' : formatValue(r.median)}</td>
+                  <td>{r.min === null ? 'failed' : formatValue(r.min)}</td>
+                  <td>{r.max === null ? 'failed' : formatValue(r.max)}</td>
+                  <td>
+                    {r.okRuns} of {r.totalRuns}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>
+    ) : (
+      <p class="caption">Not measured yet.</p>
+    )
+  }
+</figure>
+
+<script>
+  import '../scripts/chart.ts';
+</script>
+
+<style>
+  .chart {
+    min-width: 0;
+    margin: 0;
+    padding: 1rem 1rem 0.75rem;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: var(--surface);
+  }
+
+  @media (min-width: 480px) {
+    .chart {
+      padding: 1.25rem 1.5rem 1rem;
+    }
+  }
+
+  h3 {
+    margin: 0 0 1.25rem;
+    font-size: 1.125rem;
+    line-height: 1.3;
+  }
+
+  .plot {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) 4.75rem;
+    position: relative;
+    column-gap: 0.75rem;
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .grid {
+    position: absolute;
+    inset: 0;
+    grid-column: 2 / 3;
+    grid-row: 1 / span var(--rows);
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    stroke: var(--rule);
+    stroke-width: 1;
+  }
+
+  .row {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: start;
+    min-height: 24px;
+    border-radius: 4px;
+    outline-offset: 2px;
+  }
+
+  .name {
+    justify-self: end;
+    text-align: right;
+    line-height: 24px;
+  }
+
+  .track {
+    position: relative;
+    grid-column: 2;
+  }
+
+  .track svg {
+    display: block;
+    overflow: visible;
+  }
+
+  .bar {
+    fill: var(--chart-gray);
+    transition: filter 0.15s;
+  }
+
+  [data-bar='dcvm'] .bar {
+    fill: var(--chart-accent);
+  }
+
+  .row:hover .bar,
+  .row:focus .bar {
+    filter: brightness(1.18);
+  }
+
+  .whisker line {
+    stroke: var(--ink);
+    stroke-width: 1.5;
+    stroke-linecap: round;
+  }
+
+  .whisker .halo {
+    stroke: var(--surface);
+    stroke-width: 4;
+  }
+
+  text {
+    fill: var(--ink);
+    font-family: var(--font-text);
+    font-size: 14px;
+    dominant-baseline: central;
+  }
+
+  .note {
+    display: block;
+    padding-block: 0.15rem 0.35rem;
+    color: var(--ink-muted);
+    font-size: 0.8125rem;
+    line-height: 1.3;
+  }
+
+  .tip {
+    display: none;
+    position: absolute;
+    top: calc(100% + 2px);
+    left: 0;
+    z-index: 2;
+    min-width: 10.5rem;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    background: var(--page);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 0.35);
+    line-height: 1.35;
+  }
+
+  .row:is(:hover, :focus):not([data-dismissed]) .tip {
+    display: block;
+  }
+
+  .tip strong {
+    display: block;
+    font-size: 0.9375rem;
+  }
+
+  .tip-name {
+    display: block;
+    color: var(--ink-muted);
+  }
+
+  .tip ol {
+    margin: 0.4rem 0 0;
+    padding: 0.4rem 0 0;
+    border-top: 1px solid var(--rule);
+    list-style: none;
+  }
+
+  .tip li {
+    display: flex;
+    justify-content: space-between;
+    gap: 1.25rem;
+    max-width: none;
+  }
+
+  .tip li span:first-child {
+    color: var(--ink-muted);
+  }
+
+  .axis {
+    position: relative;
+    grid-column: 2;
+    height: 1.5rem;
+    margin-top: 0.25rem;
+    color: var(--ink-muted);
+    font-size: 0.8125rem;
+  }
+
+  .axis span {
+    position: absolute;
+    top: 0;
+    transform: translateX(-50%);
+  }
+
+  .toggle {
+    margin-top: 0.75rem;
+    padding: 0.35rem 0;
+    border: 0;
+    background: none;
+    color: var(--link);
+    font: inherit;
+    font-size: 0.9375rem;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
+
+  .table {
+    margin-top: 0.5rem;
+    overflow-x: auto;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+  }
+
+  caption {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  th,
+  td {
+    padding: 0.45rem 0 0.45rem 0.5rem;
+    text-align: right;
+  }
+
+  th:first-child {
+    padding-left: 0;
+    text-align: left;
+  }
+
+  thead th {
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink-muted);
+    font-size: 0.8125rem;
+    vertical-align: bottom;
+  }
+
+  tbody tr + tr > * {
+    border-top: 1px solid var(--rule);
+  }
+
+  tbody th {
+    font-weight: 400;
+  }
+
+  .caption {
+    margin: 0;
+  }
+</style>

@@ -1,0 +1,43 @@
+---
+import Landing from '../../src/layouts/Landing.astro';
+import BarChart from '../../src/components/BarChart.astro';
+import { loadLatestResults, metricRows, type Results } from '../../src/lib/bench';
+import sample from './bench/sample.json';
+
+const results = sample as Results;
+const failed: Results = structuredClone(results);
+const tool = failed.tools.find((t) => t.id === 'virt-install')!;
+tool.runs = tool.runs.map((r) => ({ ...r, ok: false, usable_s: null }));
+const placeholder = loadLatestResults('bench/results');
+---
+
+<Landing title="Chart fixtures">
+  <main class="wrap">
+    <h1>Chart fixtures</h1>
+    <section id="sample" aria-labelledby="sample-title">
+      <h2 id="sample-title">Sample results</h2>
+      <BarChart title="Time to a usable VM" metric="usable_s" unit="s" rows={metricRows(results, 'usable_s')} />
+      <BarChart title="Create command returns" metric="create_s" unit="s" rows={metricRows(results, 'create_s')} />
+      <BarChart title="Delete" metric="delete_s" unit="s" rows={metricRows(results, 'delete_s')} />
+      <BarChart title="Extra disk per VM" metric="extra_disk_mb" unit="MB" rows={metricRows(results, 'extra_disk_mb')} />
+    </section>
+    <section id="edge" aria-labelledby="edge-title">
+      <h2 id="edge-title">Edge cases</h2>
+      <BarChart id="chart-failed" title="Every virt-install run failed" metric="usable_s" unit="s" rows={metricRows(failed, 'usable_s')} />
+      <BarChart id="chart-placeholder" title="Placeholder results" metric="usable_s" unit="s" rows={metricRows(placeholder, 'usable_s')} />
+    </section>
+  </main>
+</Landing>
+
+<style>
+  section {
+    display: grid;
+    gap: 2rem;
+    max-width: 44rem;
+    margin-block: 3rem;
+  }
+
+  h2 {
+    margin: 0;
+  }
+</style>
