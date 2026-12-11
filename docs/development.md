@@ -246,11 +246,20 @@ off camera, with `su -`. VHS types into a terminal, where `dcvm create` asks
 questions, so the users' tapes pass `-f`; an agent without a terminal needs
 none.
 
+`prepare.sh` is meant for throwaway hosts, a GitHub runner or a nested test
+host: it adds the accounts `agent`, `alice` and `bob`, makes them dcvm users,
+and leaves their VMs behind. It deletes a VM only when it belongs to the
+tape's own user, and stops (asking you to remove or rename it) when a VM of
+that name belongs to someone else, or when the home folder holds another
+`project`. The `users` tape replaces `/etc/dcvm/limits.conf` with small
+quotas; `prepare.sh cleanup` puts back the file that was there (or removes it
+if there was none). The workflow runs it after the last tape.
+
 The same tapes work against any dcvm host you can SSH into as root, such as a
 nested test host: copy the checkout to `/root/dcvm-src` there (or set
 `DCVM_SRC` for `prepare.sh`), write a VM password to `/root/.demo-pass`
-(mode 600), run `prepare.sh <tape>` as root before each tape, put the key in
-`./key` and run
+(mode 600), run `prepare.sh <tape>` as root before each tape and
+`prepare.sh cleanup` after the last, put the key in `./key` and run
 `docker run --rm --network host -e LAB_HOST=<host> -v "$PWD":/vhs -w /vhs <vhs image with openssh-client> docs/demo/hero.tape`.
 
 **Check every GIF** before committing it: look at the last frame and a
@@ -291,7 +300,8 @@ It runs the agent loop without a terminal, as an agent does (`create` with
 `delete`), keeps each command's output as a terminal shows it, and turns the
 longest silence of `create` and `wait` into a line such as
 `waiting for SSH (54 s, shortened)`. It stops without printing anything when
-a step fails or the VM password shows in the output. Copy the result to
+a step fails or is missing, or when the VM password (from `DCVM_PASSWORD`,
+`~/.demo-pass` or `/root/.demo-pass`) shows anywhere in the raw output. Copy the result to
 `site/src/data/hero-session.json` and run `npm run og` in `site/`.
 `capture-hero.sh --build <folder>` prints the JSON of a capture already made;
 the unit tests use it.
