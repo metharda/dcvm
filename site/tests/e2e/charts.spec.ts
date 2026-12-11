@@ -98,6 +98,17 @@ test('"Show as table" reveals a table with the same medians', async ({ page }) =
   }
 });
 
+test('with JavaScript the tables are hidden by the stylesheet, not by chart.ts, so nothing shifts', async ({ page }) => {
+  await page.route('**/test-fixtures/charts/', async (route) => {
+    const response = await route.fetch();
+    const html = (await response.text()).replace(/<script type="module">[^<]*\[data-chart\] \.toggle[\s\S]*?<\/script>/, '');
+    expect(html).not.toContain('[data-chart] .toggle');
+    await route.fulfill({ response, body: html });
+  });
+  await page.goto(FIXTURE);
+  for (const metric of metrics) await expect(chart(page, `chart-${metric}`).locator('.table')).toBeHidden();
+});
+
 test.describe('without JavaScript', () => {
   test.use({ javaScriptEnabled: false });
 

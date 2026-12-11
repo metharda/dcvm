@@ -29,6 +29,14 @@ function paint(text: string): Part[] {
 ---
 
 <section class="hero-term" data-hero aria-label="Recorded session: an agent creates a VM, runs its tests in it and deletes it">
+  <!-- keeps the static transcript from painting before the typing starts; shown again if the script never runs -->
+  <script is:inline>
+    ((root) => {
+      if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return;
+      root.dataset.pending = '';
+      document.addEventListener('DOMContentLoaded', () => delete root.dataset.pending);
+    })(document.currentScript.parentElement);
+  </script>
   <TerminalFrame title={session.title}>
     <Fragment slot="bar">
       <button type="button" class="tool" data-pause aria-pressed="false" hidden>
@@ -42,7 +50,7 @@ function paint(text: string): Part[] {
         <span class="word">Replay</span>
       </button>
     </Fragment>
-    <div class="screen" tabindex="0">
+    <div class="screen" tabindex="0" role="region" aria-label="Transcript">
       <pre data-transcript translate="no"><code>{rows.map((row) => <span data-row class={row.kind}>{row.kind === 'cmd' ? <Fragment><span class="who">{who}</span>{sign}<span data-cmd>{row.text}</span></Fragment> : row.kind === 'wait' ? row.text : paint(row.text).map((p) => (p.tone ? <span class={p.tone}>{p.text}</span> : p.text))}{'\n'}</span>)}<span data-row><span class="who">{who}</span>{sign}<span data-cmd class="cursor"></span></span></code></pre>
     </div>
   </TerminalFrame>
@@ -88,6 +96,10 @@ function paint(text: string): Part[] {
 
   code {
     font: inherit;
+  }
+
+  .hero-term[data-pending]:not([data-playing]) pre[data-transcript] {
+    visibility: hidden;
   }
 
   .hero-term[data-playing] pre[data-transcript] {

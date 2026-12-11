@@ -3,16 +3,16 @@ import Figure from './Figure.astro';
 import Diagram from './Diagram.astro';
 import Node from './Node.astro';
 
-const title = "Owners can't reach each other";
+const title = 'Owners can’t reach each other';
 const desc =
-  "Three VMs on the bridge virbr-dc, 10.10.10.0/24, where the host is 10.10.10.1. vm1 is agent's VM; db and web are alice's. db and web reach each other: they have the same owner. vm1 and db are blocked from each other in both directions, not even ARP gets through. web is shared with dcvm share, so vm1 may connect to it as well; web only replies to those connections and can't open its own to vm1.";
+  'Three VMs on the bridge virbr-dc, 10.10.10.0/24, where the host is 10.10.10.1. vm1 is agent’s VM; db and web are alice’s. db and web reach each other: they have the same owner. vm1 and db are blocked from each other in both directions, not even ARP gets through. web is shared with dcvm share, so vm1 may connect to it as well; web only replies to those connections and can’t open its own to vm1.';
 const w = 'fig-iso-wide';
 const n = 'fig-iso-narrow';
 const head = (id: string, h: string) => `url(#${id}-${h})`;
 const vms = [
-  { name: 'vm1', who: "agent's VM" },
-  { name: 'db', who: "alice's VM" },
-  { name: 'web', who: "alice's VM, shared" },
+  { name: 'vm1', who: 'agent’s VM' },
+  { name: 'db', who: 'alice’s VM' },
+  { name: 'web', who: 'alice’s VM, shared' },
 ];
 ---
 
@@ -38,7 +38,7 @@ const vms = [
     <text class="s" x="598" y="140" text-anchor="middle">same owner</text>
     <path class="wire ok" d="M124 188V228H756V191" marker-end={head(w, 'ok')} />
     <text class="s" x="440" y="256" text-anchor="middle">
-      web is shared (<tspan class="ms">dcvm share</tspan>): every owner's VMs may connect to it
+      web is shared (<tspan class="ms">dcvm share</tspan>): every owner’s VMs may connect to it
     </text>
   </Diagram>
   <Diagram id={n} v="narrow" width={340} height={500} title={title} desc={desc}>
@@ -61,10 +61,10 @@ const vms = [
     <text class="s" x="132" y="321">same owner</text>
     <path class="wire ok" d="M260 124H304V440H154V411" marker-end={head(n, 'ok')} />
     <text class="s" x="16" y="468">web is shared (<tspan class="ms">dcvm share</tspan>): every</text>
-    <text class="s" x="16" y="487">owner's VMs may connect to it</text>
+    <text class="s" x="16" y="487">owner’s VMs may connect to it</text>
   </Diagram>
   <Fragment slot="caption">
-    Each VM's network filter lets it reach the host, its owner's other VMs and shared VMs, never another owner's VMs.
+    Each VM’s network filter lets it reach the host, its owner’s other VMs and shared VMs, never another owner’s VMs.
     <code>dcvm unshare web</code> makes web private again.
   </Fragment>
 </Figure>

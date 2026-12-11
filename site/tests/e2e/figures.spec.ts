@@ -8,7 +8,7 @@ const labels: Record<string, string[]> = {
     'create --wait --json',
     'cp',
     'exec',
-    "exits with the command's status",
+    'exits with the command’s status',
     'delete --yes',
     '--ttl 2h',
     'a crashed run: the reaper checks every 5 minutes and deletes it after its TTL',
@@ -24,7 +24,7 @@ const labels: Record<string, string[]> = {
     'audit.log',
     'libvirt / KVM',
   ],
-  isolation: ['virbr-dc 10.10.10.0/24', "alice's VM", "agent's VM", 'not even ARP', 'shared', 'dcvm share'],
+  isolation: ['virbr-dc 10.10.10.0/24', 'alice’s VM', 'agent’s VM', 'blocked', 'not even ARP', 'same owner', 'shared', 'dcvm share'],
   'create-flow': [
     'dcvm create web',
     'cloud image',
@@ -120,7 +120,7 @@ test('the four figures each carry a title, a description and a caption', async (
   expect(new Set(ids).size).toBe(ids.length);
 });
 
-for (const width of [375, 768, 860, 1280]) {
+for (const width of [320, 375, 768, 860, 1280]) {
   test(`at ${width}px each figure shows one legible diagram that fits`, async ({ page }) => {
     await open(page, width);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

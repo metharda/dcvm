@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import schema from '../../bench/schema.json' with { type: 'json' };
 
@@ -82,11 +82,15 @@ function check(file: string, data: unknown): Results {
   return data as Results;
 }
 
+export function newestOf(files: Record<string, unknown>, where: string): { file: string; results: Results } {
+  const all = Object.entries(files).map(([path, data]) => ({ file: basename(path), results: check(path, data) }));
+  if (!all.length) throw new Error(`${where} has no results file`);
+  return all.reduce((newest, r) => (r.results.date > newest.results.date ? r : newest));
+}
+
 export function loadLatest(dir: string): { file: string; results: Results } {
   const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
-  if (!files.length) throw new Error(`${dir} has no results file`);
-  const all = files.map((file) => ({ file, results: check(join(dir, file), JSON.parse(readFileSync(join(dir, file), 'utf8'))) }));
-  return all.reduce((newest, r) => (r.results.date > newest.results.date ? r : newest));
+  return newestOf(Object.fromEntries(files.map((f) => [join(dir, f), JSON.parse(readFileSync(join(dir, f), 'utf8'))])), dir);
 }
 
 export function loadLatestResults(dir: string): Results {

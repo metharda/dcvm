@@ -23,7 +23,7 @@
         "url": "docs/users/"
       },
       "boundary": {
-        "text": "KVM. VMs of different owners can't reach each other.",
+        "text": "KVM. VMs of different owners can’t reach each other.",
         "url": "docs/security/#isolation-between-vms"
       },
       "start": { "source": "measured", "tool": "dcvm", "note": "`dcvm create` until SSH answers" }
@@ -33,7 +33,7 @@
       "name": "Docker container",
       "own_kernel": {
         "value": "no",
-        "note": "Every container shares the host's kernel.",
+        "note": "Every container shares the host’s kernel.",
         "url": "https://docs.docker.com/learn/content/what-is-a-container/",
         "quote": "It’s still a process, so every container on a machine shares that machine’s kernel."
       },
@@ -55,7 +55,7 @@
         "quote": "This daemon requires root privileges unless you opt-in to Rootless mode"
       },
       "boundary": {
-        "text": "The host's kernel.",
+        "text": "The host’s kernel.",
         "url": "https://docs.docker.com/learn/content/what-is-a-container/",
         "quote": "containers that share a kernel are separated by that kernel, while VMs are separated by the hardware boundary the hypervisor creates."
       },
@@ -91,7 +91,7 @@
         "source": "quoted",
         "value": 125,
         "unit": "ms",
-        "note": "from the API call to the guest's `/sbin/init`, not to a shell, with a minimal kernel and root file system; an upper bound",
+        "note": "from the API call to the guest’s `/sbin/init`, not to a shell, with a minimal kernel and root file system; an upper bound",
         "url": "https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md",
         "quote": "It takes <= 125 ms to go from receiving the Firecracker InstanceStart API call to the start of the Linux guest user-space /sbin/init process."
       }
@@ -123,7 +123,7 @@
         "quote": "When you create your AWS account, you can get started with Amazon EC2 for free using the AWS Free Tier."
       },
       "boundary": {
-        "text": "The provider's hypervisor (Nitro on current instance types).",
+        "text": "The provider’s hypervisor (Nitro on current instance types).",
         "url": "https://docs.aws.amazon.com/ec2/latest/instancetypes/ec2-nitro-instances.html",
         "quote": "Nitro hypervisor - A lightweight hypervisor that manages memory and CPU allocation and delivers performance that is indistinguishable from bare metal for most workloads."
       },
@@ -154,7 +154,7 @@
           },
           "vagrant": {
             "value": "partial",
-            "note": "Opt-in: vagrant-libvirt can use the user's own `qemu:///session`, which some distributions set by default.",
+            "note": "Opt-in: vagrant-libvirt can use the user’s own `qemu:///session`, which some distributions set by default.",
             "url": "https://vagrant-libvirt.github.io/vagrant-libvirt/installation.html",
             "quote": "Some distributions patch the local vagrant environment to ensure vagrant-libvirt uses qemu:///session"
           },
@@ -215,12 +215,12 @@
           },
           "multipass": {
             "value": "no",
-            "note": "None of `launch`'s options deletes the instance later.",
+            "note": "None of `launch`’s options deletes the instance later.",
             "url": "https://documentation.ubuntu.com/multipass/en/latest/reference/command-line-interface/launch/"
           },
           "vagrant": {
             "value": "no",
-            "note": "None of `vagrant up`'s options destroys the machine later.",
+            "note": "None of `vagrant up`’s options destroys the machine later.",
             "url": "https://developer.hashicorp.com/vagrant/docs/cli/up"
           },
           "virt-install": {
@@ -238,11 +238,11 @@
         }
       },
       {
-        "feature": "Isolation between users' machines",
+        "feature": "Isolation between users’ machines",
         "cells": {
           "dcvm": {
             "value": "yes",
-            "note": "Users see only their own VMs, and VMs of different owners can't reach each other.",
+            "note": "Users see only their own VMs, and VMs of different owners can’t reach each other.",
             "url": "docs/security/#isolation-between-vms"
           },
           "multipass": {
@@ -279,7 +279,7 @@
           "virt-install": { "value": "not documented" },
           "docker": {
             "value": "partial",
-            "note": "`docker run` documents 125, 126 and 127; otherwise it exits with the command's status.",
+            "note": "`docker run` documents 125, 126 and 127; otherwise it exits with the command’s status.",
             "url": "https://docs.docker.com/engine/containers/run/#exit-status",
             "quote": "Exit code 125 indicates that the error is with Docker daemon itself."
           }
@@ -327,9 +327,9 @@
           },
           "docker": {
             "value": "no",
-            "note": "`docker run` doesn't wait for the app inside; a HEALTHCHECK only reports when it's ready.",
-            "url": "https://docs.docker.com/reference/dockerfile/#healthcheck",
-            "quote": "The HEALTHCHECK instruction tells Docker how to test a container to check that it's still working."
+            "note": "`-d` starts the container in the background and prints its ID; none of `docker run`’s options waits for it to be healthy.",
+            "url": "https://docs.docker.com/reference/cli/docker/container/run/",
+            "quote": "Run container in background and print container ID"
           }
         }
       }

@@ -18,7 +18,7 @@ test('the section shows figures 1-3 and the three agent recordings', async ({ pa
   expect(figures).toEqual(['agent-loop', 'socket', 'isolation']);
   await expect(agents(page).locator('figure.recording h3')).toHaveText([
     'A real coding agent using dcvm',
-    "Owners can't reach each other",
+    'Owners can’t reach each other',
     'Leases, retries and errors',
   ]);
 });

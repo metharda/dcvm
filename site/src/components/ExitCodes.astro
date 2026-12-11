@@ -1,8 +1,8 @@
 ---
-import { readFileSync } from 'node:fs';
 import { parseExitCodes } from '../lib/agents-md';
+import agentsMd from '../../../lib/agents.md?raw';
 
-const rows = parseExitCodes(readFileSync('../lib/agents.md', 'utf8'));
+const rows = parseExitCodes(agentsMd);
 const base = import.meta.env.BASE_URL;
 ---
 
@@ -45,7 +45,7 @@ const base = import.meta.env.BASE_URL;
     </table>
   </div>
   <p class="caption">
-    From <code>dcvm help agents</code>. <code>dcvm exec</code> exits with the remote command's status, or 255 if SSH failed.
+    From <code>dcvm help agents</code>. <code>dcvm exec</code> exits with the remote command’s status, or 255 if SSH failed.
   </p>
   <p>
     <a href={`${base}docs/compatibility/#errors`}>Every exit status and error code, in Compatibility</a>

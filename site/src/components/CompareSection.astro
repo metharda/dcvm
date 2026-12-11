@@ -74,9 +74,9 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
     <h3 id="approaches-title">VMs, containers and microVMs</h3>
     <p>
       Containers start faster than a full VM: there is no operating system to boot. A microVM with a minimal kernel and
-      root file system comes close, but isn't a full distribution. A VM is still the right call when an agent's work
+      root file system comes close, but isn’t a full distribution. A VM is still the right call when an agent’s work
       needs its own kernel, a full distribution with systemd and its services, or Docker inside it without{' '}
-      <code>--privileged</code>, and when it shouldn't share the host's kernel with everything else.
+      <code>--privileged</code>, and when it shouldn’t share the host’s kernel with everything else.
     </p>
     <div class="scroll" role="region" aria-labelledby="approaches-title" tabindex="0">
       <table class="grid approaches">
@@ -182,14 +182,14 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
           </>
         )
       }
-      Quoted: from the project's or provider's own documentation, linked in the cell.
+      Quoted: from the project’s or provider’s own documentation, linked in the cell.
     </p>
   </div>
 
   <div class="block">
     <h3 id="features-title">What an agent needs from it</h3>
     <p>
-      From each tool's own documentation; every answer links to the page it comes from. "Not documented" means we found
+      From each tool’s own documentation; every answer links to the page it comes from. “Not documented” means we found
       nothing either way.
     </p>
     <div class="scroll" role="region" aria-labelledby="features-title" tabindex="0">
@@ -281,6 +281,7 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
 
   .scroll {
     overflow-x: auto;
+    scroll-padding-inline-start: 7.5rem;
     border: 1px solid var(--rule);
     border-radius: 8px;
     scrollbar-width: thin;
@@ -347,6 +348,10 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
     font-size: 0.9375rem;
   }
 
+  td code {
+    white-space: nowrap;
+  }
+
   td a code {
     font-weight: 400;
   }
@@ -382,6 +387,13 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
     margin-top: 1rem;
   }
 
+  @media (max-width: 479px) {
+    tbody td,
+    thead th {
+      min-width: 9rem;
+    }
+  }
+
   @media (min-width: 900px) {
     th,
     td {
@@ -391,6 +403,10 @@ const starts = comparisons.approaches.map((a) => startOf(a, results));
     th[scope='row'] {
       width: 12rem;
       font-size: 0.95rem;
+    }
+
+    .scroll {
+      scroll-padding-inline-start: 12rem;
     }
 
     .charts {

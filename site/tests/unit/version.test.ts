@@ -6,8 +6,9 @@ import { readDcvmVersion } from '../../src/lib/version';
 
 describe('readDcvmVersion', () => {
   it('returns the version declared in the dcvm script', () => {
-    const expected = readFileSync('../dcvm', 'utf8').match(/Version: (\d+\.\d+\.\d+(\.\d+)?)/)![1];
-    expect(readDcvmVersion('../dcvm')).toBe(expected);
+    const script = new URL('../../../dcvm', import.meta.url);
+    const expected = readFileSync(script, 'utf8').match(/Version: (\d+\.\d+\.\d+(\.\d+)?)/)![1];
+    expect(readDcvmVersion(script)).toBe(expected);
   });
 
   it('throws when the file has no Version line', () => {

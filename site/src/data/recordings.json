@@ -3,7 +3,7 @@
     "id": "agent-loop",
     "tab": "Agents",
     "title": "A fresh VM for every agent run",
-    "blurb": "An agent creates a VM, copies its project in, runs the tests and deletes the VM, all from its own account without root. `--wait` returns once SSH answers, `--json` keeps stdout to JSON, and `dcvm exec` exits with the tests' status. If the agent crashes, the TTL deletes the VM for it.",
+    "blurb": "An agent creates a VM, copies its project in, runs the tests and deletes the VM, all from its own account without root. `--wait` returns once SSH answers, `--json` keeps stdout to JSON, and `dcvm exec` exits with the tests’ status. If the agent crashes, the TTL deletes the VM for it.",
     "commands": [
       "dcvm create vm1 --ttl 2h --wait --json",
       "dcvm cp ./project vm1:/home/ubuntu/project",
@@ -31,7 +31,7 @@
     "id": "backup",
     "tab": "CTF & security",
     "title": "Break it, then get it back",
-    "blurb": "Practise an exploit or wreck a server, then put the VM back exactly as it was. `dcvm backup create` shuts the VM down for a consistent copy and starts it again; `dcvm backup restore` puts the disk back and keeps the VM's address. The 5 most recent backups of each VM are kept.",
+    "blurb": "Practise an exploit or wreck a server, then put the VM back exactly as it was. `dcvm backup create` shuts the VM down for a consistent copy and starts it again; `dcvm backup restore` puts the disk back and keeps the VM’s address. The 5 most recent backups of each VM are kept.",
     "commands": [
       "ssh ubuntu@10.10.10.50 'echo flag{keep-me} > notes.txt'",
       "dcvm backup create web",
@@ -46,7 +46,7 @@
     "id": "users",
     "tab": "Classrooms",
     "title": "One host for a whole class",
-    "blurb": "Root adds each student once; from then on they run dcvm from their own accounts, without sudo. Each student sees only their own VMs, and VMs of different students can't reach each other. Quotas in `/etc/dcvm/limits.conf` refuse a VM that would go over them before anything is made.",
+    "blurb": "Root adds each student once; from then on they run dcvm from their own accounts, without sudo. Each student sees only their own VMs, and VMs of different students can’t reach each other. Quotas in `/etc/dcvm/limits.conf` refuse a VM that would go over them before anything is made.",
     "commands": [
       "sudo dcvm user add alice",
       "sudo dcvm user add bob",
@@ -61,7 +61,7 @@
     "id": "daily",
     "tab": "Day to day",
     "title": "List, forward, stop, delete",
-    "blurb": "`dcvm list` shows every VM with its state and address. `dcvm network ports setup` forwards a host port to each running VM's SSH and HTTP so other machines can reach them, and `dcvm network ports test` checks each one. `dcvm delete` removes a VM, its disk, DHCP lease and forwards without asking; backups are kept.",
+    "blurb": "`dcvm list` shows every VM with its state and address. `dcvm network ports setup` forwards a host port to each running VM’s SSH and HTTP so other machines can reach them, and `dcvm network ports test` checks each one. `dcvm delete` removes a VM, its disk, DHCP lease and forwards without asking; backups are kept.",
     "commands": [
       "dcvm list",
       "dcvm network ports setup",
@@ -74,8 +74,8 @@
   },
   {
     "id": "agent-isolation",
-    "title": "Owners can't reach each other",
-    "blurb": "VMs of different owners can't connect to each other on dcvm's network, not even by ARP, so an agent's VM can't reach alice's. When alice runs `dcvm share`, every user's VMs may connect to her VM.",
+    "title": "Owners can’t reach each other",
+    "blurb": "VMs of different owners can’t connect to each other on dcvm’s network, not even by ARP, so an agent’s VM can’t reach alice’s. When alice runs `dcvm share`, every user’s VMs may connect to her VM.",
     "commands": [
       "dcvm exec vm1 -- ping -c 2 10.10.10.60",
       "dcvm share lab",
@@ -100,7 +100,7 @@
   {
     "id": "agent-real",
     "title": "A real coding agent using dcvm",
-    "blurb": "Claude Code on a laptop gets a plain task: run this project's tests in a fresh Debian VM on another machine, then clean up. It logs in over SSH as a user in the `dcvm` group and runs the same commands a person would.",
+    "blurb": "Claude Code on a laptop gets a plain task: run this project’s tests in a fresh Debian VM on another machine, then clean up. It logs in over SSH as a user in the `dcvm` group and runs the same commands a person would.",
     "commands": [
       "scp -r ./project agent@host:project",
       "ssh agent@host \"dcvm create ci1 -o 1 --ttl 2h --wait --json -p 'pass word'\"",

@@ -54,6 +54,15 @@ const tabbed = recordings.filter((r) => r.tab);
     scrollbar-width: none;
   }
 
+  @media (max-width: 599px) {
+    .tablist {
+      gap: 0.5rem;
+      padding-inline-end: 1.5rem;
+      scroll-padding-inline-end: 1.5rem;
+      mask-image: linear-gradient(to left, transparent, #000 1.5rem);
+    }
+  }
+
   .tablist[hidden] {
     display: none;
   }

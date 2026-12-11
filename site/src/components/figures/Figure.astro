@@ -30,6 +30,15 @@ const { name } = Astro.props;
     max-width: 68ch;
   }
 
+  /* the narrow drawing is 340 units across: below 348px it needs the gutters to keep its smallest text at 12px */
+  @media (max-width: 359px) {
+    .fig-panel {
+      margin-inline: -1rem;
+      border-inline: 0;
+      border-radius: 0;
+    }
+  }
+
   .fig :global(svg) {
     display: block;
     width: 100%;

@@ -10,7 +10,7 @@ test('h1 is the tagline', async ({ page }) => {
 
 test('header shows the dcvm version', async ({ page }) => {
   await page.goto('./');
-  await expect(page.locator('header')).toContainText(`v${readDcvmVersion('../dcvm')}`);
+  await expect(page.locator('header')).toContainText(`v${readDcvmVersion(new URL('../../../dcvm', import.meta.url))}`);
 });
 
 test('copy button puts exactly the install command on the clipboard', async ({ page, context }) => {

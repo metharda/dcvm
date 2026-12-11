@@ -5,7 +5,7 @@ import Node from './Node.astro';
 
 const title = 'How dcvm create works';
 const desc =
-  "dcvm create web takes the OS's cloud image, downloaded once, and gives the VM web-disk.qcow2, a copy-on-write overlay on that image. It also writes a cloud-init seed with the user, the password hash, the SSH key and packages. The disk and the seed make the VM web, run by libvirt and KVM and attached to datacenter-net: 10.10.10.0/24 with NAT and DHCP. The host reaches the VM at its IP with ssh or curl. Other machines reach it only through port forwards set up with dcvm network ports setup, such as host port 2221 to the VM's port 22 and host port 8081 to port 80.";
+  'dcvm create web takes the OS’s cloud image, downloaded once, and gives the VM web-disk.qcow2, a copy-on-write overlay on that image. It also writes a cloud-init seed with the user, the password hash, the SSH key and packages. The disk and the seed make the VM web, run by libvirt and KVM and attached to datacenter-net: 10.10.10.0/24 with NAT and DHCP. The host reaches the VM at its IP with ssh or curl. Other machines reach it only through port forwards set up with dcvm network ports setup, such as host port 2221 to the VM’s port 22 and host port 8081 to port 80.';
 const w = 'fig-create-wide';
 const n = 'fig-create-narrow';
 const head = (id: string, h: string) => `url(#${id}-${h})`;

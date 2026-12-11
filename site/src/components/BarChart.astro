@@ -118,7 +118,7 @@ const describe = (r: Row) =>
         </div>
       </>
     ) : (
-      <p class="caption">Not measured yet.</p>
+      <p class="caption pending">Not measured yet.</p>
     )
   }
 </figure>
@@ -247,7 +247,6 @@ const describe = (r: Row) =>
     border: 1px solid var(--rule);
     border-radius: 6px;
     background: var(--page);
-    box-shadow: 0 6px 18px rgb(0 0 0 / 0.35);
     line-height: 1.35;
   }
 
@@ -316,6 +315,12 @@ const describe = (r: Row) =>
     overflow-x: auto;
   }
 
+  @media (scripting: enabled) {
+    .toggle[aria-expanded='false'] + .table {
+      display: none;
+    }
+  }
+
   table {
     width: 100%;
     border-collapse: collapse;
@@ -361,5 +366,10 @@ const describe = (r: Row) =>
 
   .caption {
     margin: 0;
+  }
+
+  .chart:has(.pending) {
+    border-style: dashed;
+    background: none;
   }
 </style>

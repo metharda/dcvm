@@ -100,3 +100,46 @@ test.describe('with motion', () => {
     expect(selected).toContain(session.prompt + session.steps[0].cmd);
   });
 });
+
+test.describe('before the typing starts', () => {
+  const withoutHeroScript = async (page: Page) => {
+    await page.route('**/dcvm/', async (route) => {
+      const response = await route.fetch();
+      const html = (await response.text()).replace(/<script type="module">[^<]*charMs[\s\S]*?<\/script>/, '');
+      expect(html).not.toContain('charMs');
+      await route.fulfill({ response, body: html });
+    });
+  };
+
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  });
+
+  test('the finished transcript is hidden from the moment it is parsed', async ({ page }) => {
+    await withoutHeroScript(page);
+    await page.addInitScript(() => {
+      new MutationObserver((records, observer) => {
+        for (const node of records.flatMap((r) => [...r.addedNodes])) {
+          if (node instanceof HTMLElement && node.matches('pre[data-transcript]')) {
+            (window as unknown as { pendingAtParse: boolean }).pendingAtParse = 'pending' in node.closest<HTMLElement>('[data-hero]')!.dataset;
+            observer.disconnect();
+          }
+        }
+      }).observe(document, { childList: true, subtree: true });
+    });
+    await page.goto('./');
+    expect(await page.evaluate(() => (window as unknown as { pendingAtParse: boolean }).pendingAtParse)).toBe(true);
+    await page.evaluate(() => (document.querySelector<HTMLElement>('[data-hero]')!.dataset.pending = ''));
+    await expect(region(page).locator('pre[data-transcript]')).toBeHidden();
+  });
+
+  test('the whole transcript shows if the hero script never runs', async ({ page }) => {
+    await withoutHeroScript(page);
+    await page.goto('./');
+    await page.waitForLoadState('load');
+    const pre = region(page).locator('pre');
+    await expect(pre).toHaveCount(1);
+    await expect(pre).toBeVisible();
+    expectWholeTranscript(await pre.evaluate((el) => (el as HTMLElement).innerText));
+  });
+});

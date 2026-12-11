@@ -5,7 +5,7 @@ import Node from './Node.astro';
 
 const title = 'No root, one socket';
 const desc =
-  "An agent's process runs as a user in group dcvm, with no sudo. It connects to /run/dcvm/dcvm.sock, mode 0660, the one way from the user's side to root's. For each connection systemd starts one dcvm@.service as root, which learns who is calling from the kernel (SO_PEERCRED), checks the caller's role, the VM's owner and the quotas, locks the VM and runs dcvm's scripts, which drive libvirt and KVM. Every request is written to audit.log.";
+  'An agent’s process runs as a user in group dcvm, with no sudo. It connects to /run/dcvm/dcvm.sock, mode 0660, the one way from the user’s side to root’s. For each connection systemd starts one dcvm@.service as root, which learns who is calling from the kernel (SO_PEERCRED), checks the caller’s role, the VM’s owner and the quotas, locks the VM and runs dcvm’s scripts, which drive libvirt and KVM. Every request is written to audit.log.';
 const steps = ['who: ', 'checks role, owner, quota', 'lock the VM', 'run the scripts'];
 const w = 'fig-socket-wide';
 const n = 'fig-socket-narrow';
@@ -68,7 +68,7 @@ const head = (id: string, h: string) => `url(#${id}-${h})`;
     <path class="wire muted" d="M270 380V414" marker-end={head(n, 'muted')} />
   </Diagram>
   <Fragment slot="caption">
-    A user's <code>dcvm</code> doesn't run the VM scripts itself: it hands the command to root through the socket. The kernel
+    A user’s <code>dcvm</code> doesn’t run the VM scripts itself: it hands the command to root through the socket. The kernel
     names the caller, so nothing the client sends can claim another identity.
   </Fragment>
 </Figure>

@@ -4,6 +4,7 @@ import starlightLinksValidator from 'starlight-links-validator';
 import starlightLlmsTxt from 'starlight-llms-txt';
 import mermaid from 'astro-mermaid';
 import { manifest, external } from './scripts/docs-manifest.mjs';
+import siteData from './src/data/site.json' with { type: 'json' };
 
 const fixtures = process.env.DCVM_SITE_FIXTURES === '1' && {
   name: 'dcvm-test-fixtures',
@@ -60,13 +61,14 @@ export default defineConfig({
     }),
     starlight({
       title: 'dcvm',
-      description: 'Disposable VMs for AI agents, from one command.',
+      description: siteData.description,
       head: [
+        { tag: 'meta', attrs: { name: 'theme-color', content: '#181825' } },
         { tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: ogImage } },
       ],
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/metharda/dcvm' }],
-      customCss: ['./src/styles/tokens.css', './src/styles/starlight.css'],
+      customCss: ['./src/styles/fonts.css', './src/styles/tokens.css', './src/styles/starlight.css'],
       expressiveCode: { themes: ['catppuccin-mocha'] },
       components: {
         SiteTitle: './src/components/starlight/SiteTitle.astro',

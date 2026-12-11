@@ -38,11 +38,13 @@ const { text, label, compact = false } = Astro.props;
   }
 
   .copy-button {
+    --pad: 1rem;
+    --words: grid;
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
     margin: 0;
-    padding: 0 1rem;
+    padding: 0 var(--pad);
     border: 0;
     border-left: 1px solid var(--rule);
     background: transparent;
@@ -98,21 +100,19 @@ const { text, label, compact = false } = Astro.props;
   }
 
   .compact {
-    padding-inline: 0.85rem;
-  }
-
-  .compact:not([data-failed]) .words {
-    display: none;
+    --pad: 0.85rem;
+    --words: none;
   }
 
   @media (max-width: 479px) {
     .copy-button {
-      padding-inline: 0.85rem;
+      --pad: 0.85rem;
+      --words: none;
     }
+  }
 
-    .copy-button:not([data-failed]) .words {
-      display: none;
-    }
+  .copy-button:not([data-failed]) .words {
+    display: var(--words);
   }
 
   .copy-status {

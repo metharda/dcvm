@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseExitCodes } from '../../src/lib/agents-md';
 
-const rows = parseExitCodes(readFileSync('../lib/agents.md', 'utf8'));
+const rows = parseExitCodes(readFileSync(new URL('../../../lib/agents.md', import.meta.url), 'utf8'));
 const row = (status: number) => rows.find((r) => r.status === status)!;
 
 describe('parseExitCodes on lib/agents.md', () => {

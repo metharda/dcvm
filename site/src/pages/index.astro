@@ -9,11 +9,11 @@ import AgentsSection from '../components/AgentsSection.astro';
 import CompareSection from '../components/CompareSection.astro';
 import HowItWorks from '../components/HowItWorks.astro';
 import InstallAgain from '../components/InstallAgain.astro';
-import { loadLatest } from '../lib/bench';
+import { newestOf } from '../lib/bench';
 import site from '../data/site.json';
 
 const base = import.meta.env.BASE_URL;
-const bench = loadLatest('bench/results');
+const bench = newestOf(import.meta.glob('../../bench/results/*.json', { eager: true, import: 'default' }), 'bench/results');
 ---
 
 <Landing title="dcvm: ready Linux VMs, one command each">
@@ -37,7 +37,7 @@ const bench = loadLatest('bench/results');
     </div>
     <section id="uses" class="band" aria-labelledby="uses-title">
       <div class="wrap">
-        <h2 id="uses-title">What it's for</h2>
+        <h2 id="uses-title">What it’s for</h2>
         <UseCaseTabs />
       </div>
     </section>
