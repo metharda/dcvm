@@ -1,0 +1,1 @@
+dcvm wait vm1

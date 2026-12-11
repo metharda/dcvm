@@ -1,0 +1,5 @@
+640000	sh test.sh
+650000	ok   lowercases
+655000	ok   drops punctuation
+660000	ok   trims dashes
+662000	3 passed, 0 failed
