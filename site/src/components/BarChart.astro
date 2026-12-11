@@ -71,7 +71,7 @@ const describe = (r: Row) =>
                   <ol>
                     {r.runs.map((v, n) => (
                       <li>
-                        <span>Run {n + 1}</span>
+                        <span>{metric === 'extra_disk_mb' ? 'Measured once' : `Run ${n + 1}`}</span>
                         <span>{v === null ? 'failed' : label(v)}</span>
                       </li>
                     ))}

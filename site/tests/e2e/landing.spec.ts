@@ -72,6 +72,18 @@ test('every root-relative link is under /dcvm/', async ({ page }) => {
   for (const href of hrefs) expect(href).toMatch(/^\/dcvm\//);
 });
 
+test('every link with a fragment lands on an element with that id', async ({ page }) => {
+  await page.goto('./');
+  const hrefs = [...new Set(await page.locator('a[href^="/dcvm/"][href*="#"]').evaluateAll((els) => els.map((el) => el.getAttribute('href')!)))];
+  expect(hrefs.length).toBeGreaterThan(0);
+  for (const href of hrefs) {
+    const [path, id] = href.split('#');
+    const res = await page.goto(path);
+    expect(res?.status(), href).toBe(200);
+    await expect(page.locator(`[id="${decodeURIComponent(id)}"]`), href).toHaveCount(1);
+  }
+});
+
 test('page metadata uses absolute URLs under the site', async ({ page }) => {
   await page.goto('./');
   await expect(page).toHaveTitle('dcvm: ready Linux VMs, one command each');

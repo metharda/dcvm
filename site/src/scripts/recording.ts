@@ -1,7 +1,8 @@
 type State = { video: HTMLVideoElement; button: HTMLButtonElement; wanted: boolean; inView: boolean };
 
 const states = new Map<Element, State>();
-const autoplay = matchMedia('(prefers-reduced-motion: no-preference)').matches;
+const motion = matchMedia('(prefers-reduced-motion: no-preference)');
+const autoplay = motion.matches;
 
 function sync(state: State) {
   const { video, button, wanted, inView } = state;
@@ -10,6 +11,14 @@ function sync(state: State) {
   button.querySelector('.word')!.textContent = wanted ? 'Pause' : 'Play';
   button.dataset.state = wanted ? 'playing' : 'paused';
 }
+
+motion.addEventListener('change', () => {
+  if (motion.matches) return;
+  for (const state of states.values()) {
+    state.wanted = false;
+    sync(state);
+  }
+});
 
 const observer = new IntersectionObserver(
   (entries) => {

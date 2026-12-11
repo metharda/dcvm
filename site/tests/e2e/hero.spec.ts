@@ -68,6 +68,20 @@ test.describe('with motion', () => {
     await expect(pause).toHaveAttribute('aria-pressed', 'false');
   });
 
+  test('shows the whole transcript and stops typing when reduced motion turns on', async ({ page }) => {
+    await page.waitForTimeout(500);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(live(page)).toHaveCount(0);
+    const pre = region(page).locator('pre');
+    await expect(pre).toHaveCount(1);
+    await expect(pre).toBeVisible();
+    const before = await pre.evaluate((el) => (el as HTMLElement).innerText);
+    expectWholeTranscript(before);
+    await expect(region(page).getByRole('button')).toHaveCount(0);
+    await page.waitForTimeout(1000);
+    expect(await pre.evaluate((el) => (el as HTMLElement).innerText)).toBe(before);
+  });
+
   test('stops while the tab is hidden', async ({ page }) => {
     await page.waitForTimeout(800);
     await page.evaluate(() => {

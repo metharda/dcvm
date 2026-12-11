@@ -200,6 +200,16 @@ test.describe('recordings with media', () => {
     await expect.poll(() => isPaused(panelVideo(page))).toBe(false);
   });
 
+  test('pauses when reduced motion turns on', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await open(page);
+    await page.getByRole('tabpanel').scrollIntoViewIfNeeded();
+    await expect.poll(() => isPaused(panelVideo(page))).toBe(false);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect.poll(() => isPaused(panelVideo(page))).toBe(true);
+    await expect(page.getByRole('tabpanel').getByRole('button', { name: 'Play' })).toBeVisible();
+  });
+
   test('never autoplays under reduced motion', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await open(page);

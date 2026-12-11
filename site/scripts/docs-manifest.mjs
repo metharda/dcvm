@@ -6,7 +6,7 @@ export const manifest = [
   { src: 'docs/networking.md', slug: 'networking', group: 'Guides', order: 5, label: 'Networking' },
   { src: 'docs/backups.md', slug: 'backups', group: 'Guides', order: 6, label: 'Backups' },
   { src: 'docs/base-images.md', slug: 'base-images', group: 'Guides', order: 7 },
-  { src: 'docs/users.md', slug: 'users', group: 'Guides', order: 8 },
+  { src: 'docs/users.md', slug: 'users', group: 'Guides', order: 8, label: 'Users and agents' },
   { src: 'lib/agents.md', slug: 'agent-guide', group: 'Guides', order: 9, label: 'Agent guide' },
   { src: 'docs/doctor.md', slug: 'doctor', group: 'Guides', order: 10 },
   { src: 'docs/operations.md', slug: 'operations', group: 'Guides', order: 11 },

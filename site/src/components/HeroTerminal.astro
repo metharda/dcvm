@@ -29,7 +29,7 @@ function paint(text: string): Part[] {
 ---
 
 <section class="hero-term" data-hero aria-label="Recorded session: an agent creates a VM, runs its tests in it and deletes it">
-  <!-- keeps the static transcript from painting before the typing starts; shown again if the script never runs -->
+  {/* keeps the static transcript from painting before the typing starts; shown again if the script never runs */}
   <script is:inline>
     ((root) => {
       if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) return;
@@ -62,7 +62,11 @@ function paint(text: string): Part[] {
   import session from '../data/hero-session.json';
 
   const root = document.querySelector<HTMLElement>('[data-hero]');
-  if (root && matchMedia('(prefers-reduced-motion: no-preference)').matches) mountHero(root, session as Session);
+  const motion = matchMedia('(prefers-reduced-motion: no-preference)');
+  if (root && motion.matches) {
+    const hero = mountHero(root, session as Session);
+    motion.addEventListener('change', () => motion.matches || hero.stop(), { once: true });
+  }
 </script>
 
 <style>

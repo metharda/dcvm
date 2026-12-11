@@ -137,6 +137,14 @@ export function mountHero(root: HTMLElement, session: Session) {
       reset();
       setPaused(false);
     },
+    stop: () => {
+      paused = true;
+      sync();
+      document.removeEventListener('visibilitychange', sync);
+      view.remove();
+      delete root.dataset.playing;
+      pauseButton.hidden = replayButton.hidden = true;
+    },
   };
 
   pauseButton.addEventListener('click', () => (paused ? controls.play() : controls.pause()));

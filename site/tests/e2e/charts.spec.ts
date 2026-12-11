@@ -59,6 +59,13 @@ test('Tab focuses each bar and its tooltip lists every run', async ({ page }) =>
   await expect(page.locator('[data-bar]:focus [role="tooltip"]')).toBeHidden();
 });
 
+test('the extra-disk tooltip says its one value was measured once', async ({ page }) => {
+  await page.goto(FIXTURE);
+  const tip = chart(page, 'chart-extra_disk_mb').locator('[data-bar="dcvm"] [role="tooltip"]');
+  await expect(tip.locator('li span:first-child')).toHaveText(['Measured once']);
+  await expect(chart(page, 'chart-usable_s').locator('[data-bar="dcvm"] [role="tooltip"] li span:first-child').first()).toHaveText('Run 1');
+});
+
 test('a tool with a failed run says so and keeps its rank by the runs that worked', async ({ page }) => {
   await page.goto(FIXTURE);
   const multipass = chart(page, 'chart-usable_s').locator('[data-bar="multipass"]');

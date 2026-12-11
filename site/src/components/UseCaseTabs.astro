@@ -11,7 +11,7 @@ const tabbed = recordings.filter((r) => r.tab);
 ---
 
 <div class="tabs" data-tabs>
-  <!-- hides the other panels before first layout so their posters don't load; tabs.ts takes over -->
+  {/* hides the other panels before first layout so their posters don't load; tabs.ts takes over */}
   <script is:inline>
     ((root) => {
       root.dataset.tabs = 'pending';

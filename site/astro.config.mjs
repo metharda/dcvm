@@ -47,6 +47,8 @@ export default defineConfig({
   integrations: [
     mermaid({
       theme: 'dark',
+      autoTheme: false,
+      enableLog: false,
       mermaidConfig: {
         themeVariables: {
           background: '#181825',
