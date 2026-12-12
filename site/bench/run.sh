@@ -338,6 +338,7 @@ main() {
   for tool in "${TOOLS[@]}"; do
     log "warm-up: $tool"
     if [ "$tool" = virt-install ]; then bench_virt_install_prepare || die "could not download $BENCH_UBUNTU_URL"; fi
+    if [ "$tool" = vagrant ]; then bench_vagrant_prepare || die "could not add the amd64 libvirt build of $BENCH_VAGRANT_BOX"; fi
     run_once "$tool" "bench-$tool-w" true
   done
 

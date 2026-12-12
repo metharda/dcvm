@@ -47,6 +47,9 @@ to the other approaches, never on the VM charts.
   stays on, as it is by default: each `vagrant up` checks online
   whether the box has a newer version, and that check counts in its
   create time.
+  Before the warm-up, `run.sh` adds the box's amd64 libvirt build itself if
+  the box is missing: Vagrant before 2.4, as packaged by Debian and Ubuntu,
+  ignores box architectures and can fetch the arm64 build instead.
 - virt-install: a qcow2 overlay on `noble-server-cloudimg-amd64.img` from
   cloud-images.ubuntu.com and a NoCloud seed made with `genisoimage`, on
   libvirt's `default` network.

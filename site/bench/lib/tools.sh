@@ -6,6 +6,8 @@ BENCH_IMAGES=$BENCH_LIBVIRT_IMAGES/dcvm-bench
 BENCH_UBUNTU_URL=https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
 BENCH_UBUNTU_IMG=$BENCH_IMAGES/noble-server-cloudimg-amd64.img
 BENCH_VAGRANT_BOX=cloud-image/ubuntu-24.04
+BENCH_VAGRANT_META=https://vagrantcloud.com/api/v2/vagrant/$BENCH_VAGRANT_BOX
+BENCH_VAGRANT_BOXES=${VAGRANT_HOME:-$HOME/.vagrant.d}/boxes/${BENCH_VAGRANT_BOX//\//-VAGRANTSLASH-}
 BENCH_MULTIPASS_DATA=/var/snap/multipass/common/data/multipassd
 BENCH_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o LogLevel=ERROR -o IdentitiesOnly=yes)
@@ -174,6 +176,34 @@ bench_vagrant_pool() {
     fi
   done
   echo default
+}
+
+# Vagrant before 2.4 ignores box architectures and can fetch the arm64 build on an x86_64 host.
+bench_vagrant_prepare() {
+  local arch meta=$BENCH_WORK/vagrant-box.json
+  if ! dry; then
+    arch=$(jq -rs '[.[] | select(.provider == "libvirt") | .architecture // "amd64"] | unique | join(" ")' \
+      "$BENCH_VAGRANT_BOXES"/*/libvirt/metadata.json 2>/dev/null) || arch=""
+    case $arch in
+    amd64) return 0 ;;
+    "") ;;
+    *)
+      printf 'run.sh: %s is installed for %s; remove it (vagrant box remove %s) and its *_vagrant_box_image_* volume in %s\n' \
+        "$BENCH_VAGRANT_BOX" "$arch" "$BENCH_VAGRANT_BOX" "$BENCH_LIBVIRT_IMAGES" >&2
+      return 1
+      ;;
+    esac
+  fi
+  if dry; then
+    show curl -fsSL --retry 3 "$BENCH_VAGRANT_META"
+  else
+    curl -fsSL --retry 3 "$BENCH_VAGRANT_META" | jq -e '
+      {name, versions: [.versions[0] | {version, providers: [.providers[]
+        | select(.name == "libvirt" and .architecture == "amd64") | {name, url}]}]}
+      | if (.versions[0].providers | length) == 1 then . else error("no amd64 libvirt build") end' >"$meta" || return
+  fi
+  x vagrant box add "$meta" >>"$BENCH_LOG" 2>&1 || return
+  printf '%s' "$BENCH_VAGRANT_META" | bench_write "$BENCH_VAGRANT_BOXES/metadata_url"
 }
 
 bench_vagrant_create() {
