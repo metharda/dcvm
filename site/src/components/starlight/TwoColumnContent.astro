@@ -1,6 +1,12 @@
+---
+import Resizer from './Resizer.astro';
+
+const { toc, hasSidebar } = Astro.locals.starlightRoute;
+---
+
 <div class="two-col">
   {
-    Astro.locals.starlightRoute.toc && (
+    toc && (
       <aside class="toc-col print:hidden" id="dcvm-toc">
         <div class="toc-inner">
           <slot name="right-sidebar" />
@@ -10,32 +16,44 @@
   }
   <div class="main-pane"><slot /></div>
 </div>
+{hasSidebar && <Resizer panel="nav" />}
+{toc && <Resizer panel="toc" />}
 
 <style>
   .main-pane {
     isolation: isolate;
   }
 
+  @media (min-width: 50rem) {
+    .main-pane {
+      --sl-content-width: 100%;
+      --sl-content-margin-inline: 0;
+    }
+
+    .main-pane :global(.content-panel) {
+      padding-inline: clamp(1.5rem, 3vw, 3rem);
+    }
+  }
+
   @media (min-width: 72rem) {
     .two-col {
-      display: flex;
-      justify-content: center;
-      align-items: flex-start;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: start;
     }
 
     .main-pane {
-      order: 1;
-      flex: 0 1 auto;
-      width: calc(var(--sl-content-width) + 2 * var(--sl-content-pad-x));
+      grid-column: 1;
+      grid-row: 1;
       min-width: 0;
     }
 
     .toc-col {
-      order: 2;
-      flex: none;
+      grid-column: 2;
+      grid-row: 1;
       position: sticky;
       top: var(--sl-nav-height);
-      width: var(--dcvm-toc-width);
+      width: var(--dcvm-toc-open);
       max-height: calc(100vh - var(--sl-nav-height));
       overflow: hidden;
       border-inline-start: 1px solid var(--sl-color-hairline);
@@ -53,7 +71,6 @@
     }
 
     :global(:root[data-toc='closed']) .toc-col {
-      width: 0;
       opacity: 0;
       visibility: hidden;
       border-inline-start-color: transparent;

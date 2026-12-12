@@ -6,11 +6,58 @@ const box = async (page: Page, selector: string) => (await page.locator(selector
 
 test.use({ viewport: { width: 1920, height: 1000 } });
 
-test('"On this page" sits next to the text, not at the far edge', async ({ page }) => {
+test('the text starts at the left of its column, and code uses the whole column up to "On this page"', async ({ page }) => {
   await page.goto('docs/usage/');
-  const text = await box(page, '.main-pane .sl-markdown-content');
+  const nav = await box(page, '#starlight__sidebar');
+  const title = await box(page, '.main-pane h1');
+  const code = await box(page, '.main-pane .expressive-code');
   const toc = await box(page, '#dcvm-toc');
-  expect(toc.x - (text.x + text.width)).toBeLessThan(64);
+  expect(title.x - (nav.x + nav.width)).toBeLessThan(64);
+  expect(toc.x - (code.x + code.width)).toBeLessThan(64);
+  expect(toc.x + toc.width).toBe(1920);
+});
+
+const drag = async (page: Page, panel: 'nav' | 'toc', toX: number) => {
+  const handle = await box(page, `.resizer[data-panel="${panel}"]`);
+  await page.mouse.move(handle.x + handle.width / 2, 500);
+  await page.mouse.down();
+  await page.mouse.move(toX, 500, { steps: 6 });
+  await page.mouse.up();
+};
+
+test('dragging an edge resizes a sidebar, and the width stays after a reload', async ({ page }) => {
+  await page.goto('docs/usage/');
+  await drag(page, 'nav', 240);
+  await drag(page, 'toc', 1920 - 360);
+  await page.reload();
+  expect(Math.round((await box(page, '#starlight__sidebar')).width)).toBe(240);
+  expect(Math.round((await box(page, '#dcvm-toc')).width)).toBe(360);
+  await expect(page.locator('.resizer[data-panel="nav"]')).toHaveAttribute('aria-valuenow', '240');
+});
+
+test('dragging past the edge hides a sidebar, dragging back out shows it, double-click resets it', async ({ page }) => {
+  await page.goto('docs/usage/');
+  await drag(page, 'nav', 40);
+  await expect(page.locator('#starlight__sidebar')).toBeHidden();
+  await expect(toggle(page, 'nav')).toHaveAttribute('aria-expanded', 'false');
+  await drag(page, 'nav', 260);
+  await expect(page.locator('#starlight__sidebar')).toBeVisible();
+  expect(Math.round((await box(page, '#starlight__sidebar')).width)).toBe(260);
+  await page.locator('.resizer[data-panel="nav"]').dblclick();
+  expect(Math.round((await box(page, '#starlight__sidebar')).width)).toBe(300);
+});
+
+test('the edges resize from the keyboard too', async ({ page }) => {
+  await page.goto('docs/usage/');
+  const handle = page.locator('.resizer[data-panel="toc"]');
+  await handle.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(handle).toHaveAttribute('aria-valuenow', '256');
+  await page.keyboard.press('End');
+  await expect(handle).toHaveAttribute('aria-valuenow', '480');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#dcvm-toc')).toBeHidden();
+  await expect(handle).toHaveAttribute('aria-valuenow', '0');
 });
 
 test('both sidebars slide away and back, and stay as left after a reload', async ({ page }) => {
@@ -45,7 +92,7 @@ test('a hidden sidebar takes its links out of the tab order', async ({ page }) =
 
 test('no axe violations in the toggles and sidebars', async ({ page }) => {
   await page.goto('docs/usage/');
-  const results = await new AxeBuilder({ page }).include('header .panel-toggle').include('#dcvm-toc').include('#starlight__sidebar').analyze();
+  const results = await new AxeBuilder({ page }).include('header .panel-toggle').include('.resizer').include('#dcvm-toc').include('#starlight__sidebar').analyze();
   expect(results.violations).toEqual([]);
 });
 
@@ -56,6 +103,8 @@ test.describe('on a phone', () => {
     await page.goto('docs/usage/');
     await expect(toggle(page, 'nav')).toBeHidden();
     await expect(toggle(page, 'toc')).toBeHidden();
+    await expect(page.locator('.resizer')).toHaveCount(2);
+    for (const handle of await page.locator('.resizer').all()) await expect(handle).toBeHidden();
     await expect(page.locator('mobile-starlight-toc summary')).toBeVisible();
   });
 });
