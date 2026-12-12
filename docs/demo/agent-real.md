@@ -38,7 +38,10 @@ brew install --cask font-jetbrains-mono   # the font in _style.tape
 
 On Linux, put VHS v0.12.1, ttyd 1.7.7 and ffmpeg on `PATH` (the release
 binaries work; VHS finds an installed Chrome) and JetBrains Mono's TTF files in
-`~/.local/share/fonts`.
+`~/.local/share/fonts`. Where AppArmor keeps Chrome's sandbox from starting
+(Ubuntu 23.10 and later), set `VHS_NO_SANDBOX=true`; Chrome then loads only
+VHS's own terminal page. VHS keeps every frame in `$TMPDIR` until the end, and
+a long take fills a small `/tmp`: point `TMPDIR` at a folder on disk.
 
 Claude Code must be logged in. The project the agent works on is
 `agent-real-project/`: a Makefile whose `test` target runs `test.sh`, and
