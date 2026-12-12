@@ -3,6 +3,7 @@ import BarChart from './BarChart.astro';
 import { metricRows, type Metric, type Results } from '../lib/bench';
 import { formatValue } from '../lib/chart';
 import { startOf, validateComparisons, type Cell, type Comparisons, type TextCell } from '../lib/comparisons';
+import { strengths, tradeoffs } from '../lib/highlights';
 import data from '../data/comparisons.json';
 import site from '../data/site.json';
 
@@ -44,6 +45,8 @@ const textRows = [
 const starts = comparisons.approaches.map((a) => startOf(a, results));
 const loops = results.tools.filter((t) => t.kind === 'vm');
 const mb = (v: number) => (v === 0 ? '0' : formatValue(v));
+const ahead = strengths(results, comparisons);
+const slower = tradeoffs(results);
 ---
 
 <div class="compare">
@@ -71,6 +74,36 @@ const mb = (v: number) => (v === 0 ? '0' : formatValue(v));
         <a href={benchReadme}>How it was measured</a> and <a href={rawResults}>the raw results</a> are in the
         repository.
       </p>
+    )
+  }
+
+  {
+    (ahead.length > 0 || slower.length > 0) && (
+      <div class="block reading" data-reading>
+        <h3 id="reading-title">Reading the numbers</h3>
+        <div class="reading-cols">
+          {ahead.length > 0 && (
+            <div>
+              <h4>Where dcvm is ahead</h4>
+              <ul class="points ahead">
+                {ahead.map((t) => (
+                  <li>{code(t).map((p) => (p.code ? <code>{p.part}</code> : p.part))}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {slower.length > 0 && (
+            <div>
+              <h4>Where it is slower, and why</h4>
+              <ul class="points slower">
+                {slower.map((t) => (
+                  <li data-metric={t.metric}>{code(t.text).map((p) => (p.code ? <code>{p.part}</code> : p.part))}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </div>
     )
   }
 
@@ -343,6 +376,45 @@ const mb = (v: number) => (v === 0 ? '0' : formatValue(v));
     margin: 0;
     font-size: 1.5rem;
     line-height: 1.25;
+  }
+
+  .reading-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem 2.5rem;
+  }
+
+  @media (min-width: 48rem) {
+    .reading-cols {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  h4 {
+    margin: 0 0 0.75rem;
+    color: var(--ink-muted);
+    font-size: 1rem;
+    font-weight: 700;
+  }
+
+  .points {
+    display: grid;
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 1rem;
+    line-height: 1.5;
+  }
+
+  .points li {
+    padding-inline-start: 0.875rem;
+    border-inline-start: 3px solid var(--chart-accent);
+    text-wrap: pretty;
+  }
+
+  .slower li {
+    border-inline-start-color: var(--chart-gray);
   }
 
   .scroll {

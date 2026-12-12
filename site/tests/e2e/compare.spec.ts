@@ -152,3 +152,19 @@ for (const url of [FIXTURE, PLACEHOLDER]) {
     expect(results.violations).toEqual([]);
   });
 }
+
+test('reading the numbers: where dcvm is ahead and why delete and disk cost more', async ({ page }) => {
+  await page.goto(FIXTURE);
+  const reading = compare(page).locator('[data-reading]');
+  await expect(reading.locator('.ahead li').first()).toHaveText('A VM answers SSH in 38.4 s, sooner than Multipass (60.6 s) and Vagrant (72.3 s).');
+  await expect(reading.locator('.slower li[data-metric="delete_s"]')).toContainText('asks the guest to shut down');
+  await expect(reading.locator('.slower li[data-metric="extra_disk_mb"] code')).toHaveText(['curl', 'rsync', 'htop', 'vim']);
+});
+
+test('with the placeholder results, reading the numbers keeps only what is not measured', async ({ page }) => {
+  await page.goto(PLACEHOLDER);
+  const reading = compare(page).locator('[data-reading]');
+  await expect(reading.locator('.ahead li')).toHaveCount(1);
+  await expect(reading.locator('.ahead li')).toContainText('rows of what an agent needs');
+  await expect(reading.locator('.slower')).toHaveCount(0);
+});
