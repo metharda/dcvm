@@ -37,3 +37,43 @@
   margin-block: 1.5rem;
   overflow-x: auto;
 }
+
+:root {
+  --dcvm-toc-width: 15rem;
+}
+
+.right-sidebar-panel .sl-container {
+  width: auto;
+  max-width: none;
+}
+
+@media (min-width: 50rem) {
+  .sidebar-pane {
+    transition:
+      transform 0.25s ease,
+      visibility 0s linear 0s;
+  }
+
+  .main-frame {
+    transition: padding-inline-start 0.25s ease;
+  }
+
+  :root[data-has-sidebar][data-nav='closed'] {
+    --sl-content-inline-start: 0rem;
+  }
+
+  :root[data-nav='closed'] .sidebar-pane {
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition:
+      transform 0.25s ease,
+      visibility 0s linear 0.25s;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-pane,
+  .main-frame {
+    transition: none !important;
+  }
+}
