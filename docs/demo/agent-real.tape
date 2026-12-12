@@ -1,11 +1,11 @@
-# A real coding agent: Claude Code on a Mac gets a plain task and drives dcvm
+# A real coding agent: Claude Code on a workstation gets a plain task and drives dcvm
 # on node4 over SSH as the user `agent`. Not scripted past the task; recorded
-# on the Mac with Homebrew's VHS, never in CI. How to record and edit it:
+# on the workstation with a local VHS, never in CI. How to record and edit it:
 # docs/demo/agent-real.md. Run from the repository root.
 Output docs/demo/agent-real-raw.mp4
 Source docs/demo/_style.tape
 Hide
-Type "cd /tmp/agent-real-project && export PS1='mac$ ' && clear"
+Type "cd /tmp/agent-real-project && export PS1='dev$ ' && clear"
 Enter
 Sleep 1s
 Show
