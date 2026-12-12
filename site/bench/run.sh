@@ -92,13 +92,14 @@ require_commands() {
   for cmd in "${cmds[@]}"; do command -v "$cmd" >/dev/null || missing+=("$cmd"); done
   [ "${#missing[@]}" -eq 0 ] || die "missing commands: ${missing[*]}"
   if uses vagrant; then
-    vagrant plugin list 2>/dev/null | grep -q '^vagrant-libvirt ' || die "the vagrant-libvirt plugin is not installed"
+    # grep -q would close the pipe early, and pipefail would count the writer's SIGPIPE as a failure.
+    grep -q '^vagrant-libvirt ' <<<"$(vagrant plugin list 2>/dev/null)" || die "the vagrant-libvirt plugin is not installed"
   fi
   if uses multipass; then
     [ -r "$BENCH_MULTIPASS_DATA/ssh-keys/id_rsa" ] || die "can't read Multipass's SSH key at $BENCH_MULTIPASS_DATA/ssh-keys/id_rsa"
   fi
   if uses virt-install; then
-    virsh -c "$BENCH_LIBVIRT" net-info default 2>/dev/null | grep -Eq '^Active: +yes' ||
+    grep -Eq '^Active: +yes' <<<"$(virsh -c "$BENCH_LIBVIRT" net-info default 2>/dev/null)" ||
       die "virt-install uses libvirt's network 'default', which is not active (virsh net-start default)"
   fi
 }
@@ -243,7 +244,7 @@ host_disk() {
   local source disk
   source=$(findmnt -no SOURCE --target "$BENCH_LIBVIRT_IMAGES" 2>/dev/null || findmnt -no SOURCE --target /)
   source=${source%%[*}
-  disk=$(lsblk -snro NAME,TYPE "$source" | awk '$2 == "disk" { print $1; exit }')
+  disk=$(lsblk -snro NAME,TYPE "$source" | awk '!found && $2 == "disk" { print $1; found = 1 }')
   [ -n "$disk" ] || {
     echo "$source"
     return
@@ -257,7 +258,7 @@ host_disk() {
 
 host_json() {
   jq -n --arg name "$(hostname -s)" \
-    --arg cpu "$(lscpu | sed -n 's/^Model name: *//p' | head -n 1)" \
+    --arg cpu "$(lscpu | sed -n 's/^Model name: *//p' | sed -n 1p)" \
     --argjson ram "$(awk '/^MemTotal:/ { printf "%.1f", $2 / 1048576 }' /proc/meminfo)" \
     --arg disk "$(host_disk)" \
     --arg os "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')" \

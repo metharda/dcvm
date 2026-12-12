@@ -208,7 +208,7 @@ bench_vagrant_version() {
 
 bench_vagrant_image() {
   local version
-  version=$(vagrant box list | awk -v box="$BENCH_VAGRANT_BOX" '$1 == box && /libvirt/ { gsub(/[(),]/, ""); print $3; exit }')
+  version=$(vagrant box list | awk -v box="$BENCH_VAGRANT_BOX" '!found && $1 == box && /libvirt/ { gsub(/[(),]/, ""); print $3; found = 1 }')
   echo "$BENCH_VAGRANT_BOX${version:+ v$version}"
 }
 
