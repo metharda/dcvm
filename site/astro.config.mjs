@@ -77,6 +77,7 @@ export default defineConfig({
         SiteTitle: './src/components/starlight/SiteTitle.astro',
         ThemeSelect: './src/components/starlight/ThemeSelect.astro',
         ThemeProvider: './src/components/starlight/ThemeProvider.astro',
+        TwoColumnContent: './src/components/starlight/TwoColumnContent.astro',
       },
       sidebar,
       plugins: [starlightLinksValidator(), starlightLlmsTxt()],

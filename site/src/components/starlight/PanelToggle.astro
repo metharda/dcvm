@@ -1,0 +1,100 @@
+---
+interface Props {
+  panel: 'nav' | 'toc';
+}
+
+const { panel } = Astro.props;
+const what = panel === 'nav' ? 'navigation' : 'page outline';
+const controls = panel === 'nav' ? 'starlight__sidebar' : 'dcvm-toc';
+---
+
+<button
+  type="button"
+  class="panel-toggle"
+  data-panel={panel}
+  aria-controls={controls}
+  aria-expanded="true"
+  aria-label={`Hide the ${what}`}
+  data-what={what}
+  title={`Hide the ${what}`}
+>
+  <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+    <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2"></rect>
+    {panel === 'nav' ? <path d="M7.25 3.75v12.5" /> : <path d="M12.75 3.75v12.5" />}
+    {panel === 'nav' ? <path class="fill" d="M3.5 4.5h3v11h-3z" /> : <path class="fill" d="M13.5 4.5h3v11h-3z" />}
+  </svg>
+</button>
+
+<script>
+  const root = document.documentElement;
+  const sync = (button: HTMLButtonElement) => {
+    const panel = button.dataset.panel!;
+    const open = root.dataset[panel] !== 'closed';
+    const label = `${open ? 'Hide' : 'Show'} the ${button.dataset.what}`;
+    button.setAttribute('aria-expanded', String(open));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  };
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('.panel-toggle')];
+  for (const button of buttons) {
+    sync(button);
+    button.addEventListener('click', () => {
+      const panel = button.dataset.panel!;
+      const closing = root.dataset[panel] !== 'closed';
+      if (closing) root.dataset[panel] = 'closed';
+      else delete root.dataset[panel];
+      try {
+        localStorage.setItem(`dcvm:${panel}`, closing ? 'closed' : 'open');
+      } catch {}
+      buttons.filter((b) => b.dataset.panel === panel).forEach(sync);
+    });
+  }
+</script>
+
+<style>
+  .panel-toggle {
+    display: none;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: none;
+    color: var(--ink-muted);
+    cursor: pointer;
+  }
+
+  .panel-toggle:hover {
+    color: var(--ink);
+    border-color: var(--rule);
+  }
+
+  .panel-toggle:focus-visible {
+    outline: 2px solid var(--link);
+    outline-offset: 2px;
+  }
+
+  .fill {
+    fill: currentColor;
+    stroke: none;
+    opacity: 0.35;
+    transition: opacity 0.2s ease;
+  }
+
+  .panel-toggle[aria-expanded='false'] .fill {
+    opacity: 0;
+  }
+
+  @media (min-width: 50rem) {
+    :global(:root[data-has-sidebar]) .panel-toggle[data-panel='nav'] {
+      display: grid;
+    }
+  }
+
+  @media (min-width: 72rem) {
+    :global(:root[data-has-toc]) .panel-toggle[data-panel='toc'] {
+      display: grid;
+    }
+  }
+</style>

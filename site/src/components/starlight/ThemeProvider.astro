@@ -1,3 +1,8 @@
 <script is:inline>
   document.documentElement.dataset.theme = 'dark';
+  try {
+    for (const panel of ['nav', 'toc']) {
+      if (localStorage.getItem('dcvm:' + panel) === 'closed') document.documentElement.dataset[panel] = 'closed';
+    }
+  } catch {}
 </script>

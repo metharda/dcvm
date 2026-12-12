@@ -1,0 +1,72 @@
+<div class="two-col">
+  {
+    Astro.locals.starlightRoute.toc && (
+      <aside class="toc-col print:hidden" id="dcvm-toc">
+        <div class="toc-inner">
+          <slot name="right-sidebar" />
+        </div>
+      </aside>
+    )
+  }
+  <div class="main-pane"><slot /></div>
+</div>
+
+<style>
+  .main-pane {
+    isolation: isolate;
+  }
+
+  @media (min-width: 72rem) {
+    .two-col {
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+
+    .main-pane {
+      order: 1;
+      flex: 0 1 auto;
+      width: calc(var(--sl-content-width) + 2 * var(--sl-content-pad-x));
+      min-width: 0;
+    }
+
+    .toc-col {
+      order: 2;
+      flex: none;
+      position: sticky;
+      top: var(--sl-nav-height);
+      width: var(--dcvm-toc-width);
+      max-height: calc(100vh - var(--sl-nav-height));
+      overflow: hidden;
+      border-inline-start: 1px solid var(--sl-color-hairline);
+      transition:
+        width 0.25s ease,
+        opacity 0.2s ease,
+        visibility 0s linear 0s;
+    }
+
+    .toc-inner {
+      width: var(--dcvm-toc-width);
+      max-height: calc(100vh - var(--sl-nav-height));
+      overflow-y: auto;
+      scrollbar-width: none;
+    }
+
+    :global(:root[data-toc='closed']) .toc-col {
+      width: 0;
+      opacity: 0;
+      visibility: hidden;
+      border-inline-start-color: transparent;
+      transition:
+        width 0.25s ease,
+        opacity 0.2s ease,
+        visibility 0s linear 0.25s;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .toc-col {
+      transition: none !important;
+    }
+  }
+</style>

@@ -1,10 +1,21 @@
 ---
+import PanelToggle from './PanelToggle.astro';
+
 const home = import.meta.env.BASE_URL;
 ---
 
-<a href={home} class="site-title">dcvm</a>
+<span class="title-row">
+  <PanelToggle panel="nav" />
+  <a href={home} class="site-title">dcvm</a>
+</span>
 
 <style>
+  .title-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
   .site-title {
     color: var(--sl-color-text);
     font-family: var(--font-text);
