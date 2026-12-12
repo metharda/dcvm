@@ -3,6 +3,8 @@
   try {
     for (const panel of ['nav', 'toc']) {
       if (localStorage.getItem('dcvm:' + panel) === 'closed') document.documentElement.dataset[panel] = 'closed';
+      const width = Number(localStorage.getItem('dcvm:' + panel + '-w'));
+      if (width >= 200 && width <= 480) document.documentElement.style.setProperty('--dcvm-' + panel + '-width', width + 'px');
     }
   } catch {}
 </script>

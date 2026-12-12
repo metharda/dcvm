@@ -36,6 +36,7 @@ const controls = panel === 'nav' ? 'starlight__sidebar' : 'dcvm-toc';
     button.title = label;
   };
   const buttons = [...document.querySelectorAll<HTMLButtonElement>('.panel-toggle')];
+  new MutationObserver(() => buttons.forEach(sync)).observe(root, { attributes: true, attributeFilter: ['data-nav', 'data-toc'] });
   for (const button of buttons) {
     sync(button);
     button.addEventListener('click', () => {
@@ -46,7 +47,6 @@ const controls = panel === 'nav' ? 'starlight__sidebar' : 'dcvm-toc';
       try {
         localStorage.setItem(`dcvm:${panel}`, closing ? 'closed' : 'open');
       } catch {}
-      buttons.filter((b) => b.dataset.panel === panel).forEach(sync);
     });
   }
 </script>

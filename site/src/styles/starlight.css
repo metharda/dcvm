@@ -40,6 +40,12 @@
 
 :root {
   --dcvm-toc-width: 15rem;
+  --dcvm-toc-open: var(--dcvm-toc-width);
+  --dcvm-prose: 75ch;
+}
+
+:root[data-toc='closed'] {
+  --dcvm-toc-open: 0px;
 }
 
 .right-sidebar-panel .sl-container {
@@ -48,6 +54,10 @@
 }
 
 @media (min-width: 50rem) {
+  :root[data-has-sidebar] {
+    --sl-sidebar-width: var(--dcvm-nav-width, 18.75rem);
+  }
+
   .sidebar-pane {
     transition:
       transform 0.25s ease,
@@ -69,6 +79,20 @@
       transform 0.25s ease,
       visibility 0s linear 0.25s;
   }
+
+  .main-frame .sl-markdown-content > :is(p, ul, ol, dl, blockquote, h1, h2, h3, h4, h5, h6) {
+    max-width: var(--dcvm-prose);
+  }
+}
+
+:root[data-resizing],
+:root[data-resizing] * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+:root[data-resizing] :is(.sidebar-pane, .main-frame, .toc-col) {
+  transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

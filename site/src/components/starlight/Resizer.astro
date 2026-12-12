@@ -1,0 +1,174 @@
+---
+interface Props {
+  panel: 'nav' | 'toc';
+}
+
+const { panel } = Astro.props;
+const what = panel === 'nav' ? 'navigation' : 'page outline';
+const controls = panel === 'nav' ? 'starlight__sidebar' : 'dcvm-toc';
+---
+
+<div
+  class="resizer"
+  data-panel={panel}
+  role="separator"
+  tabindex="0"
+  aria-orientation="vertical"
+  aria-controls={controls}
+  aria-label={`Resize the ${what}`}
+  aria-valuemin="0"
+  aria-valuemax="480"
+  title="Drag to resize, double-click to reset"
+>
+</div>
+
+<script>
+  const MIN = 200;
+  const MAX = 480;
+  const SNAP = 120;
+  const STEP = 16;
+  const root = document.documentElement;
+  const panes = { nav: '#starlight__sidebar', toc: '#dcvm-toc .toc-inner' } as const;
+  type Panel = keyof typeof panes;
+
+  const isOpen = (panel: Panel) => root.dataset[panel] !== 'closed';
+  const measured = (panel: Panel) => Math.round(document.querySelector(panes[panel])?.getBoundingClientRect().width ?? MIN);
+  const clamp = (px: number) => Math.min(MAX, Math.max(MIN, Math.round(px)));
+  const save = (key: string, value: string | null) => {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch {}
+  };
+
+  function setOpen(panel: Panel, open: boolean) {
+    if (open === isOpen(panel)) return;
+    if (open) delete root.dataset[panel];
+    else root.dataset[panel] = 'closed';
+    save(`dcvm:${panel}`, open ? 'open' : 'closed');
+  }
+
+  function setWidth(panel: Panel, px: number | null) {
+    const prop = `--dcvm-${panel}-width`;
+    if (px === null) root.style.removeProperty(prop);
+    else root.style.setProperty(prop, `${px}px`);
+    save(`dcvm:${panel}-w`, px === null ? null : String(px));
+  }
+
+  function sync(handle: HTMLElement) {
+    const panel = handle.dataset.panel as Panel;
+    handle.setAttribute('aria-valuenow', String(isOpen(panel) ? measured(panel) : 0));
+  }
+
+  const handles = [...document.querySelectorAll<HTMLElement>('.resizer')];
+  new MutationObserver(() => handles.forEach(sync)).observe(root, { attributes: true, attributeFilter: ['data-nav', 'data-toc', 'style'] });
+
+  for (const handle of handles) {
+    const panel = handle.dataset.panel as Panel;
+    const fromPointer = (x: number) => (panel === 'nav' ? x : window.innerWidth - x);
+    sync(handle);
+
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      root.dataset.resizing = panel;
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (!handle.hasPointerCapture(e.pointerId)) return;
+      const raw = fromPointer(e.clientX);
+      if (raw < SNAP) return setOpen(panel, false);
+      setOpen(panel, true);
+      setWidth(panel, clamp(raw));
+    });
+    const stop = (e: PointerEvent) => {
+      if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+      delete root.dataset.resizing;
+    };
+    handle.addEventListener('pointerup', stop);
+    handle.addEventListener('pointercancel', stop);
+    handle.addEventListener('dblclick', () => {
+      setWidth(panel, null);
+      setOpen(panel, true);
+    });
+    handle.addEventListener('keydown', (e) => {
+      const grow = panel === 'nav' ? 'ArrowRight' : 'ArrowLeft';
+      const shrink = panel === 'nav' ? 'ArrowLeft' : 'ArrowRight';
+      const now = isOpen(panel) ? measured(panel) : 0;
+      if (e.key === 'Enter') setOpen(panel, !isOpen(panel));
+      else if (e.key === grow) (setOpen(panel, true), setWidth(panel, clamp(now + STEP)));
+      else if (e.key === shrink) (now - STEP < MIN ? setOpen(panel, false) : setWidth(panel, clamp(now - STEP)));
+      else if (e.key === 'Home') (setOpen(panel, true), setWidth(panel, MIN));
+      else if (e.key === 'End') (setOpen(panel, true), setWidth(panel, MAX));
+      else return;
+      e.preventDefault();
+    });
+  }
+</script>
+
+<style>
+  .resizer {
+    display: none;
+    position: fixed;
+    z-index: calc(var(--sl-z-index-menu) + 1);
+    top: var(--sl-nav-height);
+    bottom: 0;
+    width: 9px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .resizer::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    left: 3px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--link);
+    opacity: 0;
+    transition: opacity 0.15s ease;
+  }
+
+  .resizer:hover::after,
+  .resizer:focus-visible::after,
+  :global(:root[data-resizing]) .resizer::after {
+    opacity: 0.8;
+  }
+
+  .resizer:focus-visible {
+    outline: none;
+  }
+
+  .resizer[data-panel='nav'] {
+    left: max(0px, calc(var(--sl-content-inline-start, 0px) - 5px));
+    transition: left 0.25s ease;
+  }
+
+  .resizer[data-panel='toc'] {
+    right: max(0px, calc(var(--dcvm-toc-open) - 5px));
+    transition: right 0.25s ease;
+  }
+
+  :global(:root[data-resizing]) .resizer {
+    transition: none;
+  }
+
+  @media (min-width: 50rem) {
+    .resizer[data-panel='nav'] {
+      display: block;
+    }
+  }
+
+  @media (min-width: 72rem) {
+    .resizer[data-panel='toc'] {
+      display: block;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .resizer {
+      transition: none !important;
+    }
+  }
+</style>
