@@ -160,9 +160,26 @@ bench_multipass_image() {
 
 bench_vagrant_dir() { printf '%s/vagrant/%s\n' "$BENCH_WORK" "$1"; }
 
+# vagrant-libvirt makes a pool named "default" there unless told the name of one that already owns the folder.
+bench_vagrant_pool() {
+  local pool
+  dry && {
+    echo default
+    return
+  }
+  for pool in $(virsh -c "$BENCH_LIBVIRT" pool-list --all --name); do
+    if [ "$(virsh -c "$BENCH_LIBVIRT" pool-dumpxml "$pool" | sed -n 's:.*<path>\(.*\)</path>.*:\1:p' | sed -n 1p)" = "$BENCH_LIBVIRT_IMAGES" ]; then
+      echo "$pool"
+      return
+    fi
+  done
+  echo default
+}
+
 bench_vagrant_create() {
-  local dir
+  local dir pool
   dir=$(bench_vagrant_dir "$1")
+  pool=$(bench_vagrant_pool) || return
   x mkdir -p "$dir" || return
   bench_write "$dir/Vagrantfile" <<EOF || return
 Vagrant.configure("2") do |config|
@@ -172,6 +189,7 @@ Vagrant.configure("2") do |config|
   config.vm.provider :libvirt do |libvirt|
     libvirt.cpus = 2
     libvirt.memory = 2048
+    libvirt.storage_pool_name = "$pool"
   end
 end
 EOF
