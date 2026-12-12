@@ -65,7 +65,9 @@ const mb = (v: number) => (v === 0 ? '0' : formatValue(v));
       <p class="method caption">
         Measured on {host.name}: {host.cpu}, {host.ram_gb} GB of memory, {host.disk}, {host.os}. Each tool made an
         Ubuntu 24.04 VM with 2 vCPUs and 2 GB of memory {runs} times, in a new random order each round, with images
-        downloaded beforehand. Bars show the median; the line across a bar runs from the fastest run to the slowest.{' '}
+        downloaded beforehand. Bars show the median; the line across a bar runs from the fastest run to the slowest. dcvm
+        upgrades the VM's packages on first boot by default, and its extra disk is measured after that; the other tools
+        leave the image's packages as they are.{' '}
         <a href={benchReadme}>How it was measured</a> and <a href={rawResults}>the raw results</a> are in the
         repository.
       </p>
