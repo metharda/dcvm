@@ -103,13 +103,12 @@
     "title": "A real coding agent using dcvm",
     "blurb": "Claude Code on a workstation gets a plain task: run this project’s tests in a fresh Debian VM on another machine, then clean up. It logs in over SSH as a user in the `dcvm` group and runs the same commands a person would.",
     "commands": [
-      "scp -r ./project agent@host:project",
-      "ssh agent@host dcvm create ci1 -o 1 --ttl 2h --wait --json",
-      "ssh agent@host dcvm cp project ci1:project",
-      "ssh agent@host dcvm exec ci1 -- \"'cd project && make test'\"",
-      "ssh agent@host dcvm delete ci1 --yes"
+      "PW=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \\n'); ssh agent@node4 dcvm create slugtest -o 1 -k make --ttl 2h -p $PW --json",
+      "ssh agent@node4 dcvm wait slugtest --json",
+      "ssh agent@node4 dcvm exec slugtest -- \"'cd project && ls -la && make test'\"",
+      "ssh agent@node4 dcvm delete slugtest --yes --json"
     ],
-    "caption": "A real, unscripted session; long waits are sped up and labelled with the factor.",
-    "media": false
+    "caption": "A real, unscripted session in Claude Code's don't-ask mode: commands outside the project's three allow rules were refused, so it copied the files in with scp through dcvm relay. The wait for first boot is sped up 6x; the plan label, a usage notice and the workstation's key comment are covered.",
+    "media": true
   }
 ]
