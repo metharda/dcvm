@@ -55,16 +55,17 @@ function paint(text: string): Part[] {
     </div>
   </TerminalFrame>
   {session.placeholder && <p class="caption">Placeholder session, not yet captured from a real run.</p>}
+  <script type="application/json" data-session set:html={JSON.stringify(session).replace(/</g, '\\u003c')} />
 </section>
 
 <script>
   import { mountHero, type Session } from '../scripts/hero-terminal';
-  import session from '../data/hero-session.json';
 
   const root = document.querySelector<HTMLElement>('[data-hero]');
+  const data = root?.querySelector('script[data-session]')?.textContent;
   const motion = matchMedia('(prefers-reduced-motion: no-preference)');
-  if (root && motion.matches) {
-    const hero = mountHero(root, session as Session);
+  if (root && data && motion.matches) {
+    const hero = mountHero(root, JSON.parse(data) as Session);
     motion.addEventListener('change', () => motion.matches || hero.stop(), { once: true });
   }
 </script>

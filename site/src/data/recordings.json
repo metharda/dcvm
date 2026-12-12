@@ -12,7 +12,7 @@
       "dcvm delete vm1 --yes"
     ],
     "caption": "Real time, as a user without root; the waits for SSH and for first-boot setup are cut and labelled. -f because the recording types into a terminal; without one, dcvm asks nothing.",
-    "media": false
+    "media": true
   },
   {
     "id": "hero",
@@ -25,7 +25,7 @@
       "ssh ubuntu@10.10.10.50 'cat /etc/issue.net; systemctl is-active nginx'"
     ],
     "caption": "Real time; the minute of first boot while cloud-init installs nginx is cut and labelled. VM_PASSWORD was set off camera.",
-    "media": false
+    "media": true
   },
   {
     "id": "backup",
@@ -40,7 +40,7 @@
       "ssh ubuntu@10.10.10.50 cat notes.txt"
     ],
     "caption": "Played back 3× faster; the two waits for the VM to boot are cut.",
-    "media": false
+    "media": true
   },
   {
     "id": "users",
@@ -55,7 +55,7 @@
       "dcvm create lab2 -f"
     ],
     "caption": "Real time, as root and then as the students alice and bob; the VM password comes from DCVM_PASSWORD, set off camera.",
-    "media": false
+    "media": true
   },
   {
     "id": "daily",
@@ -70,7 +70,7 @@
       "dcvm delete ctf"
     ],
     "caption": "Real time, nothing cut.",
-    "media": false
+    "media": true
   },
   {
     "id": "agent-isolation",
@@ -82,7 +82,7 @@
       "dcvm exec vm1 -- ping -c 2 10.10.10.60  # as agent: it answers"
     ],
     "caption": "Real time, as the users agent and alice; the prompt shows who runs each command.",
-    "media": false
+    "media": true
   },
   {
     "id": "agent-ttl",
@@ -96,12 +96,12 @@
       "dcvm info vm1 --json | jq"
     ],
     "caption": "Real time, as the user agent; the wait for the TTL to end and the reaper to run is cut, and the recording says how long it was.",
-    "media": false
+    "media": true
   },
   {
     "id": "agent-real",
     "title": "A real coding agent using dcvm",
-    "blurb": "Claude Code on a laptop gets a plain task: run this project’s tests in a fresh Debian VM on another machine, then clean up. It logs in over SSH as a user in the `dcvm` group and runs the same commands a person would.",
+    "blurb": "Claude Code on a workstation gets a plain task: run this project’s tests in a fresh Debian VM on another machine, then clean up. It logs in over SSH as a user in the `dcvm` group and runs the same commands a person would.",
     "commands": [
       "scp -r ./project agent@host:project",
       "ssh agent@host dcvm create ci1 -o 1 --ttl 2h --wait --json",
