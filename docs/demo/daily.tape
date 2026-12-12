@@ -1,6 +1,7 @@
 # Day to day: list VMs, open SSH/HTTP ports to the LAN, check them, stop and
 # delete a VM. Real time, nothing cut.
 Output docs/demo/daily.gif
+Output docs/demo/daily.mp4
 Source docs/demo/_style.tape
 Source docs/demo/_login.tape
 

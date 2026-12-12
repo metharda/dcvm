@@ -1,0 +1,89 @@
+{
+  "placeholder": false,
+  "title": "agent@lab",
+  "prompt": "agent@lab$ ",
+  "steps": [
+    {
+      "cmd": "dcvm create vm1 -k make --ttl 2h --wait --json | jq",
+      "out": [
+        "",
+        "Creating vm1  Ubuntu 24.04 · 2 vCPU · 2048 MB · 30G disk",
+        "",
+        "  ✓ Image           ubuntu-24.04-server-cloudimg-amd64.img",
+        "  ✓ User            ubuntu with password and SSH key",
+        "  ! Root login      on, same password (--disable-root turns it off)",
+        "  ✓ Network         DHCP on datacenter-net",
+        "  ✓ Packages        make (installed on first boot)",
+        "  ✓ cloud-init      seed with user-data, meta-data and network-config",
+        "  ✓ Disk            30G copy-on-write overlay on the image",
+        "  ✓ VM              defined and started, starts with the host"
+      ]
+    },
+    {
+      "wait": "waiting for SSH (19 s, shortened)",
+      "out": [
+        "  ✓ Ready           SSH answers on 10.10.10.122",
+        "{",
+        "  \"api\": 1,",
+        "  \"name\": \"vm1\",",
+        "  \"state\": \"running\",",
+        "  \"ip\": \"10.10.10.122\",",
+        "  \"user\": \"ubuntu\",",
+        "  \"expires\": 1797068527,",
+        "  \"egress\": \"open\",",
+        "  \"ready\": true,",
+        "  \"display_password\": null,",
+        "  \"created\": true",
+        "}"
+      ]
+    },
+    {
+      "cmd": "dcvm wait vm1",
+      "out": [
+        "› Waiting up to 600s for vm1's SSH and first-boot setup"
+      ]
+    },
+    {
+      "wait": "waiting for first-boot setup (89 s, shortened)",
+      "out": [
+        "",
+        "✓ vm1 is ready  yes: SSH answers and first-boot setup has finished"
+      ]
+    },
+    {
+      "cmd": "dcvm cp ./project vm1:/home/ubuntu/project",
+      "out": []
+    },
+    {
+      "cmd": "dcvm exec vm1 -- 'cd project && make test'",
+      "out": [
+        "sh test.sh",
+        "ok   lowercases",
+        "ok   drops punctuation",
+        "ok   trims dashes",
+        "3 passed, 0 failed"
+      ]
+    },
+    {
+      "cmd": "echo $?",
+      "out": [
+        "0"
+      ]
+    },
+    {
+      "cmd": "dcvm delete vm1 --yes",
+      "out": [
+        "",
+        "Deleting vm1",
+        "",
+        "  ✓ Stopped         shut down",
+        "  ✓ DHCP lease      released",
+        "  ✓ Disk and files  /srv/datacenter/vms/vm1",
+        "",
+        "✓ vm1 deleted  No DHCP leases found, no VM or disk left",
+        "  Remaining VMs: none",
+        ""
+      ]
+    }
+  ]
+}

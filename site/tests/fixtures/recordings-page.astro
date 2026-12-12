@@ -1,0 +1,24 @@
+---
+import Landing from '../../src/layouts/Landing.astro';
+import UseCaseTabs from '../../src/components/UseCaseTabs.astro';
+import type { Recording } from '../../src/lib/recordings';
+
+const fixtures: Recording[] = ['One', 'Two', 'Three'].map((tab) => ({
+  id: `fixture-${tab.toLowerCase()}`,
+  tab,
+  title: `Fixture ${tab}`,
+  blurb: `Fixture recording \`${tab}\`.`,
+  commands: [`echo ${tab}`],
+  caption: 'Test fixture.',
+  media: true,
+}));
+---
+
+<Landing title="Recording fixtures">
+  <main class="wrap">
+    <h1>Recording fixtures</h1>
+    <div style="height: 300vh"></div>
+    <UseCaseTabs recordings={fixtures} />
+    <div style="height: 150vh"></div>
+  </main>
+</Landing>

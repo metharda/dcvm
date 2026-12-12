@@ -1,0 +1,47 @@
+---
+import Figure from './Figure.astro';
+import Diagram from './Diagram.astro';
+import Node from './Node.astro';
+
+const title = 'The agent loop';
+const desc =
+  'Four dcvm commands in a row. create --wait --json returns once the VM answers on SSH and prints JSON on stdout. cp copies files into the VM. exec runs a command in it and exits with that command’s status. delete --yes deletes the VM without asking. A dashed path runs from the create’s --ttl 2h to delete: for a crashed run, the reaper checks every 5 minutes and deletes the VM after its TTL, waiting up to 330 seconds for a command still running on it.';
+const crashed = 'A crashed run: the reaper checks every 5 minutes and deletes it after its TTL';
+const w = 'fig-loop-wide';
+const n = 'fig-loop-narrow';
+const head = (id: string, h: string) => `url(#${id}-${h})`;
+---
+
+<Figure name="agent-loop">
+  <Diagram id={w} v="wide" width={880} height={224} title={title} desc={desc}>
+    <Node v="wide" main x={32} y={32} w={220} h={96} lines={[{ t: 'create --wait --json', c: 'm' }, 'returns when SSH answers,', 'JSON on stdout']} />
+    <Node v="wide" main x={296} y={32} w={140} h={96} lines={[{ t: 'cp', c: 'm' }, 'copies files in']} />
+    <Node v="wide" main x={480} y={32} w={160} h={96} lines={[{ t: 'exec', c: 'm' }, 'exits with the', 'command’s status']} />
+    <Node v="wide" main x={684} y={32} w={160} h={96} lines={[{ t: 'delete --yes', c: 'm' }, 'deletes the VM']} />
+    <path class="wire" d="M252 80H294" marker-end={head(w, 'link')} />
+    <path class="wire" d="M436 80H478" marker-end={head(w, 'link')} />
+    <path class="wire" d="M640 80H682" marker-end={head(w, 'link')} />
+    <path class="wire muted" d="M142 128V156" />
+    <Node v="wide" x={92} y={156} w={100} h={36} lines={[{ t: '--ttl 2h', c: 'ms' }]} />
+    <path class="wire dash muted" d="M192 174H764V131" marker-end={head(w, 'muted')} />
+    <text class="s" x="208" y="204">{crashed}</text>
+  </Diagram>
+  <Diagram id={n} v="narrow" width={340} height={462} title={title} desc={desc}>
+    <Node v="narrow" main x={16} y={16} w={220} h={80} lines={[{ t: 'create --wait --json', c: 'm' }, 'returns when SSH answers,', 'JSON on stdout']} />
+    <Node v="narrow" main x={16} y={124} w={220} h={60} lines={[{ t: 'cp', c: 'm' }, 'copies files in']} />
+    <Node v="narrow" main x={16} y={212} w={220} h={78} lines={[{ t: 'exec', c: 'm' }, 'exits with the', 'command’s status']} />
+    <Node v="narrow" main x={16} y={318} w={220} h={60} lines={[{ t: 'delete --yes', c: 'm' }, 'deletes the VM']} />
+    <path class="wire" d="M126 96V122" marker-end={head(n, 'link')} />
+    <path class="wire" d="M126 184V210" marker-end={head(n, 'link')} />
+    <path class="wire" d="M126 290V316" marker-end={head(n, 'link')} />
+    <path class="wire muted" d="M236 56H248" />
+    <Node v="narrow" x={248} y={40} w={80} h={32} lines={[{ t: '--ttl 2h', c: 'ms' }]} />
+    <path class="wire dash muted" d="M288 72V402H126V381" marker-end={head(n, 'muted')} />
+    <text class="s" x="16" y="428">A crashed run: the reaper checks every 5</text>
+    <text class="s" x="16" y="447">minutes and deletes it after its TTL</text>
+  </Diagram>
+  <Fragment slot="caption">
+    The loop an agent runs for each task. If it never gets to <code>delete</code>, the TTL does: the reaper checks every 5
+    minutes, and waits up to 330 seconds for a command still running on the VM.
+  </Fragment>
+</Figure>

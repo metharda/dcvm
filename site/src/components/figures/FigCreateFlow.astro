@@ -1,0 +1,59 @@
+---
+import Figure from './Figure.astro';
+import Diagram from './Diagram.astro';
+import Node from './Node.astro';
+
+const title = 'How dcvm create works';
+const desc =
+  'dcvm create web takes the OS’s cloud image, downloaded once, and gives the VM web-disk.qcow2, a copy-on-write overlay on that image. It also writes a cloud-init seed with the user, the password hash, the SSH key and packages. The disk and the seed make the VM web, run by libvirt and KVM and attached to datacenter-net: 10.10.10.0/24 with NAT and DHCP. The host reaches the VM at its IP with ssh or curl. Other machines reach it only through port forwards set up with dcvm network ports setup, such as host port 2221 to the VM’s port 22 and host port 8081 to port 80.';
+const w = 'fig-create-wide';
+const n = 'fig-create-narrow';
+const head = (id: string, h: string) => `url(#${id}-${h})`;
+const vm = [{ t: 'VM ', c: 'l' as const }, { t: 'web', c: 'm' as const }];
+---
+
+<Figure name="create-flow">
+  <Diagram id={w} v="wide" width={880} height={464} title={title} desc={desc}>
+    <Node v="wide" main x={24} y={92} w={172} h={56} lines={[{ t: 'dcvm create web', c: 'm' }]} />
+    <Node v="wide" x={248} y={32} w={200} h={64} lines={['Cloud image', 'downloaded once']} />
+    <Node v="wide" x={496} y={32} w={200} h={64} lines={[{ t: 'web-disk.qcow2', c: 'm' }, 'copy-on-write overlay']} />
+    <Node v="wide" x={248} y={144} w={448} h={64} lines={['cloud-init seed', 'user, password hash, SSH key, packages']} />
+    <Node v="wide" main x={744} y={32} w={112} h={176} lines={[vm, 'libvirt + KVM']} />
+    <Node v="wide" main x={648} y={256} w={208} h={64} lines={[{ t: 'datacenter-net', c: 'm' }, '10.10.10.0/24, NAT + DHCP']} />
+    <Node v="wide" x={368} y={256} w={232} h={64} lines={['Host', 'ssh / curl to the VM IP']} />
+    <Node v="wide" x={456} y={376} w={400} h={64} lines={['Other machines', { t: 'host:2221 → VM:22, host:8081 → VM:80', c: 'ms' }]} />
+    <path class="wire" d="M196 120H222V64H246" marker-end={head(w, 'link')} />
+    <path class="wire" d="M222 120V176H246" marker-end={head(w, 'link')} />
+    <path class="wire" d="M448 64H494" marker-end={head(w, 'link')} />
+    <path class="wire" d="M696 64H742" marker-end={head(w, 'link')} />
+    <path class="wire" d="M696 176H742" marker-end={head(w, 'link')} />
+    <path class="wire" d="M800 208V256" />
+    <path class="wire" d="M600 288H648" />
+    <path class="wire dash" d="M800 320V376" />
+    <text class="ms" x="784" y="353" text-anchor="end">dcvm network ports setup</text>
+  </Diagram>
+  <Diagram id={n} v="narrow" width={340} height={672} title={title} desc={desc}>
+    <Node v="narrow" main x={16} y={16} w={308} h={44} lines={[{ t: 'dcvm create web', c: 'm' }]} />
+    <Node v="narrow" x={16} y={92} w={148} h={56} lines={['Cloud image', 'downloaded once']} />
+    <Node v="narrow" x={16} y={176} w={148} h={76} lines={[{ t: 'web-disk.qcow2', c: 'm' }, 'copy-on-write', 'overlay']} />
+    <Node v="narrow" x={176} y={92} w={148} h={160} lines={['cloud-init seed', 'user, password', 'hash, SSH key,', 'packages']} />
+    <Node v="narrow" main x={16} y={288} w={308} h={56} lines={[vm, 'libvirt + KVM']} />
+    <Node v="narrow" main x={16} y={380} w={308} h={56} lines={[{ t: 'datacenter-net', c: 'm' }, '10.10.10.0/24, NAT + DHCP']} />
+    <Node v="narrow" x={16} y={472} w={148} h={76} lines={['Host', 'ssh / curl to', 'the VM IP']} />
+    <Node v="narrow" x={16} y={580} w={308} h={76} lines={['Other machines', { t: 'host:2221 → VM:22', c: 'ms' }, { t: 'host:8081 → VM:80', c: 'ms' }]} />
+    <path class="wire" d="M170 60V76H90V90" marker-end={head(n, 'link')} />
+    <path class="wire" d="M170 76H250V90" marker-end={head(n, 'link')} />
+    <path class="wire" d="M90 148V174" marker-end={head(n, 'link')} />
+    <path class="wire" d="M90 252V286" marker-end={head(n, 'link')} />
+    <path class="wire" d="M250 252V286" marker-end={head(n, 'link')} />
+    <path class="wire" d="M170 344V380" />
+    <path class="wire" d="M90 436V472" />
+    <path class="wire dash" d="M184 436V580" />
+    <text class="ms" x="196" y="503">dcvm network</text>
+    <text class="ms" x="196" y="522">ports setup</text>
+  </Diagram>
+  <Fragment slot="caption">
+    The disk is an overlay on the cloud image, so a new VM takes seconds and stores only its own changes. Nothing outside
+    the host reaches the VM until you forward a port.
+  </Fragment>
+</Figure>

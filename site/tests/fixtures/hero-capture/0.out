@@ -1,0 +1,16 @@
+310000	Creating vm1
+920000	  [32m✓[0m Image        ubuntu-24.04-server-cloudimg-amd64.img
+2400000	  … SSH          waiting  … SSH          waiting for vm1 to answer
+56750000	  ✓ SSH          answers on 10.10.10.23
+56810000	{
+56811000	  "api": 1,
+56812000	  "name": "vm1",
+56813000	  "state": "running",
+56814000	  "ip": "10.10.10.23",
+56815000	  "user": "ubuntu",
+56816000	  "expires": 1797006000,
+56817000	  "egress": "open",
+56818000	  "ready": true,
+56819000	  "display_password": null,
+56820000	  "created": true
+56821000	}

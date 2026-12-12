@@ -1,0 +1,74 @@
+---
+import Figure from './Figure.astro';
+import Diagram from './Diagram.astro';
+import Node from './Node.astro';
+
+const title = 'No root, one socket';
+const desc =
+  'An agent’s process runs as a user in group dcvm, with no sudo. It connects to /run/dcvm/dcvm.sock, mode 0660, the one way from the user’s side to root’s. For each connection systemd starts one dcvm@.service as root, which learns who is calling from the kernel (SO_PEERCRED), checks the caller’s role, the VM’s owner and the quotas, locks the VM and runs dcvm’s scripts, which drive libvirt and KVM. Every request is written to audit.log.';
+const steps = ['who: ', 'checks role, owner, quota', 'lock the VM', 'run the scripts'];
+const w = 'fig-socket-wide';
+const n = 'fig-socket-narrow';
+const head = (id: string, h: string) => `url(#${id}-${h})`;
+---
+
+<Figure name="socket">
+  <Diagram id={w} v="wide" width={880} height={376} title={title} desc={desc}>
+    <path class="wire bound" d="M376 16V360" />
+    <text class="s" x="364" y="40" text-anchor="end">runs as the user</text>
+    <text class="s" x="388" y="40">runs as root</text>
+    <Node v="wide" x={24} y={64} w={180} h={72} lines={['agent (group dcvm)', 'a process, no sudo']} />
+    <Node v="wide" main x={244} y={64} w={264} h={72} lines={[{ t: '/run/dcvm/dcvm.sock (0660)', c: 'm' }, 'the one way in']} />
+    <Node v="wide" main top align="start" x={548} y={64} w={308} h={192} lines={[{ t: 'dcvm@.service (root)', c: 'm' }, 'one per connection']}>
+      <path class="sep" d="M560 126H844" />
+      {
+        steps.map((step, i) => (
+          <Fragment>
+            <text class="s" x="562" y={154 + i * 28}>{i + 1}</text>
+            <text class="l" x="584" y={154 + i * 28}>
+              {step}
+              {i === 0 && <tspan class="m">SO_PEERCRED</tspan>}
+            </text>
+          </Fragment>
+        ))
+      }
+    </Node>
+    <Node v="wide" x={392} y={196} w={120} h={60} lines={[{ t: 'audit.log', c: 'm' }, 'every request']} />
+    <Node v="wide" main x={548} y={296} w={308} h={56} lines={['libvirt / KVM', 'runs the VMs']} />
+    <path class="wire" d="M204 100H242" marker-end={head(w, 'link')} />
+    <path class="wire" d="M508 100H546" marker-end={head(w, 'link')} />
+    <path class="wire" d="M702 256V294" marker-end={head(w, 'link')} />
+    <path class="wire muted" d="M548 226H514" marker-end={head(w, 'muted')} />
+  </Diagram>
+  <Diagram id={n} v="narrow" width={340} height={488} title={title} desc={desc}>
+    <Node v="narrow" x={16} y={16} w={308} h={60} lines={['agent (group dcvm)', 'a process, no sudo']} />
+    <Node v="narrow" main x={16} y={104} w={190} h={80} lines={[{ t: '/run/dcvm/dcvm.sock', c: 'm' }, { t: '(0660)', c: 'm' }, 'the one way in']} />
+    <path class="wire bound" d="M206 144H336" />
+    <text class="s" x="324" y="136" text-anchor="end">runs as the user</text>
+    <text class="s" x="324" y="163" text-anchor="end">runs as root</text>
+    <Node v="narrow" main top align="start" x={16} y={212} w={308} h={168} lines={[{ t: 'dcvm@.service (root)', c: 'm' }, 'one per connection']}>
+      <path class="sep" d="M28 268H312" />
+      {
+        steps.map((step, i) => (
+          <Fragment>
+            <text class="s" x="28" y={292 + i * 24}>{i + 1}</text>
+            <text class="l" x="46" y={292 + i * 24}>
+              {step}
+              {i === 0 && <tspan class="m">SO_PEERCRED</tspan>}
+            </text>
+          </Fragment>
+        ))
+      }
+    </Node>
+    <Node v="narrow" main x={16} y={416} w={176} h={56} lines={['libvirt / KVM', 'runs the VMs']} />
+    <Node v="narrow" x={216} y={416} w={108} h={56} lines={[{ t: 'audit.log', c: 'm' }, 'every request']} />
+    <path class="wire" d="M111 76V102" marker-end={head(n, 'link')} />
+    <path class="wire" d="M111 184V210" marker-end={head(n, 'link')} />
+    <path class="wire" d="M104 380V414" marker-end={head(n, 'link')} />
+    <path class="wire muted" d="M270 380V414" marker-end={head(n, 'muted')} />
+  </Diagram>
+  <Fragment slot="caption">
+    A user’s <code>dcvm</code> doesn’t run the VM scripts itself: it hands the command to root through the socket. The kernel
+    names the caller, so nothing the client sends can claim another identity.
+  </Fragment>
+</Figure>

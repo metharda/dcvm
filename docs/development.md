@@ -50,7 +50,7 @@ dcvm/
 │       ├── dcvm-completion.sh  # bash completion
 │       └── test-suite.sh       # repository test suite
 ├── docs/
-│   ├── demo/                   # VHS tapes, the GIFs they produce, shrink.sh
+│   ├── demo/                   # VHS tapes, the GIFs they produce, their scripts
 │   └── examples/
 ├── .github/workflows/          # lint, format, test, version-bump
 ├── CHANGELOG.md
@@ -141,12 +141,67 @@ and `dcvm template`. The Fedora releases share one mirror list
 | Credentials | `read_password` (no echo), `generate_password_hash` (SHA-512 crypt), `generate_random_mac` |
 | Prompts | `interactive_prompt_memory_common`, `interactive_prompt_cpus_common`, `interactive_prompt_disk_common`, `interactive_prompt_static_ip_common`, `confirm_action`, `require_confirmation` |
 
+## Website
+
+The site at <https://metharda.github.io/dcvm/> is an [Astro](https://astro.build/)
+project in `site/`, with the docs under Starlight.
+
+- `site/src/pages` and `site/src/components` hold the landing page. `site/src/data`
+  has the hero session, the recordings (which fill the use-case tabs) and the
+  comparison tables as JSON; benchmark results are in `site/bench/results`.
+- The docs are copied from `docs/*.md`, `docs/examples/*.md` and `lib/agents.md` into
+  `site/src/content/docs/docs` every time you run `dev` or `build`. That
+  folder is git-ignored: edit the sources, never the copy. Relative links to
+  repo files are rewritten to GitHub URLs, and a link to a file that doesn't
+  exist fails the sync.
+- `site/scripts` has the sync, the source check and the social card.
+  Benchmark code and results are in `site/bench`.
+
+Use the Node version in `site/.nvmrc`. From `site/`:
+
+```bash
+npm ci
+npm run dev             # syncs the docs and serves the site locally
+npm run build           # syncs the docs, builds into dist/ and validates every link
+npm run test:unit
+npm run test:e2e        # builds a fixture site into dist-fixtures and tests it in Chromium
+npm run check:sources   # fetches every source URL in the comparison data and checks its quote
+npm run og              # redraws the social card and stamps which hero session it shows
+npm run check:release   # fails while a placeholder remains
+```
+
+`check:release` fails while the hero session, any recording or the benchmark
+results are still placeholders, so the site can't be deployed half-finished.
+It also fails when the social card was drawn from an older hero session: run
+`npm run og` after changing `src/data/hero-session.json`.
+
+### The benchmark
+
+`site/bench/run.sh` times dcvm, Multipass, Vagrant, virt-install and Docker
+on one host and writes `site/bench/results/<date>-<host>.json`. The site
+reads the newest file in that folder when it builds, so a new run changes
+the charts without any other edit. See
+[site/bench/README.md](../site/bench/README.md) for what it measures, how to
+run it and what it leaves behind.
+
+### Deploying
+
+[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) tests and
+builds the site on every pull request that touches `site/`, `docs/`,
+`lib/agents.md`, `dcvm` or the workflow, and deploys from `main`. Pushes to
+`main` and manual runs also run `check:sources`; if it fails, the run shows
+a warning and still deploys, so a source site that is briefly down can't
+block a release. The repository's Pages source must be *GitHub Actions*. A
+pull request that only changes `site/**`, `docs/demo/**` or `pages.yml`
+skips the version bump check.
+
 ## Recording the demos
 
-The GIFs in the README are recorded from real sessions with
-[VHS](https://github.com/charmbracelet/vhs) v0.12.1. Each `docs/demo/*.tape`
-types real commands into a real dcvm host; nothing is mocked. Waits for a VM
-to boot are hidden, and each GIF says so in its caption or on screen.
+The GIFs in the README and the videos on the website are recorded from real
+sessions with [VHS](https://github.com/charmbracelet/vhs) v0.12.1. Each
+`docs/demo/*.tape` types real commands into a real dcvm host; nothing is
+mocked. Waits for a VM to boot are hidden, and each recording says so in its
+caption or on screen.
 
 They are recorded on a GitHub-hosted runner by
 [`.github/workflows/demos.yml`](../.github/workflows/demos.yml): the runner is
@@ -154,26 +209,59 @@ a fresh Ubuntu 24.04 VM with KVM, so it serves as the dcvm host and is thrown
 away afterwards. Run it from the Actions tab (*Record demos*) or with:
 
 ```bash
-gh workflow run demos.yml -f tapes="hero backup daily"   # README GIFs from this checkout
-gh workflow run demos.yml -f tapes=quickstart            # install GIF; installs from main
-gh workflow run demos.yml -f tapes=screens               # screenshots of every long screen
-gh run download --name demos                             # GIFs and screenshots
+gh workflow run demos.yml                       # every GIF, site video and the hero session
+gh workflow run demos.yml -f tapes="hero backup" # some of them, in the table's order
+gh workflow run demos.yml -f tapes=quickstart   # install GIF; installs from main
+gh workflow run demos.yml -f tapes=screens      # screenshots of every long screen
+gh run download --name demos                    # GIFs, videos and screenshots
 ```
 
-| Tape | GIF | Starting state (set by `docs/demo/prepare.sh`) |
-| :--- | :-- | :--------------------------------------------- |
-| `hero.tape` | `hero.gif` | dcvm installed from the checkout, Ubuntu 24.04 image downloaded, no VMs |
-| `backup.tape` | `backup.gif` (3x playback) | `web` from `hero.tape`, booted |
-| `daily.tape` | `daily.gif` | `web` and `ctf` (Debian 13) running |
+Put the downloaded `docs/demo/*.gif` and `site/public/demo/*` in the same
+folders of the repository, then set `"media": true` for each new video in
+`site/src/data/recordings.json`. The commands listed beside a video there
+must be typed in its tape, in the same order; `npm run test:unit` in `site/`
+checks it.
+
+| Tape | Output | Starting state (set by `docs/demo/prepare.sh`) |
+| :--- | :----- | :--------------------------------------------- |
+| `hero.tape` | `hero.gif`, site video | dcvm installed from the checkout, Ubuntu 24.04 image downloaded, no VMs |
+| `backup.tape` | `backup.gif` (3x playback), site video | `web` from `hero.tape`, booted |
+| `daily.tape` | `daily.gif`, site video | `web` and `ctf` (Debian 13) running |
+| `agent-loop.tape` | `agent-loop.gif`, site video | User `agent` (added with `dcvm user add`) with the sample project in `~/project`; no `vm1`; `jq` on the host |
+| `users.tape` | `users.gif`, site video | Accounts `alice` and `bob`, not yet dcvm users; `/etc/dcvm/limits.conf` with 2 VMs and 4096 MB per user, 1024 MB for bob; no `lab1` or `lab2` |
+| `agent-isolation.tape` | `agent-isolation.gif`, site video | Users `agent` and `alice`; alice's `lab` at 10.10.10.60, not shared; agent's `vm1` answering on SSH |
+| `agent-ttl.tape` | `agent-ttl.gif`, site video | User `agent` with no `vm1`; `jq` on the host |
 | `quickstart.tape` | `quickstart.gif` (4x playback) | A fresh runner; it runs the README one-liner, so it shows `main` |
 | `screens.tape` | screenshots | A fresh runner; installs from the checkout |
+| `agent-real.tape` | site video | Claude Code on a workstation and dcvm on node4; recorded by hand, see [docs/demo/agent-real.md](demo/agent-real.md) |
 
 `_style.tape` holds the shared look (JetBrains Mono 16, 1200x720, Catppuccin
 Mocha, colourful window bar, teal margin) and `_login.tape` the hidden SSH
 login to `$LAB_HOST`, which sets a plain `lab# ` prompt and exports
-`VM_PASSWORD` from a root-only file, so no password is typed on camera. The
-same tapes work against any dcvm host you can SSH into as root: put the key in
-`./key` and run
+`VM_PASSWORD` from a root-only file, so no password is typed on camera.
+`_login-user.tape` logs in the same way and then becomes the user the tape
+names with `Env DEMO_USER`, with a `<user>@lab$ ` prompt and `DCVM_PASSWORD`
+from that user's `~/.demo-pass` (mode 600). The tapes that switch users do so
+off camera, with `su -`. VHS types into a terminal, where `dcvm create` asks
+questions, so the users' tapes pass `-f`; an agent without a terminal needs
+none.
+
+`prepare.sh` is meant for throwaway hosts, a GitHub runner or a nested test
+host: it adds the accounts `agent`, `alice` and `bob`, makes them dcvm users,
+and leaves their VMs behind. It deletes a VM only when it belongs to the
+tape's own user, and stops (asking you to remove or rename it) when a VM of
+that name belongs to someone else, or when the home folder already holds a
+different `project` or `capture-hero.sh` (for example after the script changed
+in a newer checkout). The `users` tape replaces `/etc/dcvm/limits.conf` with small
+quotas; `prepare.sh cleanup` puts back the file that was there (or removes it
+if there was none). The workflow runs it after the recording step, even when a
+tape failed.
+
+The same tapes work against any dcvm host you can SSH into as root, such as a
+nested test host: copy the checkout to `/root/dcvm-src` there (or set
+`DCVM_SRC` for `prepare.sh`), write a VM password to `/root/.demo-pass`
+(mode 600), run `prepare.sh <tape>` as root before each tape and
+`prepare.sh cleanup` after the last, put the key in `./key` and run
 `docker run --rm --network host -e LAB_HOST=<host> -v "$PWD":/vhs -w /vhs <vhs image with openssh-client> docs/demo/hero.tape`.
 
 **Check every GIF** before committing it: look at the last frame and a
@@ -188,3 +276,34 @@ ffmpeg -v error -i docs/demo/hero.gif -vf "fps=1/2,scale=600:-1,tile=4x4" -frame
 The workflow runs `docs/demo/shrink.sh` on each GIF: 20 fps keeps typing and
 spinners smooth, and a 64-colour palette built from all pixels keeps the
 coloured labels.
+
+Each tape also writes `docs/demo/<name>.mp4` (git-ignored), and
+`docs/demo/site-media.sh <name>` makes the website's files from it:
+`site/public/demo/<name>.webm` (VP9) and `.mp4` (H.264), each at most 1.5 MB,
+and a `.jpg` poster of at most 80 KB, the last frame unless you pass a time
+(`site-media.sh users 00:00:20`). It lowers the quality step by step until a
+file fits, and fails if none does. It needs ffmpeg; the workflow runs it in
+the VHS image. Check the videos as you check the GIFs.
+
+### The hero session
+
+The terminal at the top of the website replays `site/src/data/hero-session.json`,
+captured from a real run by `docs/demo/capture-hero.sh`. The workflow's
+`hero-session` step captures it into `screens/hero-session.json`. On another
+host, run `prepare.sh agent-loop` as root, which also puts the script in
+`agent`'s home, then:
+
+```bash
+sudo -iu agent bash capture-hero.sh > hero-session.json
+```
+
+It runs the agent loop without a terminal, as an agent does (`create` with
+`-k make`, as Ubuntu's cloud image has no `make`; `wait`; `cp`; `exec`;
+`delete`), keeps each command's output as a terminal shows it, and turns the
+longest silence of `create` and `wait` into a line such as
+`waiting for SSH (54 s, shortened)`. It stops without printing anything when
+a step fails or is missing, or when the VM password (from `DCVM_PASSWORD`,
+`~/.demo-pass` or `/root/.demo-pass`) shows anywhere in the raw output. Copy the result to
+`site/src/data/hero-session.json` and run `npm run og` in `site/`.
+`capture-hero.sh --build <folder>` prints the JSON of a capture already made;
+the unit tests use it.

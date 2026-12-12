@@ -113,3 +113,15 @@ testing/__pycache__/
 # Python bytecode (py_compile checks)
 __pycache__/
 *.pyc
+
+# Website (site/)
+node_modules/
+site/.astro/
+site/src/content/docs/docs/
+site/dist-fixtures/
+site/test-results/
+site/playwright-report/
+site/public/demo/*.gif
+
+# Demos: the tapes' MP4s, made into site/public/demo by docs/demo/site-media.sh
+docs/demo/*.mp4

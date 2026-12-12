@@ -27,7 +27,24 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           path: repo-head
 
+      - name: Detect site-only changes
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          changed=$(git -C repo-head diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
+          if [[ -n "$changed" ]] && ! grep -qvE '^(site/|docs/demo/|\.github/workflows/pages\.yml$)' <<<"$changed"; then
+            echo "::notice::Only site/demo files changed; no version bump needed"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Validate version bump in `dcvm`
+        if: steps.scope.outputs.skip != 'true'
         run: |
           set -euo pipefail
 
@@ -68,5 +85,5 @@ jobs:
           echo "Version bump validation passed"
 
       - name: Success message
-        if: success()
+        if: success() && steps.scope.outputs.skip != 'true'
         run: echo "Version bump check OK"

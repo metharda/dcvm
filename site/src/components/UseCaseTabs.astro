@@ -1,0 +1,122 @@
+---
+import Recording from './Recording.astro';
+import { recordings as all, type Recording as Rec } from '../lib/recordings';
+
+interface Props {
+  recordings?: Rec[];
+}
+
+const { recordings = all } = Astro.props;
+const tabbed = recordings.filter((r) => r.tab);
+---
+
+<div class="tabs" data-tabs>
+  {/* hides the other panels before first layout so their posters don't load; tabs.ts takes over */}
+  <script is:inline>
+    ((root) => {
+      root.dataset.tabs = 'pending';
+      document.addEventListener('DOMContentLoaded', () => {
+        if (root.dataset.tabs === 'pending') root.dataset.tabs = '';
+      });
+    })(document.currentScript.parentElement);
+  </script>
+  <div class="tablist" role="tablist" aria-label="Use cases" hidden>
+    {
+      tabbed.map((r) => (
+        <button type="button" role="tab" id={`uses-tab-${r.id}`} aria-controls={`uses-${r.id}`} aria-selected="false" tabindex="-1">
+          {r.tab}
+        </button>
+      ))
+    }
+  </div>
+  <div class="panels">
+    {
+      tabbed.map((r) => (
+        <div class="panel" id={`uses-${r.id}`}>
+          <Recording recording={r} />
+        </div>
+      ))
+    }
+  </div>
+</div>
+
+<script>
+  import '../scripts/tabs.ts';
+</script>
+
+<style>
+  .tablist {
+    display: flex;
+    gap: 1rem;
+    margin: 0 -0.375rem 2.5rem;
+    overflow-x: auto;
+    background: linear-gradient(var(--rule), var(--rule)) center bottom / calc(100% - 0.75rem) 1px no-repeat;
+    scrollbar-width: none;
+  }
+
+  @media (max-width: 599px) {
+    .tablist {
+      gap: 0.5rem;
+      padding-inline-end: 1.5rem;
+      scroll-padding-inline-end: 1.5rem;
+      mask-image: linear-gradient(to left, transparent, #000 1.5rem);
+    }
+  }
+
+  .tablist[hidden] {
+    display: none;
+  }
+
+  [role='tab'] {
+    flex: none;
+    margin: 0;
+    padding: 0.75rem 0.375rem;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--ink-muted);
+    font: inherit;
+    font-size: 1rem;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  [role='tab']:hover {
+    color: var(--ink);
+  }
+
+  [role='tab']:focus-visible {
+    outline-offset: -2px;
+  }
+
+  [role='tab'][aria-selected='true'] {
+    border-bottom-color: var(--link);
+    color: var(--ink);
+  }
+
+  [data-tabs='pending'] .panel + .panel {
+    display: none;
+  }
+
+  .panels {
+    display: grid;
+    gap: 4.5rem;
+  }
+
+  .panel:focus-visible {
+    outline-offset: 8px;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-tabs='switched'] .panel {
+      animation: fade-in 150ms ease-out;
+    }
+  }
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+</style>

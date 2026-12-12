@@ -1,0 +1,236 @@
+{
+  "schema": 1,
+  "placeholder": false,
+  "date": "2026-12-12",
+  "host": {
+    "name": "node4",
+    "cpu": "Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz",
+    "ram_gb": 15.6,
+    "disk": "SSD, Netac NVMe SSD 256GB (238.5G)",
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "kernel": "6.12.107+deb13-amd64"
+  },
+  "libvirtd_mem_mb": 39.9,
+  "tools": [
+    {
+      "id": "dcvm",
+      "name": "dcvm",
+      "version": "1.0.0",
+      "kind": "vm",
+      "image": "ubuntu-24.04-server-cloudimg-amd64.img (dcvm -o 4)",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 18.28,
+          "create_s": 3.65,
+          "delete_s": 9.76
+        },
+        {
+          "ok": true,
+          "usable_s": 16.89,
+          "create_s": 3.51,
+          "delete_s": 9.33
+        },
+        {
+          "ok": true,
+          "usable_s": 18.32,
+          "create_s": 3.85,
+          "delete_s": 9.62
+        },
+        {
+          "ok": true,
+          "usable_s": 17.96,
+          "create_s": 3.84,
+          "delete_s": 10.09
+        },
+        {
+          "ok": true,
+          "usable_s": 18.00,
+          "create_s": 4.00,
+          "delete_s": 9.87
+        }
+      ],
+      "extra_disk_mb": 1618.4,
+      "idle_mem_mb": 0.0,
+      "loop_lines": 5,
+      "loop_script": "dcvm create t1 --ttl 1h --wait --json\ndcvm exec t1 -- uname -a\nstatus=$?\ndcvm delete t1 --yes --json\nexit \"$status\"\n"
+    },
+    {
+      "id": "multipass",
+      "name": "Multipass",
+      "version": "1.17.2",
+      "kind": "vm",
+      "image": "Multipass image 24.04 (20261017)",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 25.21,
+          "create_s": 24.80,
+          "delete_s": 0.39
+        },
+        {
+          "ok": true,
+          "usable_s": 24.61,
+          "create_s": 24.25,
+          "delete_s": 0.46
+        },
+        {
+          "ok": true,
+          "usable_s": 35.28,
+          "create_s": 34.91,
+          "delete_s": 0.48
+        },
+        {
+          "ok": true,
+          "usable_s": 25.30,
+          "create_s": 24.94,
+          "delete_s": 0.40
+        },
+        {
+          "ok": true,
+          "usable_s": 24.59,
+          "create_s": 24.21,
+          "delete_s": 0.45
+        }
+      ],
+      "extra_disk_mb": 1139.4,
+      "idle_mem_mb": 454.0,
+      "loop_lines": 5,
+      "loop_script": "multipass launch 24.04 --name t1\nmultipass exec t1 -- uname -a\nstatus=$?\nmultipass delete --purge t1\nexit \"$status\"\n"
+    },
+    {
+      "id": "vagrant",
+      "name": "Vagrant",
+      "version": "2.3.8.dev, vagrant-libvirt 0.12.2",
+      "kind": "vm",
+      "image": "cloud-image/ubuntu-24.04 v20260926.0.0",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 19.79,
+          "create_s": 18.77,
+          "delete_s": 2.11
+        },
+        {
+          "ok": true,
+          "usable_s": 19.78,
+          "create_s": 18.78,
+          "delete_s": 2.24
+        },
+        {
+          "ok": true,
+          "usable_s": 18.80,
+          "create_s": 17.81,
+          "delete_s": 2.10
+        },
+        {
+          "ok": true,
+          "usable_s": 20.90,
+          "create_s": 19.92,
+          "delete_s": 2.33
+        },
+        {
+          "ok": true,
+          "usable_s": 19.82,
+          "create_s": 18.79,
+          "delete_s": 2.17
+        }
+      ],
+      "extra_disk_mb": 55.2,
+      "idle_mem_mb": 0.0,
+      "loop_lines": 7,
+      "loop_script": "cd \"$(mktemp -d)\" || exit\nvagrant init --minimal cloud-image/ubuntu-24.04\nvagrant up --provider=libvirt\nvagrant ssh -c 'uname -a'\nstatus=$?\nvagrant destroy -f\nexit \"$status\"\n"
+    },
+    {
+      "id": "virt-install",
+      "name": "virt-install",
+      "version": "5.0.0, libvirt 11.3.0, QEMU 10.0.13",
+      "kind": "vm",
+      "image": "noble-server-cloudimg-amd64.img (cloud-images.ubuntu.com, downloaded 2026-12-12)",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 13.57,
+          "create_s": 1.41,
+          "delete_s": 0.34
+        },
+        {
+          "ok": true,
+          "usable_s": 12.54,
+          "create_s": 1.45,
+          "delete_s": 0.37
+        },
+        {
+          "ok": true,
+          "usable_s": 13.06,
+          "create_s": 1.38,
+          "delete_s": 0.31
+        },
+        {
+          "ok": true,
+          "usable_s": 12.96,
+          "create_s": 1.35,
+          "delete_s": 0.31
+        },
+        {
+          "ok": true,
+          "usable_s": 12.75,
+          "create_s": 1.35,
+          "delete_s": 0.37
+        }
+      ],
+      "extra_disk_mb": 50.7,
+      "idle_mem_mb": 0.0,
+      "loop_lines": 13,
+      "loop_script": "cd /var/lib/libvirt/images || exit\nqemu-img create -f qcow2 -F qcow2 -b noble-server-cloudimg-amd64.img t1.qcow2\nprintf '#cloud-config\\nssh_authorized_keys: [\"%s\"]\\n' \"$(cat ~/.ssh/id_ed25519.pub)\" >user-data\nprintf 'instance-id: t1\\n' >meta-data\ngenisoimage -output t1-seed.iso -volid cidata -joliet -rock user-data meta-data\nvirt-install --name t1 --memory 2048 --vcpus 2 --import --disk t1.qcow2 --disk t1-seed.iso,device=cdrom --os-variant ubuntu24.04 --network network=default --graphics none --noautoconsole\nuntil ip=$(virsh domifaddr t1 --source lease | awk '/ipv4/ {sub(\"/.*\", \"\", $4); print $4}') && [ -n \"$ip\" ] && ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new \"ubuntu@$ip\" true; do sleep 1; done\nssh \"ubuntu@$ip\" uname -a\nstatus=$?\nvirsh destroy t1\nvirsh undefine t1 --nvram\nrm -f t1.qcow2 t1-seed.iso user-data meta-data\nexit \"$status\"\n"
+    },
+    {
+      "id": "docker",
+      "name": "Docker",
+      "version": "26.1.5+dfsg1",
+      "kind": "container",
+      "image": "ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b",
+      "runs": [
+        {
+          "ok": true,
+          "usable_s": 0.29,
+          "create_s": 0.23,
+          "delete_s": 0.15,
+          "oneshot_s": 0.31
+        },
+        {
+          "ok": true,
+          "usable_s": 0.26,
+          "create_s": 0.20,
+          "delete_s": 0.12,
+          "oneshot_s": 0.30
+        },
+        {
+          "ok": true,
+          "usable_s": 0.27,
+          "create_s": 0.19,
+          "delete_s": 0.14,
+          "oneshot_s": 0.36
+        },
+        {
+          "ok": true,
+          "usable_s": 0.26,
+          "create_s": 0.18,
+          "delete_s": 0.15,
+          "oneshot_s": 0.37
+        },
+        {
+          "ok": true,
+          "usable_s": 0.28,
+          "create_s": 0.19,
+          "delete_s": 0.14,
+          "oneshot_s": 0.33
+        }
+      ],
+      "extra_disk_mb": 74.6,
+      "idle_mem_mb": 103.8,
+      "loop_lines": 1,
+      "loop_script": "docker run --rm ubuntu:24.04 uname -a\n"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+:root {
+  --page: #181825;
+  --surface: #1E1E2E;
+  --mat: #0E7490;
+  --ink: #CDD6F4;
+  --ink-muted: #A6ADC8;
+  --link: #7DD3E6;
+  --rule: #313244;
+  --chart-accent: #1FA7C0;
+  --chart-gray: #6C7086;
+  --term-green: #A6E3A1;
+  --term-yellow: #F9E2AF;
+  --term-red: #F38BA8;
+  --term-blue: #89B4FA;
+  --font-text: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+}

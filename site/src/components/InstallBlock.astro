@@ -1,0 +1,41 @@
+---
+import site from '../data/site.json';
+import CopyButton from './CopyButton.astro';
+
+const base = import.meta.env.BASE_URL;
+---
+
+<div>
+  <div class="block">
+    <pre tabindex="0"><code translate="no">{site.install}</code></pre>
+    <CopyButton text={site.install} label="Copy the install command" />
+  </div>
+  <p class="caption">The installer runs as root. <a href={`${base}docs/installation/`}>Read it first</a>.</p>
+</div>
+
+<style>
+  .block {
+    display: flex;
+    align-items: stretch;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    background: var(--surface);
+  }
+
+  pre {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0.9rem 1rem;
+    overflow-x: auto;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--ink);
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+  }
+
+  .caption {
+    margin: 0.75rem 0 0;
+  }
+</style>

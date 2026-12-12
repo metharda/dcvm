@@ -2,6 +2,7 @@
 # Real time. Only the wait for first boot (cloud-init installing packages) is
 # cut, and the tape says so on screen.
 Output docs/demo/hero.gif
+Output docs/demo/hero.mp4
 Source docs/demo/_style.tape
 Source docs/demo/_login.tape
 

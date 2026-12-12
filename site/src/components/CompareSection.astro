@@ -1,0 +1,543 @@
+---
+import BarChart from './BarChart.astro';
+import { metricRows, type Metric, type Results } from '../lib/bench';
+import { formatValue } from '../lib/chart';
+import { startOf, validateComparisons, type Cell, type Comparisons, type TextCell } from '../lib/comparisons';
+import data from '../data/comparisons.json';
+import site from '../data/site.json';
+
+interface Props {
+  results: Results;
+  file: string;
+}
+
+const { results, file } = Astro.props;
+const comparisons = data as Comparisons;
+const problems = validateComparisons(comparisons, results);
+if (problems.length) throw new Error(`src/data/comparisons.json:\n${problems.join('\n')}`);
+
+const base = import.meta.env.BASE_URL;
+const charts: { title: string; metric: Metric; unit: string }[] = [
+  { title: 'Time to a usable VM', metric: 'usable_s', unit: 's' },
+  { title: 'Create command returns', metric: 'create_s', unit: 's' },
+  { title: 'Delete', metric: 'delete_s', unit: 's' },
+  { title: 'Extra disk per VM', metric: 'extra_disk_mb', unit: 'MB' },
+];
+const words = { yes: 'Yes', no: 'No', partial: 'Partly', 'not documented': 'Not documented' };
+const href = (url: string) => (url.startsWith('https://') ? url : `${base}${url}`);
+const code = (text: string) => text.split('`').map((part, i) => ({ part, code: i % 2 === 1 }));
+const names: Record<string, string> = Object.fromEntries(results.tools.map((t) => [t.id, t.name]));
+const runs = Math.max(0, ...results.tools.filter((t) => t.kind === 'vm').map((t) => t.runs.length));
+const { host } = results;
+const benchReadme = `${site.repo}/blob/main/site/bench/README.md`;
+const rawResults = `${site.repo}/blob/main/site/bench/results/${file}`;
+
+const valueRows = [
+  { label: 'Own kernel', key: 'own_kernel' },
+  { label: 'Full distribution with systemd', key: 'full_distro' },
+  { label: 'Runs Docker inside', key: 'docker_inside' },
+] as const;
+const textRows = [
+  { label: 'Needs root', key: 'needs_root' },
+  { label: 'Isolation boundary', key: 'boundary' },
+] as const;
+const starts = comparisons.approaches.map((a) => startOf(a, results));
+const loops = results.tools.filter((t) => t.kind === 'vm');
+const mb = (v: number) => (v === 0 ? '0' : formatValue(v));
+---
+
+<div class="compare">
+  <p class="lede">
+    dcvm next to Multipass, Vagrant with vagrant-libvirt, and <code>virt-install</code> with a cloud-init seed made by
+    hand, each making the same Ubuntu 24.04 VM on one machine. Shorter bars are faster or smaller.
+  </p>
+
+  <div class="charts">
+    {charts.map((c) => <BarChart title={c.title} metric={c.metric} unit={c.unit} rows={metricRows(results, c.metric)} />)}
+  </div>
+
+  {
+    results.placeholder ? (
+      <p class="method caption">
+        Not measured yet. <a href={benchReadme}>How it is measured</a> is in the repository.
+      </p>
+    ) : (
+      <p class="method caption">
+        Measured on {host.name}: {host.cpu}, {host.ram_gb} GB of memory, {host.disk}, {host.os}. Each tool made an
+        Ubuntu 24.04 VM with 2 vCPUs and 2 GB of memory {runs} times, in a new random order each round, with images
+        downloaded beforehand. Bars show the median; the line across a bar runs from the fastest run to the slowest. dcvm
+        upgrades the VM's packages on first boot by default, and its extra disk is measured after that; the other tools
+        leave the image's packages as they are.{' '}
+        <a href={benchReadme}>How it was measured</a> and <a href={rawResults}>the raw results</a> are in the
+        repository.
+      </p>
+    )
+  }
+
+  <div class="block">
+    <h3 id="approaches-title">VMs, containers and microVMs</h3>
+    <p>
+      Containers start faster than a full VM: there is no operating system to boot. A microVM with a minimal kernel and
+      root file system comes close, but isn’t a full distribution. A VM is still the right call when an agent’s work
+      needs its own kernel, a full distribution with systemd and its services, or Docker inside it without{' '}
+      <code>--privileged</code>, and when it shouldn’t share the host’s kernel with everything else.
+    </p>
+    <div class="scroll" role="region" aria-labelledby="approaches-title" tabindex="0">
+      <table class="grid approaches">
+        <thead>
+          <tr>
+            <td></td>
+            {
+              comparisons.approaches.map((a) => (
+                <th scope="col" data-col={a.id}>
+                  {a.name}
+                </th>
+              ))
+            }
+          </tr>
+        </thead>
+        <tbody>
+          {
+            valueRows.map((row) => (
+              <tr>
+                <th scope="row">{row.label}</th>
+                {comparisons.approaches.map((a) => {
+                  const cell: Cell = a[row.key];
+                  return (
+                    <td data-col={a.id} data-value={cell.value}>
+                      {cell.url ? <a href={href(cell.url)}>{words[cell.value]}</a> : <span class="value">{words[cell.value]}</span>}
+                      {cell.note && (
+                        <span class="note">{code(cell.note).map((p) => (p.code ? <code>{p.part}</code> : p.part))}</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))
+          }
+          <tr>
+            <th scope="row">Start time</th>
+            {
+              comparisons.approaches.map((a, i) => {
+                const s = starts[i];
+                return (
+                  <td data-col={a.id} data-start={s.source}>
+                    {s.value === null ? (
+                      <span class="value">{s.source === 'measured' ? 'Not measured yet' : 'Not documented'}</span>
+                    ) : (
+                      <span class="value number">
+                        {s.source === 'quoted' && '≤ '}
+                        {formatValue(s.value)} {s.unit}
+                      </span>
+                    )}
+                    {(s.source !== 'measured' || s.value !== null) && (
+                      <span class="note">
+                        {s.source === 'measured' && (
+                          <>
+                            Measured, median of {s.runs} runs:{' '}
+                            {code(s.note ?? '').map((p) => (p.code ? <code>{p.part}</code> : p.part))}.
+                            {s.oneshot != null && (
+                              <>
+                                {' '}
+                                Median of a one-off <code>docker run --rm ubuntu:24.04 true</code>: {formatValue(s.oneshot)} s.
+                              </>
+                            )}
+                          </>
+                        )}
+                        {s.source === 'quoted' && (
+                          <>
+                            Quoted: {code(s.note ?? '').map((p) => (p.code ? <code>{p.part}</code> : p.part))}.{' '}
+                            <a href={s.url}>Source</a>
+                          </>
+                        )}
+                        {s.source === 'not documented' && (
+                          <>
+                            {s.note} {s.url && <a href={s.url}>Source</a>}
+                          </>
+                        )}
+                      </span>
+                    )}
+                  </td>
+                );
+              })
+            }
+          </tr>
+          {
+            textRows.map((row) => (
+              <tr>
+                <th scope="row">{row.label}</th>
+                {comparisons.approaches.map((a) => {
+                  const cell: TextCell = a[row.key];
+                  return (
+                    <td data-col={a.id} class="text">
+                      {code(cell.text).map((p) => (p.code ? <code>{p.part}</code> : p.part))}
+                      <a class="note" href={href(cell.url!)}>
+                        {a.id === 'dcvm' ? 'In the docs' : 'Source'}
+                      </a>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+    <p class="caption" data-approaches-caption>
+      {
+        !results.placeholder && (
+          <>
+            Measured: dcvm and Docker on the benchmark host above, from the create command until a command runs
+            inside.{' '}
+          </>
+        )
+      }
+      Quoted: from the project’s or provider’s own documentation, linked in the cell.
+    </p>
+  </div>
+
+  <div class="block">
+    <h3 id="features-title">What an agent needs from it</h3>
+    <p>
+      From each tool’s own documentation; every answer links to the page it comes from. “Not documented” means we found
+      nothing either way.
+    </p>
+    <div class="scroll" role="region" aria-labelledby="features-title" tabindex="0">
+      <table class="grid features">
+        <thead>
+          <tr>
+            <td></td>
+            {
+              comparisons.features.tools.map((t) => (
+                <th scope="col" data-col={t}>
+                  {names[t] ?? t}
+                </th>
+              ))
+            }
+          </tr>
+        </thead>
+        <tbody>
+          {
+            comparisons.features.rows.map((row) => (
+              <tr>
+                <th scope="row">{row.feature}</th>
+                {comparisons.features.tools.map((t) => {
+                  const cell = row.cells[t];
+                  return (
+                    <td data-col={t} data-value={cell.value}>
+                      {cell.url ? <a href={href(cell.url)}>{words[cell.value]}</a> : <span class="value">{words[cell.value]}</span>}
+                      {cell.note && (
+                        <span class="note">{code(cell.note).map((p) => (p.code ? <code>{p.part}</code> : p.part))}</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="block">
+    <h3 id="loops-title">What an agent writes</h3>
+    <p>
+      The shortest script for each tool that creates a VM, waits for it, runs a test, reads its exit status and deletes
+      the VM, and the memory the tool’s own processes hold while nothing runs.
+    </p>
+    <div class="scroll narrow" role="region" aria-labelledby="loops-title" tabindex="0">
+      <table class="grid loops">
+        <thead>
+          <tr>
+            <td></td>
+            <th scope="col">Lines of shell</th>
+            <th scope="col">Memory while idle</th>
+          </tr>
+        </thead>
+        <tbody>
+          {
+            loops.map((t) => (
+              <tr data-tool={t.id}>
+                <th scope="row">{t.name}</th>
+                <td data-col={t.id} data-lines>
+                  <span class="value number">{t.loop_lines}</span>
+                </td>
+                <td data-col={t.id} data-mem={t.idle_mem_mb ?? 'none'}>
+                  {t.idle_mem_mb === null ? (
+                    <span class="value">Not measured yet</span>
+                  ) : (
+                    <span class="value number">{mb(t.idle_mem_mb)} MB</span>
+                  )}
+                  {t.idle_mem_mb === 0 && <span class="note">Nothing of its own stays running</span>}
+                </td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+    <p class="caption" data-libvirt>
+      Lines of shell count the script’s non-blank lines. Memory counts only each tool’s own processes, with no VM and
+      no command running; libvirt’s daemons, which every libvirt tool needs, are counted once, separately:{' '}
+      {results.libvirtd_mem_mb == null ? 'not measured yet.' : `${mb(results.libvirtd_mem_mb)} MB.`}
+    </p>
+    <div class="scripts">
+      {
+        loops.map((t) => (
+          <details data-tool={t.id}>
+            <summary>
+              The {t.name} script, {t.loop_lines} {t.loop_lines === 1 ? 'line' : 'lines'}
+            </summary>
+            <pre tabindex="0"><code translate="no">{t.loop_script}</code></pre>
+          </details>
+        ))
+      }
+    </div>
+  </div>
+
+  <p class="nongoals">
+    <a href={`${base}docs/non-goals/`}>What dcvm will not become, and what to use instead</a>
+  </p>
+</div>
+
+<style>
+  .compare {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2rem;
+  }
+
+  p {
+    margin: 0;
+    text-wrap: pretty;
+  }
+
+  code {
+    font-size: 0.85em;
+  }
+
+  .lede code,
+  .block > p code {
+    white-space: nowrap;
+  }
+
+  .charts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+  }
+
+  .method {
+    margin-top: -0.5rem;
+  }
+
+  .block {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    margin-top: 2.5rem;
+  }
+
+  h3 {
+    margin: 0;
+    font-size: 1.5rem;
+    line-height: 1.25;
+  }
+
+  .scroll {
+    overflow-x: auto;
+    scroll-padding-inline-start: 7.5rem;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 1rem;
+    line-height: 1.45;
+  }
+
+  th,
+  td {
+    padding: 0.65rem 0.75rem;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  tbody td,
+  thead th {
+    min-width: 10.5rem;
+  }
+
+  thead th {
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink-muted);
+    font-size: 0.9rem;
+    font-weight: 700;
+    vertical-align: bottom;
+  }
+
+  thead th[data-col='dcvm'] {
+    color: var(--ink);
+  }
+
+  tbody tr + tr > * {
+    border-top: 1px solid var(--rule);
+  }
+
+  thead td,
+  th[scope='row'] {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    width: 7.5rem;
+    min-width: 7.5rem;
+    background: var(--page);
+    font-size: 0.875rem;
+    font-weight: 700;
+  }
+
+  [data-col='dcvm'] {
+    background: var(--surface);
+  }
+
+  td > a:first-child:not(.note),
+  .value {
+    font-weight: 700;
+  }
+
+  .text {
+    font-size: 0.9375rem;
+  }
+
+  td code {
+    white-space: nowrap;
+  }
+
+  td a code {
+    font-weight: 400;
+  }
+
+  [data-value='not documented'] .value,
+  [data-start='not documented'] .value,
+  [data-start='measured'] .value:not(.number) {
+    color: var(--ink-muted);
+    font-weight: 400;
+  }
+
+  .number {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .note {
+    display: block;
+    margin-top: 0.2rem;
+    color: var(--ink-muted);
+    font-size: 0.875rem;
+    line-height: 1.4;
+  }
+
+  .note a {
+    font-weight: 400;
+  }
+
+  .block .caption {
+    margin-top: -0.25rem;
+  }
+
+  .narrow,
+  .scripts {
+    max-width: 52rem;
+  }
+
+  .loops thead th,
+  .loops tbody td {
+    min-width: 0;
+  }
+
+  [data-mem='none'] .value {
+    color: var(--ink-muted);
+    font-weight: 400;
+  }
+
+  .scripts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+  }
+
+  .scripts :focus-visible {
+    outline-offset: -2px;
+  }
+
+  details:last-child pre {
+    border-radius: 0 0 7px 7px;
+  }
+
+  details + details {
+    border-top: 1px solid var(--rule);
+  }
+
+  summary {
+    padding: 0.65rem 0.75rem;
+    font-size: 1rem;
+    cursor: pointer;
+  }
+
+  details pre {
+    margin: 0;
+    padding: 0.9rem 1rem;
+    overflow-x: auto;
+    border-top: 1px solid var(--rule);
+    background: var(--surface);
+    font-size: 0.8125rem;
+    line-height: 1.7;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+  }
+
+  details pre code {
+    font: inherit;
+  }
+
+  .nongoals {
+    margin-top: 1rem;
+  }
+
+  @media (max-width: 479px) {
+    tbody td,
+    thead th {
+      min-width: 9rem;
+    }
+  }
+
+  @media (min-width: 900px) {
+    th,
+    td {
+      padding: 0.75rem 1rem;
+    }
+
+    th[scope='row'] {
+      width: 12rem;
+      font-size: 0.95rem;
+    }
+
+    .scroll {
+      scroll-padding-inline-start: 12rem;
+    }
+
+    .charts {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 2rem;
+    }
+
+    .block {
+      margin-top: 3.5rem;
+    }
+  }
+</style>

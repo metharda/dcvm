@@ -1,0 +1,6 @@
+{
+  "tagline": "Ready Linux VMs on your own machine, one command each.",
+  "install": "bash -c \"$(curl -fsSL https://raw.githubusercontent.com/metharda/dcvm/main/lib/installation/install-dcvm.sh)\"",
+  "repo": "https://github.com/metharda/dcvm",
+  "description": "dcvm builds VMs from ten Linux cloud images or any installer ISO, on KVM and libvirt. People and their agents use it without root."
+}

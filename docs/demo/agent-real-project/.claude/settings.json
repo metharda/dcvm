@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "allow": ["Bash(ssh agent@node4 dcvm:*)", "Bash(scp:*)", "Read"]
+  }
+}

@@ -1,0 +1,7 @@
+100000	
+110000	Deleting vm1
+120000	
+2900000	  ✓ Stopped         shut down
+3100000	  ✓ Disk and files  /srv/datacenter/vms/vm1
+3200000	
+3300000	✓ vm1 deleted

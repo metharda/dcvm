@@ -3,15 +3,18 @@ name: Record demos
 # Records docs/demo tapes on a fresh GitHub runner, which acts as the dcvm
 # host (KVM is available on ubuntu runners), and uploads the results.
 #   screens: screenshots of every long screen, to review output changes
-#   hero backup daily: the README GIFs, in this order (each starts from the
-#     state the previous one leaves; docs/demo/prepare.sh sets up the rest)
+#   hero backup daily agent-loop users agent-isolation agent-ttl: the README
+#     GIFs and the site's videos, in this order (each starts from the state
+#     the previous one leaves; docs/demo/prepare.sh sets up the rest)
+#   hero-session: the website's hero terminal, captured by
+#     docs/demo/capture-hero.sh into screens/hero-session.json
 #   quickstart: the install GIF; run it on its own, it installs from main
 on:
   workflow_dispatch:
     inputs:
       tapes:
         description: Tapes to record, space separated
-        default: hero backup daily
+        default: hero backup daily agent-loop hero-session users agent-isolation agent-ttl
 
 permissions:
   contents: read
@@ -19,7 +22,7 @@ permissions:
 jobs:
   record:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 210
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -58,17 +61,28 @@ jobs:
 
       - name: Record
         env:
-          TAPES: ${{ inputs.tapes || 'hero backup daily' }}
+          TAPES: ${{ inputs.tapes || 'hero backup daily agent-loop hero-session users agent-isolation agent-ttl' }}
         run: |
           set -euo pipefail
           for tape in $TAPES; do
             echo "::group::$tape"
-            [ "$tape" = quickstart ] || sudo bash docs/demo/prepare.sh "$tape"
-            docker run --rm --network host -e LAB_HOST=127.0.0.1 -v "$PWD":/vhs -w /vhs dcvm-vhs "docs/demo/$tape.tape"
-            [ "$tape" = screens ] || docker run --rm -v "$PWD":/vhs -w /vhs --entrypoint bash dcvm-vhs docs/demo/shrink.sh "docs/demo/$tape.gif"
+            if [ "$tape" = hero-session ]; then
+              sudo bash docs/demo/prepare.sh agent-loop
+              sudo -iu agent bash capture-hero.sh | tee screens/hero-session.json
+            else
+              [ "$tape" = quickstart ] || sudo bash docs/demo/prepare.sh "$tape"
+              docker run --rm --network host -e LAB_HOST=127.0.0.1 -v "$PWD":/vhs -w /vhs dcvm-vhs "docs/demo/$tape.tape"
+              [ "$tape" = screens ] || docker run --rm -v "$PWD":/vhs -w /vhs --entrypoint bash dcvm-vhs docs/demo/shrink.sh "docs/demo/$tape.gif"
+              [ ! -f "docs/demo/$tape.mp4" ] || docker run --rm -v "$PWD":/vhs -w /vhs --entrypoint bash dcvm-vhs docs/demo/site-media.sh "$tape" ||
+                echo "::warning::site media for $tape failed"
+            fi
             echo "::endgroup::"
           done
           ls -la screens docs/demo/*.gif
+
+      - name: Restore the host's limits
+        if: always()
+        run: sudo bash docs/demo/prepare.sh cleanup
 
       - name: Collect the installer log
         if: always()
@@ -83,5 +97,8 @@ jobs:
             screens/*.png
             screens/*.gif
             screens/*.log
+            screens/*.json
             docs/demo/*.gif
+            docs/demo/*.mp4
+            site/public/demo/*
           if-no-files-found: warn

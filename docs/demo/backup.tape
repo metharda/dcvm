@@ -2,6 +2,7 @@
 # Recorded at real speed and played back 3x faster. The two waits for the VM
 # to boot again (after the backup and after the restore) are cut.
 Output docs/demo/backup.gif
+Output docs/demo/backup.mp4
 Source docs/demo/_style.tape
 Set PlaybackSpeed 3
 Source docs/demo/_login.tape

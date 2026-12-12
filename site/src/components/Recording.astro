@@ -1,0 +1,239 @@
+---
+import CopyButton from './CopyButton.astro';
+import { findRecording, type Recording } from '../lib/recordings';
+
+type Props = ({ id: string } | { recording: Recording }) & { stacked?: boolean };
+
+const rec = 'recording' in Astro.props ? Astro.props.recording : findRecording(Astro.props.id);
+const src = `${import.meta.env.BASE_URL}demo/${rec.id}`;
+const commands = rec.commands.join('\n');
+const blurb = rec.blurb.split('`');
+const { stacked = false } = Astro.props;
+---
+
+<figure class:list={['recording', { stacked }]} data-recording={rec.media ? '' : undefined}>
+  <div class="frame" data-frame>
+    {
+      rec.media ? (
+        <Fragment>
+          <img class="poster" src={`${src}.jpg`} alt="" width="1200" height="720" loading="lazy" decoding="async" />
+          <video muted playsinline loop preload="none" controls aria-label={`Recording: ${rec.title}`}>
+            <source src={`${src}.webm`} type="video/webm" />
+            <source src={`${src}.mp4`} type="video/mp4" />
+          </video>
+          <button type="button" class="toggle" data-toggle hidden>
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+              <path class="icon-pause" d="M5.5 3.5v9M10.5 3.5v9" />
+              <path class="icon-play" d="M5 3.2v9.6l7.5-4.8z" />
+            </svg>
+            <span class="word">Pause</span>
+          </button>
+        </Fragment>
+      ) : (
+        <div class="pending">
+          <span class="lights" aria-hidden="true"><span /><span /><span /></span>
+          <p>Recording not made yet</p>
+        </div>
+      )
+    }
+  </div>
+  <div class="text">
+    <h3>{rec.title}</h3>
+    <p class="blurb">{blurb.map((part, i) => (i % 2 ? <code>{part}</code> : part))}</p>
+    <div class="commands">
+      <pre tabindex="0"><code translate="no">{rec.commands.map((line) => <span class="line">{line}{'\n'}</span>)}</code></pre>
+      <CopyButton text={commands} label={`Copy the commands: ${rec.title}`} compact />
+    </div>
+  </div>
+  <figcaption class="caption">{rec.caption}</figcaption>
+</figure>
+
+<script>
+  import '../scripts/recording.ts';
+</script>
+
+<style>
+  .recording {
+    display: grid;
+    grid-template-areas: 'frame' 'text' 'caption';
+    gap: 1.5rem;
+    margin: 0;
+  }
+
+  .frame {
+    grid-area: frame;
+    position: relative;
+    overflow: hidden;
+    aspect-ratio: 5 / 3;
+    background: var(--mat);
+  }
+
+  .poster,
+  video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  [data-failed] video {
+    visibility: hidden;
+  }
+
+  .toggle {
+    position: absolute;
+    right: 0.5rem;
+    bottom: 0.5rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 2rem;
+    padding: 0 0.65rem;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    background: var(--page);
+    color: var(--ink-muted);
+    font: inherit;
+    font-size: 0.85rem;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .toggle[hidden] {
+    display: none;
+  }
+
+  .toggle:hover {
+    color: var(--ink);
+  }
+
+  .toggle svg {
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .toggle .icon-play,
+  .toggle[data-state='paused'] .icon-pause {
+    display: none;
+  }
+
+  .toggle[data-state='paused'] .icon-play {
+    display: inline;
+  }
+
+  .pending {
+    position: absolute;
+    inset: 3.333% 2%;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    background: var(--surface);
+  }
+
+  .pending p {
+    margin: 0;
+    color: var(--ink-muted);
+    font-size: 0.9rem;
+  }
+
+  .lights {
+    position: absolute;
+    top: 0.75rem;
+    left: 0.9rem;
+    display: flex;
+    gap: 7px;
+  }
+
+  .lights span {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--term-red);
+  }
+
+  .lights span:nth-child(2) {
+    background: var(--term-yellow);
+  }
+
+  .lights span:nth-child(3) {
+    background: var(--term-green);
+  }
+
+  .text {
+    grid-area: text;
+    min-width: 0;
+  }
+
+  h3 {
+    margin: 0;
+    font-size: 1.5rem;
+    line-height: 1.25;
+    text-wrap: balance;
+  }
+
+  .blurb {
+    margin: 0.75rem 0 1.5rem;
+    color: var(--ink-muted);
+    text-wrap: pretty;
+  }
+
+  .blurb code {
+    color: var(--ink);
+    white-space: nowrap;
+    font-size: 0.85em;
+  }
+
+  .commands {
+    display: flex;
+    align-items: stretch;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    background: var(--surface);
+  }
+
+  pre {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0.9rem 1rem;
+    overflow-x: auto;
+    font-size: 0.8125rem;
+    line-height: 1.7;
+    color: var(--ink);
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+  }
+
+  pre code {
+    font: inherit;
+  }
+
+  .line::before {
+    content: '$ ';
+    content: '$ ' / '';
+    color: var(--ink-muted);
+  }
+
+  .caption {
+    grid-area: caption;
+    margin: 0;
+  }
+
+  @media (min-width: 900px) {
+    .recording:not(.stacked) {
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
+      grid-template-areas: 'frame text' 'frame caption';
+      column-gap: 3rem;
+      row-gap: 1rem;
+    }
+
+    .frame {
+      align-self: start;
+    }
+  }
+</style>

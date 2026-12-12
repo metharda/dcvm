@@ -1,0 +1,35 @@
+---
+import Landing from '../../src/layouts/Landing.astro';
+import CompareSection from '../../src/components/CompareSection.astro';
+import type { Results } from '../../src/lib/bench';
+import sample from './bench/sample.json';
+import placeholder from './bench/placeholder.json';
+
+export function getStaticPaths() {
+  return [{ params: { variant: undefined } }, { params: { variant: 'placeholder' } }];
+}
+
+const empty = Astro.params.variant === 'placeholder';
+const results = (empty ? placeholder : sample) as Results;
+---
+
+<Landing title="Comparison fixture">
+  <main>
+    <section id="compare" aria-labelledby="compare-title">
+      <div class="wrap">
+        <h2 id="compare-title">How it compares</h2>
+        <CompareSection results={results} file={empty ? 'placeholder.json' : 'sample.json'} />
+      </div>
+    </section>
+  </main>
+</Landing>
+
+<style>
+  section {
+    padding-block: 3rem;
+  }
+
+  h2 {
+    margin: 0 0 2rem;
+  }
+</style>
