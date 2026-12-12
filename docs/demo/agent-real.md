@@ -1,39 +1,44 @@
 # Recording `agent-real`
 
-`agent-real.tape` records a real coding agent using dcvm: Claude Code on a Mac
-gets a plain task, "Run this project's tests in a fresh Debian VM on node4 with
-dcvm, then clean up. Run dcvm there as ssh agent@node4 dcvm <args>, without
-quotes around the dcvm part.", and drives dcvm on node4 over SSH as the user `agent`,
-the "agent on another machine" path in [users.md](../users.md#agents). Nothing
-past the task is scripted, so each take differs; keep one clean run.
+`agent-real.tape` records a real coding agent using dcvm: Claude Code on a
+workstation (Linux or macOS) gets a plain task, "Run this project's tests in
+a fresh Debian VM on node4 with dcvm, then clean up. Run dcvm there as ssh
+agent@node4 dcvm <args>, without quotes around the dcvm part.", and drives
+dcvm on node4 over SSH as the user `agent`, the "agent on another machine"
+path in [users.md](../users.md#agents). Nothing past the task is scripted, so
+each take differs; keep one clean run.
 
-It can't run in CI: it needs the Mac's logged-in `claude`, so VHS runs on the
-Mac (Homebrew), not in Docker.
+It can't run in CI: it needs the workstation's logged-in `claude`, so VHS runs
+on the workstation, not in Docker.
 
 ## Once, on node4
 
 Ask the owner first: node4 runs other VMs, and each step changes the host.
 
 1. dcvm 1.0 or later: `dcvm version`.
-2. A user `agent` in the `dcvm` group, with the Mac's public key:
+2. A user `agent` in the `dcvm` group, with the workstation's public key:
 
    ```bash
    sudo useradd -m -s /bin/bash agent
    sudo dcvm user add agent
    sudo install -d -m 700 -o agent -g agent ~agent/.ssh
-   sudo tee -a ~agent/.ssh/authorized_keys < mac-key.pub
+   sudo tee -a ~agent/.ssh/authorized_keys < workstation-key.pub
    sudo chown agent: ~agent/.ssh/authorized_keys
    ```
 
-3. From the Mac: `ssh agent@node4 dcvm whoami` says `user`, and
+3. From the workstation: `ssh agent@node4 dcvm whoami` says `user`, and
    `ssh agent@node4 dcvm list --json` prints `[]`.
 
-## Once, on the Mac
+## Once, on the workstation
 
 ```bash
-brew install vhs                          # brings ttyd and ffmpeg
+brew install vhs                          # macOS: brings ttyd and ffmpeg
 brew install --cask font-jetbrains-mono   # the font in _style.tape
 ```
+
+On Linux, put VHS v0.12.1, ttyd 1.7.7 and ffmpeg on `PATH` (the release
+binaries work; VHS finds an installed Chrome) and JetBrains Mono's TTF files in
+`~/.local/share/fonts`.
 
 Claude Code must be logged in. The project the agent works on is
 `agent-real-project/`: a Makefile whose `test` target runs `test.sh`, and

@@ -233,7 +233,7 @@ checks it.
 | `agent-ttl.tape` | `agent-ttl.gif`, site video | User `agent` with no `vm1`; `jq` on the host |
 | `quickstart.tape` | `quickstart.gif` (4x playback) | A fresh runner; it runs the README one-liner, so it shows `main` |
 | `screens.tape` | screenshots | A fresh runner; installs from the checkout |
-| `agent-real.tape` | site video | Claude Code on a Mac and dcvm on node4; recorded by hand, see [docs/demo/agent-real.md](demo/agent-real.md) |
+| `agent-real.tape` | site video | Claude Code on a workstation and dcvm on node4; recorded by hand, see [docs/demo/agent-real.md](demo/agent-real.md) |
 
 `_style.tape` holds the shared look (JetBrains Mono 16, 1200x720, Catppuccin
 Mocha, colourful window bar, teal margin) and `_login.tape` the hidden SSH
