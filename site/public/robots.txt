@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://metharda.github.io/dcvm/sitemap-index.xml

@@ -67,6 +67,13 @@ export default defineConfig({
       description: siteData.description,
       head: [
         { tag: 'meta', attrs: { name: 'theme-color', content: '#181825' } },
+        {
+          tag: 'meta',
+          attrs: {
+            name: 'google-site-verification',
+            content: 'YNyJlem7pDFFlJCWKBxj1EH0hc4kOo_aoACmVGy5fUg',
+          },
+        },
         { tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: ogImage } },
       ],
