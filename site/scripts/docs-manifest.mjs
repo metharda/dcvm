@@ -134,7 +134,7 @@ export const manifest = [
       'Inside dcvm: daemonless Bash architecture over KVM/QEMU and libvirt, cloud-init seed scrubbing, qcow2 overlays, Unix socket auth, and nftables filters.',
   },
   {
-    src: 'docs/compare.md',
+    src: 'site/content/compare.md',
     slug: 'compare',
     group: 'Reference',
     order: 15,

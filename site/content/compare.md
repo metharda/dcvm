@@ -7,8 +7,8 @@ with the tools people reach for on the same machine—Multipass, Vagrant with
 microVMs and cloud VMs—using measured runs and documented capabilities.
 
 See also the [interactive charts on the website](https://metharda.github.io/dcvm/#compare),
-[how the benchmark is run](../site/bench/README.md), and
-[What dcvm will not become](non-goals.md).
+[how the benchmark is run](../bench/README.md), and
+[What dcvm will not become](../../docs/non-goals.md).
 
 ## Measured VM benchmark
 
@@ -16,7 +16,7 @@ All five tools were measured on one machine (`node4`: Intel Core i7-10700F,
 15.6 GB RAM, NVMe SSD, Debian 13, kernel `6.12.107+deb13-amd64`), creating an
 Ubuntu 24.04 guest with 2 vCPUs and 2 GB RAM across 5 randomized rounds with
 images downloaded beforehand. Values below are medians from
-[2026-12-12-node4.json](../site/bench/results/2026-12-12-node4.json).
+[2026-12-12-node4.json](../bench/results/2026-12-12-node4.json).
 
 | Tool | Time to usable shell | Create returns | Delete | Extra disk per VM | Idle daemon memory | Script lines |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -49,13 +49,13 @@ and `virt-install`.)*
 
 | Capability | dcvm | Multipass | Vagrant (`vagrant-libvirt`) | `virt-install` | Docker |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Use without root or sudo** | Yes (`dcvm` group, [not root-equivalent](users.md#roles)) | Yes (shared daemon passphrase) | Partial (`qemu:///session`) | Partial (`qemu:///session`) | Partial (rootless opt-in; `docker` group is root-equivalent) |
-| **Isolation between users' machines** | Yes ([per-owner visibility + bridge `nwfilter`](security.md#isolation-between-vms)) | No (daemon access controls every VM) | Not documented | Not documented | No (shared daemon is root-equivalent) |
-| **Auto-delete after a TTL** | Yes ([`--ttl 2h`](usage.md#time-to-live)) | No | No | No | No (`--rm` waits for process exit) |
-| **JSON output across commands** | Yes ([`--json`](compatibility.md#json-output)) | Partial (`list`, `info`) | No (CSV-like lines) | No | Yes (`--format json`) |
-| **Stable documented exit codes** | Yes ([guaranteed in 1.x](compatibility.md#exit-statuses)) | Partial (`75` on timeout) | Not documented | Not documented | Partial (`125`–`127`) |
-| **Safe to retry create and delete** | Yes ([idempotent retries](compatibility.md#retries)) | Not documented | Not documented | Not documented | Not documented |
-| **Waits until the VM is ready** | Yes ([`create --wait`, `dcvm wait`](usage.md#waiting-until-a-vm-is-ready)) | Yes (`launch`) | Yes (`vagrant up`) | No (`--noautoconsole`) | No (`-d`) |
+| **Use without root or sudo** | Yes (`dcvm` group, [not root-equivalent](../../docs/users.md#roles)) | Yes (shared daemon passphrase) | Partial (`qemu:///session`) | Partial (`qemu:///session`) | Partial (rootless opt-in; `docker` group is root-equivalent) |
+| **Isolation between users' machines** | Yes ([per-owner visibility + bridge `nwfilter`](../../docs/security.md#isolation-between-vms)) | No (daemon access controls every VM) | Not documented | Not documented | No (shared daemon is root-equivalent) |
+| **Auto-delete after a TTL** | Yes ([`--ttl 2h`](../../docs/usage.md#time-to-live)) | No | No | No | No (`--rm` waits for process exit) |
+| **JSON output across commands** | Yes ([`--json`](../../docs/compatibility.md#json-output)) | Partial (`list`, `info`) | No (CSV-like lines) | No | Yes (`--format json`) |
+| **Stable documented exit codes** | Yes ([guaranteed in 1.x](../../docs/compatibility.md#exit-statuses)) | Partial (`75` on timeout) | Not documented | Not documented | Partial (`125`–`127`) |
+| **Safe to retry create and delete** | Yes ([idempotent retries](../../docs/compatibility.md#retries)) | Not documented | Not documented | Not documented | Not documented |
+| **Waits until the VM is ready** | Yes ([`create --wait`, `dcvm wait`](../../docs/usage.md#waiting-until-a-vm-is-ready)) | Yes (`launch`) | Yes (`vagrant up`) | No (`--noautoconsole`) | No (`-d`) |
 
 ## VMs vs containers, microVMs and cloud VMs
 
@@ -66,15 +66,15 @@ microVMs boot a minimal kernel and custom rootfs to `/sbin/init` in under
 developer or AI agent needs:
 
 - **Its own Linux kernel** rather than sharing the host's kernel
-  ([Base images](base-images.md#why-this-matters)).
+  ([Base images](../../docs/base-images.md#why-this-matters)).
 - **A full Linux distribution with systemd** across ten cloud images—Debian,
   Ubuntu, Arch Linux, Fedora and Kali—or any installer ISO
-  ([Agent guide](../lib/agents.md#operating-systems--o)).
+  ([Agent guide](../../lib/agents.md#operating-systems--o)).
 - **Docker inside the sandbox** without `--privileged` on the host
-  ([`-k docker`](usage.md#service-setup-for--k-packages)).
+  ([`-k docker`](../../docs/usage.md#service-setup-for--k-packages)).
 - **Multi-user and agent isolation on one machine** without an AWS account,
   cloud egress bills, or handing out `sudo`
-  ([Users and agents](users.md)).
+  ([Users and agents](../../docs/users.md)).
 
 ## When to pick another tool
 
@@ -87,4 +87,4 @@ developer or AI agent needs:
 - Pick **Vagrant** if your team already standardizes on `Vagrantfile`
   workflows across VirtualBox, VMware and libvirt.
 - Pick **Proxmox VE, Incus or KubeVirt** when you need clustering, live
-  migration across hosts, or a web UI ([Non-goals](non-goals.md)).
+  migration across hosts, or a web UI ([Non-goals](../../docs/non-goals.md)).
