@@ -1,4 +1,8 @@
 ---
+import site from '../data/site.json';
+import { dcvmVersion } from '../lib/version';
+import dcvmScript from '../../../dcvm?raw';
+
 interface Props {
   title: string;
   description: string;
@@ -6,15 +10,50 @@ interface Props {
 
 const { title, description } = Astro.props;
 const base = import.meta.env.BASE_URL;
+const homeUrl = new URL(base, Astro.site).href;
 const canonical = new URL(Astro.url.pathname, Astro.site).href;
 const image = new URL(`${base}og.png`, Astro.site).href;
 const imageAlt = 'The dcvm tagline above a terminal on a teal mat running dcvm create vm1 --ttl 2h --wait --json | jq';
+const version = dcvmVersion(dcvmScript);
+const structuredData = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'WebSite',
+      name: 'dcvm',
+      url: homeUrl,
+      description,
+    },
+    {
+      '@type': 'SoftwareApplication',
+      name: 'dcvm',
+      applicationCategory: 'DeveloperApplication',
+      operatingSystem: 'Linux',
+      softwareVersion: version,
+      description,
+      url: homeUrl,
+      sameAs: [site.repo],
+      license: 'https://www.apache.org/licenses/LICENSE-2.0',
+      isAccessibleForFree: true,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'USD',
+      },
+    },
+  ],
+};
+const structuredDataJson = JSON.stringify(structuredData).replace(/</g, '\\u003c');
 ---
 
 <title>{title}</title>
 <meta name="description" content={description} />
 <link rel="canonical" href={canonical} />
+<link rel="sitemap" href={`${base}sitemap-index.xml`} />
 <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
+<link rel="icon" href={`${base}favicon-96x96.png`} type="image/png" sizes="96x96" />
+<link rel="icon" href={`${base}favicon.ico`} sizes="48x48" />
+<link rel="apple-touch-icon" href={`${base}apple-touch-icon.png`} sizes="180x180" />
 <meta name="theme-color" content="#181825" />
 <meta name="google-site-verification" content="YNyJlem7pDFFlJCWKBxj1EH0hc4kOo_aoACmVGy5fUg" />
 <meta property="og:type" content="website" />
@@ -31,3 +70,4 @@ const imageAlt = 'The dcvm tagline above a terminal on a teal mat running dcvm c
 <meta name="twitter:description" content={description} />
 <meta name="twitter:image" content={image} />
 <meta name="twitter:image:alt" content={imageAlt} />
+<script is:inline type="application/ld+json" set:html={structuredDataJson} />

@@ -136,6 +136,40 @@ describe('toStarlight', () => {
     expect(out).toContain(':::tip\nTry it.\n:::');
     expect(out).not.toContain('- [Part](#part)');
   });
+  it('uses manifest description, seoTitle and emits JSON-LD in head', () => {
+    const md = readFileSync(new URL('../fixtures/docs/sample.md', import.meta.url), 'utf8');
+    const out = toStarlight(md, 'docs/usage.md', {
+      ...ctx,
+      site: 'https://metharda.github.io',
+      manifest: [
+        {
+          src: 'docs/usage.md',
+          slug: 'usage',
+          group: 'Start',
+          order: 2,
+          label: 'Usage',
+          seoTitle: 'Custom Usage Title | dcvm',
+          description: 'Custom concise description for the usage reference page.',
+        },
+      ],
+      root: new URL('../fixtures/', import.meta.url),
+    });
+    expect(out).toContain('description: "Custom concise description for the usage reference page."');
+    expect(out).toContain('  - tag: title\n    content: "Custom Usage Title | dcvm"');
+    const m = out.match(/type: application\/ld\+json\n    content: ("(?:\\.|[^"])*")/);
+    expect(m).not.toBeNull();
+    const ld = JSON.parse(JSON.parse(m[1]));
+    expect(ld['@graph']).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          '@type': 'TechArticle',
+          headline: 'The sample page',
+          url: 'https://metharda.github.io/dcvm/docs/usage/',
+        }),
+        expect.objectContaining({ '@type': 'BreadcrumbList' }),
+      ]),
+    );
+  });
 });
 
 describe('manifest', () => {
@@ -147,5 +181,16 @@ describe('manifest', () => {
       }
     }
     expect(srcs.has('lib/agents.md')).toBe(true);
+  });
+
+  it('gives every page a non-truncated description and concise seoTitle', () => {
+    for (const e of manifest) {
+      expect(e.description, e.src).toBeTruthy();
+      expect(e.description.length, e.src).toBeGreaterThanOrEqual(110);
+      expect(e.description.length, e.src).toBeLessThanOrEqual(160);
+      expect(e.description.endsWith('…'), e.src).toBe(false);
+      expect(e.seoTitle, e.src).toBeTruthy();
+      expect(e.seoTitle.length, e.src).toBeLessThanOrEqual(65);
+    }
   });
 });
