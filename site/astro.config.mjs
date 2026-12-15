@@ -67,6 +67,9 @@ export default defineConfig({
       description: siteData.description,
       head: [
         { tag: 'meta', attrs: { name: 'theme-color', content: '#181825' } },
+        { tag: 'link', attrs: { rel: 'icon', type: 'image/png', sizes: '96x96', href: `${base}/favicon-96x96.png` } },
+        { tag: 'link', attrs: { rel: 'icon', sizes: '48x48', href: `${base}/favicon.ico` } },
+        { tag: 'link', attrs: { rel: 'apple-touch-icon', sizes: '180x180', href: `${base}/apple-touch-icon.png` } },
         {
           tag: 'meta',
           attrs: {

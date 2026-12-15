@@ -171,10 +171,48 @@ export function rewriteLinks(md, srcRel, ctx) {
 
 export function toStarlight(md, srcRel, ctx) {
   const { title, body } = extractTitle(md);
-  const description = firstParagraph(body);
   const entry = ctx.manifest?.find((e) => e.src === srcRel);
+  const description = entry?.description || firstParagraph(body);
   const sidebar = [`  order: ${entry?.order ?? 0}`];
   if (entry?.label) sidebar.push(`  label: ${JSON.stringify(entry.label)}`);
+  const head = [];
+  if (entry?.seoTitle) {
+    head.push('  - tag: title', `    content: ${JSON.stringify(entry.seoTitle)}`);
+  }
+  const slug = entry?.slug ?? ctx.slugs?.get(srcRel);
+  if (slug) {
+    const siteOrigin = (ctx.site ?? 'https://metharda.github.io').replace(/\/$/, '');
+    const homeUrl = `${siteOrigin}${ctx.base}/`;
+    const pageUrl = `${siteOrigin}${ctx.base}/docs/${slug}/`;
+    const structuredData = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'TechArticle',
+          headline: title,
+          description,
+          url: pageUrl,
+          isPartOf: { '@type': 'WebSite', name: 'dcvm', url: homeUrl },
+          about: { '@type': 'SoftwareApplication', name: 'dcvm', url: homeUrl },
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'dcvm', item: homeUrl },
+            { '@type': 'ListItem', position: 2, name: 'Docs', item: `${siteOrigin}${ctx.base}/docs/installation/` },
+            { '@type': 'ListItem', position: 3, name: entry?.label || title, item: pageUrl },
+          ],
+        },
+      ],
+    };
+    const jsonLd = JSON.stringify(structuredData).replace(/</g, '\\u003c');
+    head.push(
+      '  - tag: script',
+      '    attrs:',
+      '      type: application/ld+json',
+      `    content: ${JSON.stringify(jsonLd)}`,
+    );
+  }
   const front = [
     '---',
     `title: ${JSON.stringify(title)}`,
@@ -182,6 +220,7 @@ export function toStarlight(md, srcRel, ctx) {
     `editUrl: ${JSON.stringify(`https://github.com/${ctx.repo}/edit/${ctx.branch}/${srcRel}`)}`,
     'sidebar:',
     ...sidebar,
+    ...(head.length ? ['head:', ...head] : []),
     '---',
     '',
   ].join('\n');

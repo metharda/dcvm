@@ -22,6 +22,7 @@ const ctx = {
   manifest,
   repo: 'metharda/dcvm',
   branch: 'main',
+  site: 'https://metharda.github.io',
   base: '/dcvm',
 };
 
