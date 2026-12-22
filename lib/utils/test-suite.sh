@@ -7372,6 +7372,31 @@ test_doctor_host_libvirt() {
 }
 
 # shellcheck disable=SC2034,SC2317,SC2329 # globals and stubs read by doctor's checks
+test_doctor_ebtables_read_only() {
+  local r
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    command_exists() { [ "$1" != nft ] || [ -z "${NONFT:-}" ]; }
+    ebtables() {
+      if [ "$1" = --version ]; then
+        echo "ebtables v1.8.11 (${BACKEND:-nf_tables})"
+      else
+        echo LISTED >&2
+        printf 'Bridge table: nat\n\nBridge chain: libvirt-I-dc1, entries: 4, policy: ACCEPT\n-j ACCEPT\n\nBridge chain: I-dc1-mac-dcvm, entries: 1, policy: RETURN\n'
+      fi
+    }
+    nft() { printf 'table bridge nat {\n\tchain libvirt-I-dc1 {\n\t\tcounter packets 0 bytes 0 accept\n\t}\n\n\tchain I-dc1-mac-dcvm {\n\t}\n}\n'; }
+    [ "$(libvirt_bridge_chains 2>&1 | paste -sd' ' -)" = "libvirt-I-dc1 I-dc1-mac-dcvm" ] && echo -n "nft-not-listed "
+    [ "$(BACKEND=legacy libvirt_bridge_chains 2>/dev/null | paste -sd' ' -)" = "libvirt-I-dc1 I-dc1-mac-dcvm" ] && echo -n "legacy "
+    [ "$(NONFT=1 libvirt_bridge_chains 2>/dev/null | paste -sd' ' -)" = "libvirt-I-dc1 I-dc1-mac-dcvm" ] && echo -n "no-nft "
+  )
+  if [ "$r" = "nft-not-listed legacy no-nft " ]; then
+    log_test "PASS" "doctor and status never run ebtables -L on the nf_tables backend, where it rewrites rules and can make libvirt take a starting VM's port down"
+  else
+    log_test "FAIL" "doctor and status never run ebtables -L on the nf_tables backend, where it rewrites rules and can make libvirt take a starting VM's port down" "$r"
+  fi
+}
+
 test_doctor_libvirt_probe() {
   local t r
   t=$(mktemp -d)
@@ -14991,6 +15016,7 @@ test_common_functions() {
   test_doctor_libvirt_rules
   test_doctor_libvirt_learning
   test_doctor_host_libvirt
+  test_doctor_ebtables_read_only
   test_doctor_libvirt_probe
   test_doctor_lock_checks
   test_doctor_fix_guards

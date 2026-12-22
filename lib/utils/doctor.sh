@@ -477,10 +477,19 @@ nwfilter_leased() {
   awk -v k="${1,,}" -v now="$(date +%s)" '$2 == k { if ($1 == 0) delete ip[$3]; else if ($1 > now) ip[$3] = 1 } END { for (a in ip) exit 0; exit 1 }' "$DCVM_NWFILTER_LEASES" 2>/dev/null
 }
 
+# With the nf_tables backend even ebtables -L deletes and adds a rule in every chain, and libvirt, setting up a VM's filter at that moment, fails and takes the VM's port down for good.
+libvirt_bridge_chains() {
+  if command_exists nft && ebtables --version 2>/dev/null | grep -q nf_tables; then
+    nft list table bridge nat 2>/dev/null | sed -n 's/^[[:space:]]*chain \([^ ]*\) {.*/\1/p'
+  else
+    ebtables -t nat -L 2>/dev/null | sed -n 's/^Bridge chain: \([^,]*\),.*/\1/p'
+  fi
+}
+
 # nftables.service's flush ruleset also takes libvirt's own rules (ebtables-nft, iptables-nft); only a libvirt restart puts them back.
 libvirt_rule_gaps() {
   local eb fwd out vm tap mac f n=0
-  eb=$(ebtables -t nat -L 2>/dev/null)
+  eb=$(libvirt_bridge_chains)
   fwd=$(iptables -w -S FORWARD 2>/dev/null)
   out=$(iptables -w -S libvirt-out 2>/dev/null)
   while read -r vm; do
@@ -490,7 +499,7 @@ libvirt_rule_gaps() {
       tap_up_on_bridge "$tap" || continue
       # 1.0.0's dcvm-private has iptables rules; while a VM learns its address (no lease libvirt restores, as at every boot) libvirt builds only the root chains.
       { [[ "$f" != *private* ]] || ! nwfilter_leased "$vm-$mac" || { grep -qxF -- '-A FORWARD -j libvirt-out' <<<"$fwd" && grep -qE -- "^-A libvirt-out .*--physdev-out $tap .*-g FO-$tap\$" <<<"$out"; }; } &&
-        { ! nwfilter_leased "$vm-$mac" || grep -qE "^Bridge chain: [IO]-$tap-mac-dcvm," <<<"$eb"; } && grep -qE "^Bridge chain: libvirt-[IO]-$tap," <<<"$eb" || {
+        { ! nwfilter_leased "$vm-$mac" || grep -qE "^[IO]-$tap-mac-dcvm\$" <<<"$eb"; } && grep -qE "^libvirt-[IO]-$tap\$" <<<"$eb" || {
         n=$((n + 1))
         break
       }

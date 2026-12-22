@@ -46,6 +46,7 @@ history, so the commit or PR is listed for each release.
 - `dcvm delete` removes a VM that has a managed save image, which libvirt refused to undefine
 - A backup that root or a `dcvm-admin` restores or imports under a new name has network again: the copy's new MAC is written into the guest's network config, which cloud-init ties to the MAC, so the copy never asked for an address (since 0.9.12)
 - A shared VM can answer a VM of another owner as soon as `dcvm wait` sees its address, and otherwise within 5 minutes, instead of only after the next filter change (#271)
+- `dcvm status`, `dcvm doctor` and the hourly check no longer run `ebtables -L`, which on the nf_tables backend rewrites a rule in every chain: on a busy host that could make libvirt fail while it set up a starting VM's filter and take the VM's network port down until its next start
 
 ### Security
 
