@@ -1433,9 +1433,10 @@ test_backup_export_recompress() {
   echo backup-disk | gzip >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2.gz"
   echo '<domain><name>vm1</name></domain>' >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
   printf '#!/bin/sh\nexit 0\n' >"$t/bin/guestfish"
-  # Fails only "gzip -c <file>" (the recompression); unpacking and tar's own gzip still work.
-  printf '#!/bin/sh\n[ "$1" = -c ] && [ -f "$2" ] && exit 1\nexec %s "$@"\n' "$real_gzip" >"$t/bin/gzip"
-  chmod +x "$t/bin/guestfish" "$t/bin/gzip"
+  # Fails only "gzip -1 -c <file>" (the recompression); unpacking still works. pigz too, as it comes first.
+  printf '#!/bin/sh\n[ "$1" = -1 ] && [ "$2" = -c ] && [ -f "$3" ] && exit 1\nexec %s "$@"\n' "$real_gzip" >"$t/bin/gzip"
+  cp "$t/bin/gzip" "$t/bin/pigz"
+  chmod +x "$t/bin/guestfish" "$t/bin/gzip" "$t/bin/pigz"
   export_run() {
     (
       PATH="$1:$PATH"
@@ -1449,12 +1450,24 @@ test_backup_export_recompress() {
   else
     log_test "FAIL" "backup export (failed recompression fails the export, no truncated disk packed)" "$(tail -2 "$t/log" | tr '\n' ';')"
   fi
-  rm -f "$t/bin/gzip"
+  rm -f "$t/bin/gzip" "$t/bin/pigz"
   if export_run "$t/bin" && [ "$(tar -tzf "$t/out/vm1-$ts.tar.gz" | grep -c 'disk')" = 1 ] &&
     tar -xzOf "$t/out/vm1-$ts.tar.gz" "./vm1-disk-$ts.qcow2.gz" | gunzip | grep -qx backup-disk; then
     log_test "PASS" "backup export (cleaned disk recompressed in place, no temporary file packed)"
   else
     log_test "FAIL" "backup export (cleaned disk recompressed in place, no temporary file packed)" "$(tar -tzf "$t/out/vm1-$ts.tar.gz" 2>&1 | tr '\n' ' ')"
+  fi
+  # A compressed disk is only stored in the outer layer, which 1.0's tar -xzf still reads.
+  rm -rf "$t/out" "$t/bin/guestfish"
+  head -c 300000 /dev/urandom | gzip >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2.gz"
+  local gz pkg
+  gz=$(stat -c %s "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2.gz")
+  if export_run "$t/bin" && pkg=$(stat -c %s "$t/out/vm1-$ts.tar.gz") && gzip -t "$t/out/vm1-$ts.tar.gz" &&
+    [ "$pkg" -gt "$gz" ] && [ "$pkg" -lt $((gz + 20000)) ] && [ $(($(od -An -tu1 -j10 -N1 "$t/out/vm1-$ts.tar.gz") & 6)) = 0 ] &&
+    tar -xzOf "$t/out/vm1-$ts.tar.gz" "./vm1-disk-$ts.qcow2.gz" | cmp -s - "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2.gz"; then
+    log_test "PASS" "backup export (a compressed disk is stored, not compressed again, in a package tar -xzf reads)"
+  else
+    log_test "FAIL" "backup export (a compressed disk is stored, not compressed again, in a package tar -xzf reads)" "gz=$gz pkg=${pkg:-}"
   fi
   rm -rf "$t"
 }
@@ -3940,19 +3953,30 @@ test_backup_export_staging() {
   echo backup-disk >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2"
   echo '<domain><name>vm1</name></domain>' >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
   run() { (load_backup_sh_for_test "$t" && stub_backup_tools "$t" && eval "$1") </dev/null >"$t/log" 2>&1; }
-  run 'cp() { echo "cp $*" >>"$t/cp"; command cp "$@"; }; export_backup vm1 latest "$t/out"' && [ -f "$t/out/vm1-$ts.tar.gz" ] &&
-    grep -q "^cp $t/backups/vm1-$ts/vm1-disk-$ts.qcow2 $t/backups/.export-" "$t/cp" &&
-    [ -z "$(find "$t/backups" "$t/out" -mindepth 1 -name '.*')" ] && r+="staged-in-backups "
+  echo 4242 >"$t/backups/vm1-$ts/owner"
+  run 'DCVM_CALLER_ROLE=user DCVM_CALLER_UID=4242; cp() { echo "cp $*" >>"$t/cp"; command cp "$@"; }; export_backup vm1 latest "$t/out"' && [ -f "$t/out/vm1-$ts.tar.gz" ] &&
+    ! grep -q "vm1-disk" "$t/cp" 2>/dev/null && [ "$(tar -tzf "$t/out/vm1-$ts.tar.gz" | head -1)" = ./manifest.txt ] &&
+    [ "$(tar -xzOf "$t/out/vm1-$ts.tar.gz" "./vm1-disk-$ts.qcow2")" = backup-disk ] &&
+    [ -z "$(find "$t/backups" "$t/out" -mindepth 1 -name '.*')" ] && r+="no-copy "
   rm -f "$t/out/vm1-$ts.tar.gz"
+  # guestfish writes to the image it opens; the backup itself must stay as it was.
+  mkdir -p "$t/bin"
+  printf '#!/bin/sh\nwhile [ "$1" != -a ]; do shift; done\necho cleaned >>"$2"\n' >"$t/bin/guestfish"
+  chmod +x "$t/bin/guestfish"
+  run 'PATH="$t/bin:$PATH"; DCVM_CALLER_ROLE=root; export_backup vm1 latest "$t/out"' &&
+    [ "$(cat "$t/backups/vm1-$ts/vm1-disk-$ts.qcow2")" = backup-disk ] &&
+    [ "$(tar -xzOf "$t/out/vm1-$ts.tar.gz" "./vm1-disk-$ts.qcow2" | tr '\n' ' ')" = "backup-disk cleaned " ] &&
+    [ -z "$(find "$t/backups" "$t/out" -mindepth 1 -name '.*')" ] && r+="guestfish-on-a-copy "
+  rm -rf "$t/out/vm1-$ts.tar.gz" "$t/bin" "$t/backups/vm1-$ts/owner"
   ! run 'free_bytes() { echo 0; }; export_backup vm1 latest "$t/out"' && [ ! -e "$t/out/vm1-$ts.tar.gz" ] &&
     grep -q 'Free space' "$t/log" && r+="free-space "
   echo victim >"$t/victim"
   ln -s "$t/victim" "$t/out/vm1-$ts.tar.gz"
   ! run 'export_backup vm1 latest "$t/out"' && [ "$(cat "$t/victim")" = victim ] && r+="no-symlink-write "
-  if [ "$r" = "staged-in-backups free-space no-symlink-write " ]; then
-    log_test "PASS" "backup export (staged on the backup file system after a free-space check; never writes through a planted link)"
+  if [ "$r" = "no-copy guestfish-on-a-copy free-space no-symlink-write " ]; then
+    log_test "PASS" "backup export (packs the disk from the backup folder without a copy, manifest first; guestfish only ever opens a copy; free-space check; never writes through a planted link)"
   else
-    log_test "FAIL" "backup export (staged on the backup file system after a free-space check; never writes through a planted link)" "$r | $(tail -2 "$t/log" | tr '\n' ' ')"
+    log_test "FAIL" "backup export (packs the disk from the backup folder without a copy, manifest first; guestfish only ever opens a copy; free-space check; never writes through a planted link)" "$r | $(tail -2 "$t/log" | tr '\n' ' ')"
   fi
   rm -rf "$t"
 }

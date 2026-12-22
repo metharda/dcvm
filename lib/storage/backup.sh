@@ -559,6 +559,14 @@ resolve_backup_selector() {
   echo ""
   return 1
 }
+# gzip from stdin to stdout at level $1, which can be 0 (stored), unlike gzip's own.
+GZ_STREAM='import sys, zlib
+c = zlib.compressobj(int(sys.argv[1]), zlib.DEFLATED, 31)
+r, w = sys.stdin.buffer, sys.stdout.buffer
+for b in iter(lambda: r.read(1 << 20), b""):
+    w.write(c.compress(b))
+w.write(c.flush())'
+
 export_backup() {
   local vm_name="$1"
   local backup_date="$2"
@@ -632,8 +640,9 @@ export_backup() {
   fi
   local need
   need=$(file_bytes "$disk_backup")
-  if [ "$(free_bytes "$BACKUP_DIR")" -lt "$need" ]; then
-    ui_step fail "Free space" "$(format_bytes "$(free_bytes "$BACKUP_DIR")") free in $BACKUP_DIR; the export needs $(format_bytes "$need")"
+  # The package is about as large as the disk file; a caller's descriptor is the caller's space.
+  if [[ ! "${DCVM_EXPORT_FD:-}" =~ ^[0-9]+$ ]] && [ "$(free_bytes "$export_base")" -lt "$need" ]; then
+    ui_step fail "Free space" "$(format_bytes "$(free_bytes "$export_base")") free in $export_base; the export needs $(format_bytes "$need")"
     return 1
   fi
 
@@ -663,13 +672,7 @@ export_backup() {
     disk_backup=$full_disk
     ui_step ok "Disk" "standalone, $(get_file_size "$full_disk") (${UI_RUN_SECS}s)"
   else
-    ui_run "Copying disk" cp "$disk_backup" "$tmpdir/" || {
-      rm -rf "$tmpdir"
-      ui_step fail "Disk" "copy failed"
-      print_error "Failed to copy disk backup"
-      return 1
-    }
-    ui_step ok "Disk" "$(basename "$disk_backup") (${UI_RUN_SECS}s)"
+    ui_step ok "Disk" "$(basename "$disk_backup")"
     if [ -f "$(dirname "$disk_backup")/base" ]; then
       cp "$(dirname "$disk_backup")/base" "$tmpdir/base"
       ui_step ok "Base image" "recorded: $(sed -n 's/^build=//p' "$tmpdir/base" | sed 's#.*/##') (not included; --full makes the package standalone)"
@@ -686,31 +689,45 @@ export_backup() {
   [ -f "$(dirname "$config_backup")/login" ] && cp "$(dirname "$config_backup")/login" "$tmpdir/login"
   [ -f "$(dirname "$config_backup")/egress" ] && cp "$(dirname "$config_backup")/egress" "$tmpdir/egress"
 
-  local work_disk="$tmpdir/$(basename "$disk_backup")"
-  local ssh_cleaned=false img
+  local ssh_cleaned=false img="" how
   if [ "$(caller_role)" = user ]; then
     # Root never opens a user's guest-controlled disk; the keys on it are the user's own.
     ui_step ok "SSH keys" "kept: the archive holds $vm_name's authorized_keys (your keys)"
-  elif command -v guestfish >/dev/null 2>&1; then
-    img=$work_disk
-    if [[ "$work_disk" == *.gz ]]; then
-      img="$tmpdir/.disk.qcow2"
-      if ! gunzip -c "$work_disk" >"$img" 2>/dev/null; then
-        rm -rf "$tmpdir"
-        ui_step fail "Disk" "could not unpack $(basename "$work_disk") (corrupt, or no space in ${tmpdir%/*})"
-        return 1
-      fi
+  elif ! command -v guestfish >/dev/null 2>&1; then
+    ui_step warn "SSH keys" "still on the disk (install libguestfs-tools to remove them)"
+  elif [ "${EXPORT_FULL:-false}" = true ]; then
+    img=$disk_backup
+  elif [[ "$disk_backup" == *.gz ]]; then
+    img="$tmpdir/.disk.qcow2"
+    unpack_disk "$disk_backup" "$img" || {
+      rm -rf "$tmpdir"
+      return 1
+    }
+  else
+    # guestfish writes to the disk it opens: never the backup's own.
+    img="$tmpdir/$(basename "$disk_backup")"
+    if ! ui_run "Copying disk" cp --reflink=auto --sparse=always "$disk_backup" "$img"; then
+      rm -rf "$tmpdir"
+      ui_step fail "Disk" "could not copy it (no space in ${tmpdir%/*}?)"
+      return 1
     fi
+    disk_backup=$img
+  fi
+  if [ -n "$img" ]; then
     guestfish --rw --format=qcow2 -a "$img" -i <<'GFSCMDS' 2>/dev/null && ssh_cleaned=true
 -rm /root/.ssh/authorized_keys
 -glob rm /home/*/.ssh/authorized_keys
 GFSCMDS
-    if [ "$img" != "$work_disk" ]; then
-      # Recompressed to a new name: a failed gzip must not leave a truncated disk in the package.
-      if [ "$ssh_cleaned" = true ] && ! { gzip -c "$img" >"$img.gz" && mv -f "$img.gz" "$work_disk"; }; then
-        rm -rf "$tmpdir"
-        ui_step fail "Disk" "could not compress it again (no space in ${tmpdir%/*}?)"
-        return 1
+    if [ "$img" = "$tmpdir/.disk.qcow2" ]; then
+      how=$(command -v pigz || echo gzip)
+      # Compressed again only when it changed; otherwise the package takes the backup's own file.
+      if [ "$ssh_cleaned" = true ]; then
+        if ! ui_run "Compressing disk" sh -c '"$1" -1 -c "$2" >"$3"' _ "$how" "$img" "$tmpdir/$(basename "$disk_backup")"; then
+          rm -rf "$tmpdir"
+          ui_step fail "Disk" "could not compress it again (no space in ${tmpdir%/*}?)"
+          return 1
+        fi
+        disk_backup="$tmpdir/$(basename "$disk_backup")"
       fi
       rm -f "$img"
     fi
@@ -719,8 +736,6 @@ GFSCMDS
     else
       ui_step warn "SSH keys" "still on the disk (guestfish could not open it)"
     fi
-  else
-    ui_step warn "SSH keys" "still on the disk (install libguestfs-tools to remove them)"
   fi
 
   local vm_cloud_dir="${DATACENTER_BASE}/vms/${vm_name}/cloud-init"
@@ -745,14 +760,19 @@ EOF
   [ -d "$tmpdir/cloud-init" ] && ui_step ok "cloud-init" "meta-data and network-config (user-data holds secrets and stays here)"
 
   # manifest.txt first: the dcvm client names the package after its backup_date without reading the disk.
-  local f members=(./manifest.txt)
+  local f members=(-C "$tmpdir" ./manifest.txt) level=1
   for f in "$tmpdir"/*; do [ "$f" = "$tmpdir/manifest.txt" ] || members+=("./${f##*/}"); done
+  # Straight from the backup folder, without a copy; the lock on the VM keeps rotation from removing it.
+  [ "${disk_backup%/*}" = "$tmpdir" ] || members+=(-C "${disk_backup%/*}" "./${disk_backup##*/}")
+  # The outer gzip layer must exist for 1.0's import, but only stores a disk that is compressed already.
+  [[ "$disk_backup" != *.gz && "${EXPORT_FULL:-false}" != true ]] || level=0
   if [[ "${DCVM_EXPORT_FD:-}" =~ ^[0-9]+$ ]]; then
     # /dev/fd/N would be reopened by path as root; write through the caller's descriptor.
-    ui_run "Packing" bash -c 'tar -czf - -C "$1" "${@:3}" >&"$2"' _ "$tmpdir" "$DCVM_EXPORT_FD" "${members[@]}"
+    ui_run "Packing" bash -c 'set -o pipefail; tar -cf - "${@:4}" | python3 -I -S -c "$1" "$2" >&"$3"' _ "$GZ_STREAM" "$level" "$DCVM_EXPORT_FD" "${members[@]}"
   else
     # A new file renamed into place: a link planted at the package's path is replaced, never written through.
-    part=$(mktemp "$export_base/.$pkg_name.XXXXXX") && ui_run "Packing" tar -czf "$part" -C "$tmpdir" "${members[@]}" &&
+    part=$(mktemp "$export_base/.$pkg_name.XXXXXX") &&
+      ui_run "Packing" bash -c 'set -o pipefail; tar -cf - "${@:4}" | python3 -I -S -c "$1" "$2" >"$3"' _ "$GZ_STREAM" "$level" "$part" "${members[@]}" &&
       mv -fT "$part" "$pkg_path" && part=""
   fi || {
     rm -rf "$tmpdir"
