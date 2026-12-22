@@ -1477,7 +1477,7 @@ generate_test_userdata() {
     generate_password_hash() { test_hash "$1"; }
     FORCE_MODE=true VM_NAME=usertest VM_USERNAME="$1" VM_PASSWORD="${6:-testpass123}"
     VM_MEMORY=2048 VM_CPUS=2 VM_DISK_SIZE=30G ENABLE_ROOT="$2" ROOT_PASSWORD="${8:-}" SSH_KEY="$3"
-    DATACENTER_BASE="$t" ADDITIONAL_PACKAGES="${5:-}" VM_OS="${7:-debian12}" TAILSCALE_AUTHKEY=""
+    DATACENTER_BASE="$t" ADDITIONAL_PACKAGES="${5:-}" VM_OS="${7:-debian12}" TAILSCALE_AUTHKEY="" FLAG_NO_UPGRADE="${NO_UPGRADE:-false}"
     mkdir -p "$t/vms/usertest/cloud-init"
     generate_cloud_init_userdata >/dev/null 2>&1
   )
@@ -1902,6 +1902,66 @@ test_userdata_per_os() {
       log_test "FAIL" "user-data for $os: packages, ssh unit, sftp path, web paths (#38)"
     fi
   done
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2030,SC2031,SC1091 # create-vm.sh in a subshell
+test_create_no_upgrade() {
+  if ! has_pyyaml || ! command -v python3 >/dev/null 2>&1; then
+    log_test "SKIP" "create --no-upgrade (python3 yaml not available)"
+    return
+  fi
+  local t r="" out
+  t=$(mktemp -d)
+  generate_test_userdata tester n "" "$t/up.yaml" "" pw1234 ubuntu24.04
+  NO_UPGRADE=true generate_test_userdata tester n "" "$t/no.yaml" "" pw1234 ubuntu24.04
+  [ "$(ud_py "$t/up.yaml" 'd["package_update"], d["package_upgrade"]' 2>/dev/null)" = "(True, True)" ] &&
+    [ "$(ud_py "$t/no.yaml" 'd["package_update"], d["package_upgrade"]' 2>/dev/null)" = "(True, False)" ] && r+="user-data "
+  out=$(
+    source "$SCRIPT_DIR/../core/create-vm.sh" >/dev/null 2>&1
+    DATACENTER_BASE="$t" FORCE_MODE=true FLAG_OS=7 VM_OS_CHOICE=7 FLAG_NO_UPGRADE=true
+    download_image_ui() { echo downloaded; }
+    (select_os) 2>&1
+    echo "arch=$?"
+    VM_OS_CHOICE=4
+    download_image_ui() { return 0; }
+    (select_os >/dev/null 2>&1 && echo "ubuntu=$VM_OS")
+    VM_NAMES=(x)
+    (iso_handoff_check) 2>&1
+    echo "iso=$?"
+    DEFAULT_OS=4 DEFAULT_CPUS=2 DEFAULT_MEMORY=2048 DEFAULT_DISK_SIZE=30G FLAG_OS=""
+    create_spec 0
+    echo
+    FLAG_NO_UPGRADE=false create_spec 0
+    echo
+  )
+  grep -q "^Error: --no-upgrade doesn't work on Arch\|--no-upgrade doesn't work on Arch" <<<"$out" && grep -qx 'arch=2' <<<"$out" && ! grep -q downloaded <<<"$out" &&
+    grep -qx 'ubuntu=ubuntu24.04' <<<"$out" && r+="arch-refused "
+  grep -q -- '--no-upgrade does nothing with an ISO' <<<"$out" && grep -qx 'iso=2' <<<"$out" && r+="iso-refused "
+  grep -qx 'os=4 cpus=2 memory_mb=2048 disk=30G ip= user= packages= root=on ssh_key=on graphics= uefi=false ttl= shared=false no_upgrade=on' <<<"$out" &&
+    grep -qx 'os=4 cpus=2 memory_mb=2048 disk=30G ip= user= packages= root=on ssh_key=on graphics= uefi=false ttl= shared=false' <<<"$out" && r+="spec "
+  : >"$t/x.iso"
+  out=$(
+    wave4_server "$t" <<'PY'
+iso = os.open(t + "/x.iso", os.O_RDONLY)
+def pc(args, iso_mode=False):
+    try:
+        return " ".join(s.parse_create(dict(user(), files={3: iso}), args, iso_mode))
+    except s.Denied as e:
+        return "%s:%s" % (e.code, str(e))
+print(pc(["web", "-f", "--no-upgrade"]))
+print(pc(["isovm", "--iso", "fd:3", "--no-upgrade"], True))
+print(pc(["isovm", "-o", "fd:3", "--no-upgrade"]))
+PY
+  )
+  [ "$(sed -n 1p <<<"$out")" = "web -f --no-upgrade" ] &&
+    [ "$(sed -n 2p <<<"$out")" = "invalid-argument:--no-upgrade does nothing with an ISO: the installer sets up the OS" ] &&
+    [ "$(sed -n 3p <<<"$out")" = "invalid-argument:--no-upgrade does nothing with an ISO: the installer sets up the OS" ] && r+="server "
+  if [ "$r" = "user-data arch-refused iso-refused spec server " ]; then
+    log_test "PASS" "create --no-upgrade keeps package_update but not package_upgrade, is refused on Arch and for ISOs before anything is made, and adds no_upgrade=on to the spec only when given"
+  else
+    log_test "FAIL" "create --no-upgrade keeps package_update but not package_upgrade, is refused on Arch and for ISOs before anything is made, and adds no_upgrade=on to the spec only when given" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-500)"
+  fi
   rm -rf "$t"
 }
 
@@ -14561,6 +14621,7 @@ test_common_functions() {
   test_create_cancel_and_failure_cleanup
   test_userdata_passwords
   test_userdata_per_os
+  test_create_no_upgrade
   test_guest_setup_userdata
   test_netplan_configure_userdata
   test_dhcp_clear_exact

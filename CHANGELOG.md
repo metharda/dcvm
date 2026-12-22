@@ -15,6 +15,7 @@ history, so the commit or PR is listed for each release.
 ### Added
 
 - A website with recorded demos, measured comparisons and the docs: https://metharda.github.io/dcvm/
+- `dcvm create --no-upgrade` skips the OS updates at first boot, so a VM is ready in about half the time (Ubuntu 24.04: 125 s instead of 265 s); it is for short-lived VMs, as the VM keeps the updates of its base image's build date. Refused on Arch and for ISOs; `dcvm version --json` lists it as `no-upgrade`
 - `dcvm delete --force` powers the VM off at once instead of giving it 10 seconds to shut down; `dcvm version --json` lists it as `delete-force`
 
 ### Changed

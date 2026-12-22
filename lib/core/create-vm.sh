@@ -45,6 +45,7 @@ ADDITIONAL_PACKAGES=""
 FLAG_TAILSCALE_AUTHKEY=""
 FLAG_TTL=""
 FLAG_EGRESS=""
+FLAG_NO_UPGRADE=false
 FLAG_WAIT=false
 FLAG_JSON=false
 FLAG_UEFI=false
@@ -87,6 +88,7 @@ Options:
   --uefi                         UEFI firmware instead of BIOS
   --ttl <90m|2h|3d>              Delete the VM after this long
   --egress <open|none|CIDRs>     Where it may connect past this host: anywhere (default), nowhere, or these IPv4 networks
+  --no-upgrade                   Skip the OS updates at first boot: ready sooner, without the newest security fixes (not on Arch)
   --wait                         Return once SSH answers (up to 10 minutes, 30 for an ISO)
   --json                         Print the result as JSON on stdout
   -h, --help                     Show this help
@@ -190,6 +192,10 @@ parse_arguments() {
       FLAG_EGRESS="$2"
       shift 2 || need_value "$1"
       ;;
+    --no-upgrade)
+      FLAG_NO_UPGRADE=true
+      shift
+      ;;
     --wait)
       FLAG_WAIT=true
       shift
@@ -272,7 +278,7 @@ iso_handoff_check() {
   local opt
   for opt in "${ADDITIONAL_PACKAGES:+-k}" "${FLAG_ROOT_PASSWORD:+-r}" "${FLAG_TAILSCALE_AUTHKEY:+--tailscale-authkey}" \
     "$([ "${PASSWORD_GIVEN:-false}" = true ] && echo -p)" \
-    "$([ "$FLAG_ENABLE_ROOT" = y ] && echo --enable-root)"; do
+    "$([ "$FLAG_ENABLE_ROOT" = y ] && echo --enable-root)" "$([ "$FLAG_NO_UPGRADE" = true ] && echo --no-upgrade)"; do
     [ -z "$opt" ] && continue
     die invalid-argument "$opt does nothing with an ISO: the installer sets up the OS"
   done
@@ -290,11 +296,11 @@ create_spec() {
   [ -z "$BASE_STATIC_IP" ] || ip=$(compute_incremental_ip "$BASE_STATIC_IP" "$1" "${#VM_NAMES[@]}" 2>/dev/null)
   [ "$FLAG_DISABLE_ROOT" = true ] && root=off
   [ "$FLAG_DISABLE_SSH_KEY" = true ] && [ "$FLAG_WITH_SSH_KEY" != true ] && ssh_key=off
-  # egress only when given, so a VM made before it existed still matches its retry.
-  printf 'os=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s packages=%s root=%s ssh_key=%s graphics=%s uefi=%s ttl=%s shared=%s%s' \
+  # egress and no_upgrade only when given, so a VM made before they existed still matches its retry.
+  printf 'os=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s packages=%s root=%s ssh_key=%s graphics=%s uefi=%s ttl=%s shared=%s%s%s' \
     "${FLAG_OS:-$DEFAULT_OS}" "${FLAG_CPUS:-$DEFAULT_CPUS}" "${FLAG_MEMORY:-$DEFAULT_MEMORY}" "${FLAG_DISK_SIZE:-$DEFAULT_DISK_SIZE}" \
     "$ip" "$FLAG_USERNAME" "${ADDITIONAL_PACKAGES//[[:space:]]/}" "$root" "$ssh_key" "$FLAG_GRAPHICS" "$FLAG_UEFI" "$FLAG_TTL" "$FLAG_SHARED" \
-    "${FLAG_EGRESS:+ egress=$FLAG_EGRESS}"
+    "${FLAG_EGRESS:+ egress=$FLAG_EGRESS}" "$([ "$FLAG_NO_UPGRADE" = true ] && echo " no_upgrade=on")"
 }
 
 # Length-prefixed, so no two different sets of secrets join to the same text; a digest, as openssl passwd reads only 256 bytes.
@@ -421,6 +427,10 @@ select_os() {
     fi
     ;;
   esac
+  # pacman installs the base packages without upgrading the rest, a partial upgrade Arch doesn't support; openssh is one of them.
+  if [ "$FLAG_NO_UPGRADE" = true ] && [ "$VM_OS" = archlinux ]; then
+    die invalid-argument "--no-upgrade doesn't work on Arch: installing packages without upgrading the rest is unsupported there"
+  fi
   # Without a video device their GRUB loops and the VM never boots.
   if [ "${FLAG_GRAPHICS:-}" = none ] && os_requires_vnc "$VM_OS"; then
     die invalid-argument "Kali and Debian 13 need a display: use --graphics vnc or spice, or leave --graphics out"
@@ -1050,6 +1060,7 @@ show_vm_summary() {
       "$(printf '%-11s%s' Network "${FLAG_STATIC_IP:-DHCP} on $NETWORK_NAME")"
     )
     [ -n "$ADDITIONAL_PACKAGES" ] && rows+=("$(printf '%-11s%s' Packages "${ADDITIONAL_PACKAGES//,/, }")")
+    [ "$FLAG_NO_UPGRADE" = true ] && rows+=("$(printf '%-11s%s' Updates "not installed (--no-upgrade)")")
     if wants_tailscale; then
       rows+=("$(printf '%-11s%s' Tailscale "$([ -n "$TAILSCALE_AUTHKEY" ] && echo "joins with the auth key" || echo "connect by hand")")")
     fi
@@ -1253,7 +1264,7 @@ chpasswd:
   expire: False"; fi)
 package_update: true
 # Install the updates published since the base image was built.
-package_upgrade: true
+package_upgrade: $([ "$FLAG_NO_UPGRADE" = true ] && echo false || echo true)
 packages:
 $(
     # shellcheck disable=SC2086 # one package per word
