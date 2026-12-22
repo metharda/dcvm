@@ -59,7 +59,8 @@ dcvm create vm1 --ttl 2h --wait --json    # deleted after 2 hours; returns once 
 - `--egress open|none|<CIDRs>` limits where the VM may connect past this
   host (see [Egress](#egress)).
 - `--no-upgrade` (since 1.0.1) skips the OS updates at first boot, so the VM
-  is ready in about half the time (Ubuntu 24.04: 125 s instead of 265 s). It
+  is ready sooner (Ubuntu 24.04: 64 s instead of 81 s on one host, 125 s
+  instead of 265 s on a slower one). It
   is for short-lived VMs: the VM keeps the packages of its base image's
   build date, without the security fixes published since (see
   [Keeping VMs up to date](base-images.md#keeping-vms-up-to-date)). `-k`

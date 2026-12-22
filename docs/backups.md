@@ -32,8 +32,8 @@ dcvm backup create <vm>
 Since 1.0.1 the VM is off only while its disk is copied: a clone where the
 file system can make one (btrfs, XFS), otherwise a sparse copy, which needs
 free space for twice the disk's allocated size plus 1 GiB in the backups
-folder, as the copy waits there to be compressed. On a 600 MB disk the VM is
-off for about 7 seconds. With less room the disk is compressed while the VM
+folder, as the copy waits there to be compressed. A VM with a 400 MB
+disk was off for 4 to 6 seconds. With less room the disk is compressed while the VM
 stays off, as before 1.0.1, and the backup says so. A backup with less free space
 than the disk's allocated size is refused before the VM is stopped.
 
@@ -232,7 +232,7 @@ dcvm backup restore <vm> '' <new_vm_name>
 
 For a user, `<new_vm_name>` must be free: a name that is taken, by any VM, fails with `exists` (exit 1) and nothing is changed. For root and dcvm admins, a `<new_vm_name>` that already exists is replaced: restore asks you to type `yes` (`--yes` skips the question, and is needed without a terminal), then deletes that VM's disk; a protected VM is refused. The new VM gets new MAC addresses (and so its own DHCP IP) and drops the source VM's NVRAM path. Port forwards are not copied, so run `dcvm network ports setup` afterwards.
 
-When `virt-customize` (libguestfs-tools) is installed, the copy's disk is changed offline before the VM is defined: the hostname and its `/etc/hosts` entries are set to the new name, `/etc/machine-id` is emptied so systemd generates a new one, and new SSH host keys are generated on first boot. Without `virt-customize`, restore warns and the copy keeps the source's hostname, machine-id and host keys. For a user (not root or `dcvm-admin`), the guest disk is untrusted, so root never opens it with libguestfs, not on restore and not on export: the copy gets a fresh cloud-init seed with a new instance ID and its own hostname, and on first boot cloud-init sets the hostname and generates new SSH host keys, and the machine-id is reset once. A guest without cloud-init (an ISO install) keeps the source's identity; reset it inside the guest. `backup import` is for admins only, and an imported archive restored under a new name does go through `virt-customize` as root: the admin chose to import that archive.
+When `virt-customize` (libguestfs-tools) is installed, the copy's disk is changed offline before the VM is defined: the hostname and its `/etc/hosts` entries are set to the new name, `/etc/machine-id` is emptied so systemd generates a new one, new SSH host keys are generated on first boot, and the source's MAC is replaced with the copy's own in the guest's network config (netplan, ifupdown, systemd-networkd, NetworkManager), which cloud-init ties to it. Without `virt-customize`, restore warns and the copy keeps the source's hostname, machine-id and host keys, and has no network until you replace the MAC in its network config through `dcvm console`. For a user (not root or `dcvm-admin`), the guest disk is untrusted, so root never opens it with libguestfs, not on restore and not on export: the copy gets a fresh cloud-init seed with a new instance ID and its own hostname, and on first boot cloud-init sets the hostname and generates new SSH host keys, and the machine-id is reset once. A guest without cloud-init (an ISO install) keeps the source's identity; reset it inside the guest. `backup import` is for admins only, and an imported archive restored under a new name does go through `virt-customize` as root: the admin chose to import that archive.
 
 A backup from before 0.9.9 records no base build, and restore finds it by
 checking the disk's file systems against each build with libguestfs. That

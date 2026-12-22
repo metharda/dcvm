@@ -265,7 +265,7 @@ Software inside a VM is updated by its own package manager:
 
 - New VMs install pending updates on their first boot (cloud-init
   `package_upgrade`), unless created with `--no-upgrade` (since 1.0.1), which
-  skips them so the VM is ready in about half the time. Such a VM keeps
+  skips them so the VM is ready sooner. Such a VM keeps
   the packages of its base build: use it for short-lived VMs, and download a fresh
   build first (`dcvm template download <image> -f`), as a build months old
   lacks months of security fixes. `--no-upgrade` is refused on Arch.

@@ -25,7 +25,7 @@ another machine" below.
   for SSH (up to 10 minutes; `"ready":false` and exit 1 when it doesn't
   answer, the VM still exists), so `-k` packages may still be installing.
 - For a VM that lives for one job, `create --no-upgrade` skips the OS
-  updates at first boot, so it is ready in about half the time (not on Arch;
+  updates at first boot, so it is ready sooner (not on Arch;
   the VM keeps its base image's packages), and `dcvm delete vm1 --yes --force`
   powers it off at once instead of giving it 10 seconds to shut down (a file
   still open on `/mnt/shared` can lose what was written to it). `--force`
