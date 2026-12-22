@@ -893,6 +893,19 @@ EOF
     log_test "FAIL" "backup restore <new_name> (hostname + machine-id + SSH host keys)" "$(grep virt-customize "$t/calls" | head -2)"
   fi
 
+  # The guest's network config is tied to the source's MAC: run the swap restore handed to virt-customize on a real file.
+  local new_mac swap
+  new_mac=$(grep -oE '<mac address="[^"]*"' "$t/defined.xml" | cut -d'"' -f2)
+  swap=$(grep -oE "s/52:54:00:11:22:33/[0-9a-f:]{17}/I;" "$t/calls" | head -1)
+  printf 'match:\n  macaddress: "52:54:00:11:22:33"\n' >"$t/netplan.yaml"
+  [ -z "$swap" ] || sed -i "$swap" "$t/netplan.yaml"
+  if [ -n "$new_mac" ] && [ "$new_mac" != 52:54:00:11:22:33 ] && grep -q "macaddress: \"$new_mac\"" "$t/netplan.yaml" &&
+    grep -q 'for d in /etc/netplan .*/etc/NetworkManager/system-connections' "$t/calls"; then
+    log_test "PASS" "backup restore <new_name> (the guest's network config gets the copy's new MAC)"
+  else
+    log_test "FAIL" "backup restore <new_name> (the guest's network config gets the copy's new MAC)" "new=$new_mac swap=$swap"
+  fi
+
   echo 1000 >"$t/backups/vm1-$ts/owner"
   : >"$t/calls"
   (
@@ -6433,7 +6446,7 @@ test_sanitize_domain_xml() {
 XML
   # A planted xml.py in the working directory must not replace the sanitizer (#81).
   mkdir "$t/cwd" && echo 'raise SystemExit(0)' >"$t/cwd/xml.py"
-  (cd "$t/cwd" && sanitize_domain_xml "$t/vm.xml" new "/srv/datacenter/vms/new/new-disk.qcow2" true) || {
+  (cd "$t/cwd" && sanitize_domain_xml "$t/vm.xml" new "/srv/datacenter/vms/new/new-disk.qcow2" true >"$t/macs") || {
     log_test "FAIL" "domain XML sanitizer" "returned an error"
     rm -rf "$t"
     return
@@ -6447,7 +6460,9 @@ XML
     [ "$(grep -o '<source network="datacenter-net" /><filterref filter="dcvm-new" />' <<<"$out" | wc -l)" -eq 2 ] && grep -q '<boot dev="hd" />' <<<"$out" &&
     grep -qE '<graphics type="vnc" passwd="[A-Za-z0-9]{8}" autoport="yes" listen="127.0.0.1"><listen' <<<"$out" &&
     grep -q '<input type="tablet" bus="usb" />' <<<"$out" && grep -q '<model type="virtio" heads="1" />' <<<"$out" &&
-    grep -q '<backend type="emulator" version="2.0" />' <<<"$out"; then
+    grep -q '<backend type="emulator" version="2.0" />' <<<"$out" &&
+    [ "$(cut -d' ' -f1 "$t/macs" | xargs)" = "52:54:00:11:22:33 52:54:00:44:55:66" ] &&
+    [ "$(cut -d' ' -f2 "$t/macs")" = "$(grep -oE '<mac address="[^"]*"' <<<"$out" | cut -d'"' -f2)" ]; then
     log_test "PASS" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network behind dcvm's own filter, drops every host path, device and override (#208)"
   else
     log_test "FAIL" "domain XML sanitizer keeps one dcvm disk, puts NICs on dcvm's network behind dcvm's own filter, drops every host path, device and override (#208)" "leaked: $leaked"

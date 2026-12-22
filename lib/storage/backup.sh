@@ -1209,6 +1209,8 @@ customize_restored_guest() {
   local disk_path="$1"
   local new_name="$2"
   local old_name="$3"
+  # Lines of "<old MAC> <new MAC>", one per network card.
+  local macs="${4:-}" was now mac_expr=""
 
   if ! validate_vm_name "$new_name" >/dev/null 2>&1; then
     print_warning "Not customizing guest: invalid name '$new_name'"
@@ -1218,6 +1220,7 @@ customize_restored_guest() {
     print_warning "virt-customize not found (install libguestfs-tools); the copy keeps the hostname, machine-id and SSH host keys of '$old_name'"
     print_info "Inside the VM run: sudo hostnamectl set-hostname $new_name"
     print_info "  and reset its identity: sudo truncate -s 0 /etc/machine-id; sudo rm -f /etc/ssh/ssh_host_*; sudo ssh-keygen -A; then reboot"
+    copy_mac_hint "$macs"
     return 1
   fi
 
@@ -1226,6 +1229,13 @@ customize_restored_guest() {
     local hosts_expr
     hosts_expr=$(hosts_rename_sed_expr "$old_name" "$new_name")
     args+=(--run-command "if [ -f /etc/hosts ]; then sed -i -E -e '$hosts_expr' -e '$hosts_expr' /etc/hosts; fi")
+  fi
+  while read -r was now; do
+    [ -z "$now" ] || mac_expr+="s/$was/$now/I;"
+  done <<<"$macs"
+  # cloud-init ties the guest's network config to the MAC, and the copy has a new one: without this it never asks for an address.
+  if [ -n "$mac_expr" ]; then
+    args+=(--run-command "for d in /etc/netplan /etc/network /etc/systemd/network /etc/NetworkManager/system-connections /etc/sysconfig/network-scripts /etc/sysconfig/network /etc/udev/rules.d; do [ ! -d \$d ] || find \$d -type f -exec sed -i '$mac_expr' {} +; done")
   fi
   # An empty /etc/machine-id makes systemd generate a new one on the next boot
   # (what virt-sysprep does). The D-Bus copy is removed unless it is a symlink.
@@ -1240,7 +1250,15 @@ customize_restored_guest() {
   fi
   print_warning "Could not customize guest; inside the VM run: sudo hostnamectl set-hostname $new_name"
   print_info "  and reset its identity: sudo truncate -s 0 /etc/machine-id; sudo rm -f /etc/ssh/ssh_host_*; sudo ssh-keygen -A; then reboot"
+  copy_mac_hint "$macs"
   return 1
+}
+
+copy_mac_hint() {
+  local was now
+  while read -r was now; do
+    [ -z "$now" ] || print_info "  and give it network (dcvm console): replace $was with $now in the guest's network config, such as /etc/netplan/50-cloud-init.yaml"
+  done <<<"$1"
 }
 
 restore_disk_base() {
@@ -1554,7 +1572,8 @@ restore_vm() {
     return 1
   fi
 
-  if ! sanitize_domain_xml "$temp_config" "$vm_name" "$vm_disk_path" "$renamed" 2>/dev/null; then
+  local new_macs
+  if ! new_macs=$(sanitize_domain_xml "$temp_config" "$vm_name" "$vm_disk_path" "$renamed" 2>/dev/null); then
     print_error "The backup's VM configuration could not be read"
     rm -f "$temp_config" "$staged"
     return 1
@@ -1680,7 +1699,7 @@ restore_vm() {
     reseed_restored_guest "$vm_name" && reseeded=true ||
       print_warning "Could not give $vm_name a new identity; inside the VM: sudo hostnamectl set-hostname $vm_name, then reset /etc/machine-id and the SSH host keys"
   elif [ "$renamed" = true ]; then
-    customize_restored_guest "$vm_disk_path" "$vm_name" "$backup_vm_name" || true
+    customize_restored_guest "$vm_disk_path" "$vm_name" "$backup_vm_name" "$new_macs" || true
   fi
 
   define_vm_filters || print_warning "Could not define dcvm's network filters: $vm_name will not start until they exist (dcvm doctor)"

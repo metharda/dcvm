@@ -567,7 +567,7 @@ print(b)' <<<"$info") || return 1
 
 sanitize_domain_xml() {
   python3 -I -S - "$1" "$2" "$3" "$4" "${NETWORK_NAME:-datacenter-net}" <<'PY'
-import os, secrets, string, sys, xml.etree.ElementTree as ET
+import os, re, secrets, string, sys, xml.etree.ElementTree as ET
 path, name, disk, renamed, network = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "true", sys.argv[5]
 tree = ET.parse(path)
 dom = tree.getroot()
@@ -668,7 +668,11 @@ for d in list(devices):
             mac.attrib = {"address": mac.get("address", "")}
         if keep and renamed and mac is not None:
             b = os.urandom(3)
+            was = mac.get("address", "")
             mac.set("address", "52:54:00:%02x:%02x:%02x" % (b[0], b[1], b[2]))
+            # The guest's own network config names the old MAC: the caller swaps it there.
+            if re.fullmatch("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", was):
+                print(was, mac.get("address"))
     elif tag == "graphics":
         keep = d.get("type") in ("vnc", "spice")
         if keep:

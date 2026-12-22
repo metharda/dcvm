@@ -15,7 +15,7 @@ history, so the commit or PR is listed for each release.
 ### Added
 
 - A website with recorded demos, measured comparisons and the docs: https://metharda.github.io/dcvm/
-- `dcvm create --no-upgrade` skips the OS updates at first boot, so a VM is ready in about half the time (Ubuntu 24.04: 125 s instead of 265 s); it is for short-lived VMs, as the VM keeps the updates of its base image's build date. Refused on Arch and for ISOs; `dcvm version --json` lists it as `no-upgrade`
+- `dcvm create --no-upgrade` skips the OS updates at first boot, so a VM is ready sooner (Ubuntu 24.04: 64 s instead of 81 s on one host, 125 s instead of 265 s on a slower one); it is for short-lived VMs, as the VM keeps the updates of its base image's build date. Refused on Arch and for ISOs; `dcvm version --json` lists it as `no-upgrade`
 - `dcvm delete --force` powers the VM off at once instead of giving it 10 seconds to shut down; `dcvm version --json` lists it as `delete-force`
 
 ### Changed
@@ -26,7 +26,7 @@ history, so the commit or PR is listed for each release.
 - `dcvm share`, `unshare` and `egress` exit 1 when nft refuses dcvm's table, instead of reporting success
 - `dcvm delete --all` asks every running VM to shut down first and waits once, instead of up to 10 seconds per VM
 - `dcvm delete` runs `net-update` only for a DHCP reservation that exists, as each one makes libvirt rewrite the network's firewall rules, and no longer sleeps 2 seconds before its last check
-- `dcvm backup create` keeps the VM off only while it copies the disk (a clone on btrfs or XFS), starts it, and then compresses the copy, with `gzip -1` or `pigz -1`; on a 600 MB disk the VM is off for about 7 seconds instead of 21. Without room for a second copy (twice the disk plus 1 GiB) it compresses with the VM off, as before, and says so
+- `dcvm backup create` keeps the VM off only while it copies the disk (a clone on btrfs or XFS), starts it, and then compresses the copy, with `gzip -1` or `pigz -1`; a VM with a 400 MB disk was off for 4 to 6 seconds, where 1.0.0 took 21 with 600 MB. Without room for a second copy (twice the disk plus 1 GiB) it compresses with the VM off, as before, and says so
 - `dcvm backup create` waits for a VM that is still booting only until it is ready, not until it is 90 seconds old; during dcvm's first-boot setup it waits up to 10 minutes, so the backup doesn't stop the VM halfway through it
 - `dcvm backup restore` unpacks the disk once instead of twice and drops 6 seconds of fixed sleeps and a fix-lock run that did nothing; it stops a running VM within seconds of a request it missed. A restore that would leave less than 256 MiB free is refused, and an archive that unpacks to more than it claims can no longer fill the disk
 - `dcvm backup export` packs the disk straight from the backup folder instead of copying it first, and only stores, instead of compressing again, a disk that is compressed already; an admin's export with libguestfs unpacks and compresses the disk once instead of twice. Packages stay readable by 1.0
@@ -44,6 +44,7 @@ history, so the commit or PR is listed for each release.
 - Ctrl-C while `dcvm backup restore` or `import` unpacks a disk no longer leaves the half-unpacked disk, or the imported backup, behind
 - `CollectMode=` in `dcvm@.service` is in `[Unit]`, where systemd reads it, so failed requests no longer stay loaded and systemd no longer logs an unknown key on each request; self-update and `dcvm doctor --fix` rewrite the unit (#252)
 - `dcvm delete` removes a VM that has a managed save image, which libvirt refused to undefine
+- A backup that root or a `dcvm-admin` restores or imports under a new name has network again: the copy's new MAC is written into the guest's network config, which cloud-init ties to the MAC, so the copy never asked for an address (since 0.9.12)
 - A shared VM can answer a VM of another owner as soon as `dcvm wait` sees its address, and otherwise within 5 minutes, instead of only after the next filter change (#271)
 
 ### Security
