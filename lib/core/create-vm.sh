@@ -866,41 +866,6 @@ interactive_prompt_root() {
   fi
 }
 
-interactive_prompt_ssh_key() {
-  SETUP_SSH_KEY=false
-  while true; do
-    read -p "Setup SSH key for passwordless authentication? (Y/n): " ENABLE_SSH_KEY || no_input
-    ENABLE_SSH_KEY=${ENABLE_SSH_KEY:-y}
-    if [[ "$ENABLE_SSH_KEY" =~ ^[YyNn]$ ]]; then
-      [[ "$ENABLE_SSH_KEY" =~ ^[Yy]$ ]] && SETUP_SSH_KEY=true
-      break
-    fi
-    print_error "Please enter 'y' for yes or 'n' for no"
-  done
-  if [ "$SETUP_SSH_KEY" = true ]; then
-    ui_section "SSH key"
-    if [ "$(caller_role)" != root ]; then
-      SSH_KEY=$(first_ssh_key "${DCVM_SSH_PUBKEY_FILE:-/dev/null}")
-      [ -n "$SSH_KEY" ] && print_success "SSH key configured (yours)" || print_warning "No SSH key of yours was found; log in with the password"
-    elif [ -f ~/.ssh/id_rsa.pub ]; then
-      SSH_KEY=$(first_ssh_key ~/.ssh/id_rsa.pub)
-      print_success "Using existing RSA SSH key from ~/.ssh/id_rsa.pub"
-    else
-      print_info "No RSA SSH key found. Creating new RSA SSH key..."
-      if ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa -N "" -C "$VM_USERNAME@$(hostname)" >/dev/null 2>&1; then
-        SSH_KEY=$(first_ssh_key ~/.ssh/id_rsa.pub)
-        SSH_KEY_CREATED=true
-        print_success "Created new RSA SSH key at ~/.ssh/id_rsa"
-      else
-        print_error "Failed to create SSH key"
-        exit 1
-      fi
-    fi
-  else
-    print_info "SSH key authentication disabled - using password-only authentication"
-  fi
-}
-
 interactive_prompt_static_ip() {
   local subnet="${NETWORK_SUBNET:-10.10.10}"
   echo ""

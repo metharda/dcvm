@@ -14616,8 +14616,6 @@ test_common_functions() {
   run_test "format_bytes (1 KB)" "[ \"\$(format_bytes 1024)\" = '1 KB' ]"
   run_test "format_bytes (147 MB)" "[ \"\$(format_bytes 154000000)\" = '147 MB' ]"
   run_test "format_bytes (6.9 GB)" "[ \"\$(format_bytes 7408779264)\" = '6.9 GB' ]"
-  run_test "generate_random_mac format" "[[ \$(generate_random_mac) =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]"
-  run_test "generate_random_mac uniqueness" "[ \"\$(generate_random_mac)\" != \"\$(generate_random_mac)\" ]"
   run_test "command_exists (bash)" "command_exists bash"
   run_test "command_exists (ls)" "command_exists ls"
   run_test_expect_fail "command_exists (nonexistent)" "command_exists nonexistent_command_xyz_123"

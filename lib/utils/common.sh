@@ -150,7 +150,6 @@ UI_SPIN_I=0
 ui_spin_line() {
   printf '  %b%s%b %-15s %b%s%b' "$CYAN" "${SPIN_FRAMES:UI_SPIN_I++%${#SPIN_FRAMES}:1}" "$NC" "$1" "$DIM" "$(ui_fit 20 "${2:-}")" "$NC"
 }
-ui_spin() { ui_region "$(ui_spin_line "$1" "${2:-}")"; }
 ui_spin_clear() { ui_region; }
 
 ui_bar() {
@@ -361,7 +360,6 @@ print_status() {
 }
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] [$1] ${*:2}"; }
-log_message() { log "INFO" "$1"; }
 log_to_file() {
   local log_file="${1:-/var/log/dcvm.log}"
   local message="$2"
@@ -1545,10 +1543,6 @@ generate_password_hash() {
   printf '%s\n' "$password" | openssl passwd -6 -salt "$salt" -stdin
 }
 
-generate_random_mac() {
-  printf "52:54:00:%02x:%02x:%02x\n" $((RANDOM % 256)) $((RANDOM % 256)) $((RANDOM % 256))
-}
-
 file_bytes() { stat -c %s "$1" 2>/dev/null || echo 0; }
 
 format_bytes() {
@@ -1572,15 +1566,6 @@ create_dir_safe() {
   return 0
 }
 
-backup_file() {
-  local file_path="$1"
-  local backup_suffix="${2:-.backup}"
-  if [ -f "$file_path" ]; then
-    cp "$file_path" "${file_path}${backup_suffix}"
-    print_info "Backup created: ${file_path}${backup_suffix}"
-  fi
-}
-
 confirm_action() {
   local default="${2:-n}" answer
   read -r -p "  $1 ($([ "$default" = y ] && echo Y/n || echo y/N)): " answer || {
@@ -1590,15 +1575,6 @@ confirm_action() {
   [[ "${answer:-$default}" =~ ^[Yy] ]] && return 0
   echo "  Cancelled."
   return 1
-}
-
-get_system_info() {
-  echo "System Information:"
-  echo "  OS: $(lsb_release -d 2>/dev/null | cut -f2 || echo 'Unknown')"
-  echo "  Kernel: $(uname -r)"
-  echo "  CPUs: $(nproc)"
-  echo "  Memory: $(free -h | awk '/^Mem:/ {print $2}')"
-  echo "  Disk: $(df -h / | awk 'NR==2 {print $4 " available"}')"
 }
 
 get_host_info() {
@@ -3258,14 +3234,6 @@ check_vm_exists() {
 
 vm_exists() { check_vm_exists "$@"; }
 
-list_all_vms() {
-  virsh list --all | grep -E "(running|shut off)" | while read line; do
-    vm=$(echo "$line" | awk '{print $2}')
-    state=$(echo "$line" | awk '{print $3}')
-    [ -n "$vm" ] && [ "$vm" != "Name" ] && printf "  %-15s: %s\n" "$vm" "$state"
-  done
-}
-
 list_datacenter_vm_names() {
   list_datacenter_vms | awk -F': ' '{ gsub(/^ +| +$/, "", $1); print $1 }'
 }
@@ -3295,42 +3263,6 @@ require_confirmation() {
   local message="$1"
   print_warning "$message"
   confirm_action "Are you sure?" || exit 130
-}
-
-validate_memory_size() {
-  local memory="$1"
-  local max_memory="${2:-$MAX_VM_MEMORY}"
-
-  [[ ! "$memory" =~ ^[0-9]+$ ]] && return 1
-  [ "$memory" -lt 512 ] && return 1
-  [ "$memory" -gt "$max_memory" ] && return 2
-  return 0
-}
-
-validate_cpu_count() {
-  local cpus="$1"
-  local max_cpus="${2:-$MAX_VM_CPUS}"
-
-  [[ ! "$cpus" =~ ^[0-9]+$ ]] && return 1
-  [ "$cpus" -lt 1 ] && return 1
-  [ "$cpus" -gt "$max_cpus" ] && return 2
-  return 0
-}
-
-validate_disk_size() {
-  local disk_size="$1"
-
-  [[ ! "$disk_size" =~ ^[0-9]+[GMT]$ ]] && return 1
-
-  local size_num=$(echo "$disk_size" | sed 's/[GMT]$//')
-  local size_unit=$(echo "$disk_size" | sed 's/^[0-9]*//')
-
-  case "$size_unit" in
-  "M") [ "$size_num" -lt 100 ] && return 1 ;;
-  "G") [ "$size_num" -lt 1 ] || [ "$size_num" -gt 1000 ] && return 1 ;;
-  "T") [ "$size_num" -gt 10 ] && return 1 ;;
-  esac
-  return 0
 }
 
 # libvirt answers a shutdown through the guest agent only once the guest is off: a late answer counts as sent.
@@ -3672,45 +3604,6 @@ validate_ip_in_subnet() {
   return 0
 }
 
-interactive_prompt_static_ip_common() {
-  local var_name="${1:-STATIC_IP}"
-  local subnet="${NETWORK_SUBNET:-10.10.10}"
-  local result=""
-
-  echo ""
-  print_info "Static IP Configuration..."
-  echo "  Network subnet: ${subnet}.0/24"
-  echo "  Gateway: ${subnet}.1"
-  echo "  Valid range: ${subnet}.2 - ${subnet}.254"
-  echo ""
-
-  while true; do
-    read -p "Use static IP? (y/N, default: DHCP): " use_static || no_input
-    use_static=${use_static:-n}
-
-    if [[ "$use_static" =~ ^[Nn]$ ]]; then
-      result=""
-      print_success "Using DHCP for automatic IP assignment"
-      break
-    elif [[ "$use_static" =~ ^[Yy]$ ]]; then
-      while true; do
-        read -p "Enter static IP (e.g., ${subnet}.50): " result || no_input
-        if [ -z "$result" ]; then
-          print_error "IP address cannot be empty"
-          continue
-        fi
-        if validate_ip_in_subnet "$result"; then
-          print_success "Static IP set to: $result"
-          break 2
-        fi
-      done
-    else
-      print_error "Please enter 'y' for static IP or 'n' for DHCP"
-    fi
-  done
-  printf -v "$var_name" '%s' "$result"
-}
-
 default_username() {
   local os_choice="$1"
   os_choice=$(echo "$os_choice" | sed 's/[0-9.].*$//')
@@ -3723,18 +3616,18 @@ default_username() {
 }
 
 export -f print_info print_success print_warning print_error print_status ui_quiet ui_title ui_step ui_run ui_box ui_next ui_table
-export -f log log_message log_to_file
+export -f log log_to_file
 export -f load_dcvm_config require_root check_permissions command_exists check_dependencies
 export -f validate_vm_name validate_vm_name_list validate_package_list trim_whitespace validate_username validate_password
 export -f vm_exists get_vm_state get_vm_ip get_vm_ip_trusted get_vm_mac vm_network_macs get_vm_disk_path get_vm_username valid_ipv4 valid_vm_ip
 export -f safe_vm_name registry_file registry_get caller_uid caller_user caller_role vm_owner_uid vm_visible
-export -f read_password generate_password_hash generate_random_mac
-export -f format_bytes create_dir_safe backup_file confirm_action
-export -f get_system_info get_host_info
+export -f read_password generate_password_hash
+export -f format_bytes create_dir_safe confirm_action
+export -f get_host_info
 export -f check_port_connectivity check_port_forward libvirt_nft_rejects_forwards is_vm_in_network get_port_mappings_file read_port_mappings
-export -f check_vm_exists list_all_vms list_datacenter_vms get_host_ip check_ping require_confirmation
-export -f validate_memory_size validate_cpu_count validate_disk_size stop_vm_gracefully request_shutdown wait_shut_off
+export -f check_vm_exists list_datacenter_vms get_host_ip check_ping require_confirmation
+export -f stop_vm_gracefully request_shutdown wait_shut_off
 export -f detect_host_ip get_fix_lock_script_path
 export -f filter_lease_lines cleanup_dhcp_lease cleanup_dhcp_lease_unlocked
-export -f validate_ip_in_subnet interactive_prompt_static_ip_common
+export -f validate_ip_in_subnet
 export -f interactive_prompt_memory_common interactive_prompt_cpus_common interactive_prompt_disk_common default_username
