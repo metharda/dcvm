@@ -1753,7 +1753,7 @@ ip_held_by_other_vm() {
 
 # Fixed UUIDs: libvirt refuses a filter redefined under its name with a new one.
 # ESTABLISHED is outbound only: ebiptables drops a VM's replies without it, and an inbound one kept sessions that slipped in.
-# dcvm-private-arp lets unicast ARP to the VM's own MAC through for dcvm's bridge table to judge, so a share redefines no filter in use.
+# dcvm-shared passes frames to the VM's own MAC and broadcasts for dcvm's nftables tables to judge, so a share redefines no filter in use.
 # --retry only from setup_vm_isolation: a user's create would crash libvirtd again on each retry.
 define_vm_filters() {
   local t f rc=0 tries=0
@@ -1975,7 +1975,7 @@ vm_isolation_ruleset() {
   # dnsmasq's DHCP replies are the host's own output; a VM's offer, even to its peer or a shared VM, could hand that VM another gateway.
   # refresh_vm_filters puts a port in cut while libvirt swaps its filter, so a reload must not empty it.
   # TCP gets a reset: the kernel rate-limits ICMP errors and some guests' TCP ignores them, retrying for a second or more.
-  # dcvm-private-arp lets unicast ARP to a VM's own MAC through so that a share redefines no filter in use: arp_vm judges it, returning so later rules still apply.
+  # dcvm-shared lets unicast ARP to a VM's own MAC through: arp_vm judges it, returning so later rules still apply.
   # A shared VM's broadcast request for another owner's VM goes as unicast to that VM alone, which its filter lets through for arp_vm; a pair missing from vm_mac ends the rule, leaving the broadcast to the filters, which pass it to the shared VM's owner's VMs only.
   # pkttype other, as a real unicast between VMs carries: a promiscuous bridge passes it up, and the host's ARP then ignores it.
   # ct direction, not ct state: a flow the VM opened stays original, so a policy just closed stops its next packet; conntrack's loose pickup can't make a forged one a reply.

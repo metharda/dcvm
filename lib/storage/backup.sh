@@ -2084,7 +2084,7 @@ dcvm backup - back up, restore and move VMs
 Usage: dcvm backup <command> [args]
 
 Commands:
-  create <vm>                         Back up a VM (shuts it down meanwhile, then starts it again)
+  create <vm>                         Back up a VM (off only while its disk is copied, then started again)
   list [vm]                           Backups of every VM, or of one
   restore <vm> [id] [new-name]        Put a backup back (newest by default) and start it, or restore it as a new VM
                                       (replacing a VM asks first; --yes without a terminal;

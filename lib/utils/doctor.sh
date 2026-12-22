@@ -886,7 +886,7 @@ check_storage() {
     report warn "Free space" "df could not read $DATACENTER_BASE"
   elif [ "$largest" -gt 0 ] && [ "$free" -lt "$largest" ]; then
     report fail "Free space" "$(format_bytes "$free") free; a backup of the largest VM disk needs $(format_bytes "$largest")"
-  elif [ "$largest" -gt 0 ] && [ "$free" -lt $((largest * 2)) ]; then
+  elif [ "$largest" -gt 0 ] && [ "$free" -lt $((largest * 2 + (1 << 30))) ]; then
     report warn "Free space" "$(format_bytes "$free") free; a backup keeps the largest VM ($(format_bytes "$largest") disk) off while it compresses"
   else
     report ok "Free space" "$(format_bytes "$free") free"
