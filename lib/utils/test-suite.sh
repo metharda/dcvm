@@ -7137,7 +7137,8 @@ test_doctor_libvirt_rules() {
     CUT=1 vm_isolation | grep -q "ports left cut off by an interrupted filter change have no network: --fix" && CUT=1 LOCKED=1 vm_isolation | grep -q "kept apart" && echo cut-left-named
     [ -z "$(check_network 2>&1 | grep 'VM ports')" ] &&
       DETACHED=down check_network 2>&1 | grep 'VM ports' | grep -q "libvirt took vnet1 of web1 off virbr-dc after a failed filter: sudo ip link set vnet1 master virbr-dc up, then dcvm doctor --fix" &&
-      DETACHED=off check_network 2>&1 | grep 'VM ports' | grep -q "libvirt took vnet1 of web1 off virbr-dc" && echo detached-named
+      DETACHED=off NOFILTER=1 check_network 2>&1 | grep 'VM ports' | grep -q "libvirt took vnet1 of web1 off virbr-dc after a failed filter" && echo detached-named
+    DETACHED=off check_network 2>&1 | grep 'VM ports' | grep -q "web1 has no network: its port vnet1 is off virbr-dc since the network was restarted: --fix puts it back" && echo restarted-named
     # A link the admin set down (domif-setlink) is not libvirt's doing.
     [ -z "$(DETACHED=down LINKDOWN=1 check_network 2>&1 | grep 'VM ports')" ] && echo link-down-kept
     touch "$t/flushed"
@@ -7244,7 +7245,7 @@ test_doctor_libvirt_rules() {
     ELEMENTS=late FIX=true vm_isolation | grep -q "kept apart" &&
       [ "$(grep -n 'nft delete table bridge libvirt_nwfilter_ethernet' "$t/calls" | cut -d: -f1)" -gt "$(grep -n 'restart libvirtd' "$t/calls" | cut -d: -f1)" ] && echo emptied-late-deleted
   )
-  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump shared-no-jump learning-no-jump boot-not-restarted cut-left-named detached-named link-down-kept missing-named tables-named detached-no-gap fix-restarts ports-after-rules slow-not-restarted reflush-restarted inactive-restarted gave-up gave-up-ports-held gave-up-restarts gave-up-ports none-active-kept net-rules-restored healthy-kept net-only-networkd both-ordered filters-only-nwfilterd idle-nwfilterd-restarted idle-exit-not-fallen reflush-adds-nwfilterd net-missing-named net-gave-up-counted ports-once explicit-nft explicit-kept old-daemon-kept left-behind-ignored left-behind-deleted pinned-in-use listed-named in-use-kept fix-pinned emptied-late-deleted " ]; then
+  if [ "$(tr '\n' ' ' <<<"$r")" = "ok no-jump shared-no-jump learning-no-jump boot-not-restarted cut-left-named detached-named restarted-named link-down-kept missing-named tables-named detached-no-gap fix-restarts ports-after-rules slow-not-restarted reflush-restarted inactive-restarted gave-up gave-up-ports-held gave-up-restarts gave-up-ports none-active-kept net-rules-restored healthy-kept net-only-networkd both-ordered filters-only-nwfilterd idle-nwfilterd-restarted idle-exit-not-fallen reflush-adds-nwfilterd net-missing-named net-gave-up-counted ports-once explicit-nft explicit-kept old-daemon-kept left-behind-ignored left-behind-deleted pinned-in-use listed-named in-use-kept fix-pinned emptied-late-deleted " ]; then
     log_test "PASS" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM, or one still learning its address as at boot, needs no iptables jump; one with a lease libvirt restores needs its full filter), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive (not a virtnwfilterd that exited idle) or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)"
   else
     log_test "FAIL" "doctor fails when libvirt's own rules are gone from running VMs (after nftables.service flushed them; a shared VM, or one still learning its address as at boot, needs no iptables jump; one with a lease libvirt restores needs its full filter), a killed refresh left a port cut off, or libvirt took a VM's port off the bridge (not one the admin set down, and no restart for it); --fix restarts libvirt (with modular daemons only virtnetworkd and/or virtnwfilterd, whichever's rules are gone, network first; again when a daemon ended inactive (not a virtnwfilterd that exited idle) or nftables.service flushed again, at most 3 times, not while a slow rebuild runs, also when only the network's rules are gone, which a check reports too) and applies the port forwards once the rules are back, or once the network's are when it gives up, counting that as a problem; libvirt's nftables tables count only while their port maps have elements or a daemon from before the pin runs, and --fix deletes them, also seconds after the restart, once nwfilter.conf says iptables (#208)" "$(tr '\n' ' ' <<<"$r")"
@@ -7367,6 +7368,66 @@ test_doctor_host_libvirt() {
     log_test "PASS" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed (naming the areas skipped when libvirt does not answer either), and --fix installs the module and restarts the daemon (#208)"
   else
     log_test "FAIL" "doctor fails when SELinux denies virtnwfilterd its packet socket or an enabled libvirt daemon failed (naming the areas skipped when libvirt does not answer either), and --fix installs the module and restarts the daemon (#208)" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
+# A stopped and started network has a new bridge without the running VMs' ports. Only a port that still has libvirt's filter goes back on it.
+# shellcheck disable=SC2034,SC2317 # stubs are called by the network functions
+test_network_restart_reattaches() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    source "$SCRIPT_DIR/common.sh" >/dev/null 2>&1
+    eval "$(sed -n '/^network_up()/,/^}/p; /^cmd_start()/,/^}/p; /^cmd_restart()/,/^}/p' "$SCRIPT_DIR/../network/network-manager.sh")"
+    TERM=dumb NETWORK_NAME=net BRIDGE_NAME=br DRY_RUN=false
+    no_args() { :; }
+    sleep() { :; }
+    set -uo pipefail
+    # More than a pipe holds, so that a check which stops reading early fails under the script's pipefail.
+    nft() {
+      [ -z "${NOTABLES:-}" ] || return 1
+      printf '%s\n' 'oifname "br" jump vm_to_vm' 'oifname != "br" jump from_vm' 'iifname "br" jump to_host' 'jump arp_vm' 'jump group_vm' 'map @vm_mac' '@port_mac' 'iifname @cut drop' reject
+      seq 100000
+    }
+    libvirt_bridge_chains() { printf 'libvirt-%s\n' I-t1 O-t1 O-t2 I-t3 O-t3; }
+    ip() {
+      if [ "$1 $2" = "link set" ]; then
+        echo "$3 $5" >>"$t/set"
+      elif grep -q "^$5 br" "$t/set" 2>/dev/null; then
+        echo "5: $5: <BROADCAST,UP,LOWER_UP> mtu 1500 master br state UNKNOWN"
+      elif [ "$5" = t3 ]; then
+        echo "5: $5: <BROADCAST> mtu 1500 state DOWN"
+      else
+        echo "5: $5: <BROADCAST,UP,LOWER_UP> mtu 1500 state UNKNOWN"
+      fi
+    }
+    virsh() {
+      case "$1" in
+      net-start) [ -z "${NOSTART:-}" ] ;;
+      list) printf '%s\n' $VMS ;;
+      dumpxml) echo "<filterref filter='dcvm-shared'/>" ;;
+      domiflist) echo " t${3#u}  network  net  virtio  52:54:00:00:00:01" ;;
+      domname) echo "web${3#u}" ;;
+      domif-getlink) echo "$4 up" ;;
+      esac
+    }
+    VMS="u1"
+    cmd_restart | grep -q "net restarted  running VMs are back on it" && [ "$(cat "$t/set")" = "t1 br" ] && echo back
+    rm "$t/set"
+    cmd_start | grep -q "net started  running VMs are back on it" && [ "$(cat "$t/set")" = "t1 br" ] && echo start
+    rm "$t/set"
+    # u2 lost a filter chain, u3's port is down as after a failed filter.
+    VMS="u1 u2 u3"
+    cmd_restart | grep -q "still without network: web2, web3 (dcvm doctor shows why)" && [ "$(cat "$t/set")" = "t1 br" ] && echo unfiltered-kept-off
+    rm "$t/set"
+    NOTABLES=1 cmd_restart | grep -q "still without network: web1, web2, web3" && [ ! -e "$t/set" ] && echo no-tables
+    ! NOSTART=1 cmd_restart >/dev/null && [ ! -e "$t/set" ] && echo not-started
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "back start unfiltered-kept-off no-tables not-started " ]; then
+    log_test "PASS" "network start and restart put running VMs back on the bridge, only ports that still have libvirt's filter, and name the others"
+  else
+    log_test "FAIL" "network start and restart put running VMs back on the bridge, only ports that still have libvirt's filter, and name the others" "$(tr '\n' ' ' <<<"$r")"
   fi
   rm -rf "$t"
 }
@@ -15088,6 +15149,7 @@ test_common_functions() {
   test_doctor_libvirt_rules
   test_doctor_libvirt_learning
   test_doctor_host_libvirt
+  test_network_restart_reattaches
   test_doctor_ebtables_read_only
   test_virsh_snapshot
   test_doctor_libvirt_probe

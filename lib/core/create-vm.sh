@@ -263,7 +263,7 @@ check_dependencies() {
 
   if ! virsh net-list --name | grep -qxF "$NETWORK_NAME"; then
     print_warning "Network '$NETWORK_NAME' is not active. Starting it..."
-    if virsh net-start "$NETWORK_NAME" >/dev/null 2>&1; then
+    if start_dcvm_network; then
       print_success "Network '$NETWORK_NAME' started"
     else
       print_error "Failed to start network '$NETWORK_NAME'"

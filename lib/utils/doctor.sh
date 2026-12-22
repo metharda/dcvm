@@ -279,7 +279,7 @@ check_network() {
   active=$(awk -F': *' '/^Active/ { print $2 }' <<<"$info")
   autostart=$(awk -F': *' '/^Autostart/ { print $2 }' <<<"$info")
   if [ "$active" != yes ] || [ "$autostart" != yes ]; then
-    if $FIX && { [ "$active" = yes ] || virsh net-start "$NETWORK_NAME" >/dev/null 2>&1; } && virsh net-autostart "$NETWORK_NAME" >/dev/null 2>&1; then
+    if $FIX && { [ "$active" = yes ] || start_dcvm_network; } && virsh net-autostart "$NETWORK_NAME" >/dev/null 2>&1; then
       report fixed "$NETWORK_NAME" "started and set to autostart"
       active=yes
     else
@@ -372,10 +372,19 @@ check_network() {
     report fail "VM network policy" "lan/nfs of $DCVM_LIMITS_CONF or egress not applied to $drift (limits.conf, an admin or a MAC changed since, or the loaded sets were changed by hand): --fix applies it"
   fi
 
-  local vm tap
-  # No --fix: the port lost its filter, and putting it back on the bridge would let the VM send unchecked.
-  while read -r vm tap; do
-    report fail "VM ports" "libvirt took $tap of $vm off $BRIDGE_NAME after a failed filter: sudo ip link set $tap master $BRIDGE_NAME up, then dcvm doctor --fix"
+  local vm tap back
+  if $FIX; then
+    back=$(reattach_vm_ports | sort -u | paste -sd, - | sed 's/,/, /g')
+    [ -z "$back" ] || report fixed "VM ports" "put $back back on $BRIDGE_NAME (the network was restarted while they ran)"
+  fi
+  # A stopped network has no bridge to put them on.
+  while [ "$active" = yes ] && read -r vm tap; do
+    if port_still_filtered "$tap"; then
+      report fail "VM ports" "$vm has no network: its port $tap is off $BRIDGE_NAME since the network was restarted: --fix puts it back"
+    else
+      # No --fix: the port lost its filter, and putting it back on the bridge would let the VM send unchecked.
+      report fail "VM ports" "libvirt took $tap of $vm off $BRIDGE_NAME after a failed filter: sudo ip link set $tap master $BRIDGE_NAME up, then dcvm doctor --fix"
+    fi
   done < <(detached_taps)
   local unlisted
   unlisted=$(unlisted_vm_ports | awk '{ print $1 }' | paste -sd, - | sed 's/,/, /g')
@@ -421,24 +430,6 @@ check_network() {
   fi
 }
 
-tap_up_on_bridge() {
-  local link up='[<,]UP[,>]'
-  link=$(ip -o link show dev "$1" 2>/dev/null)
-  [[ "$link" == *" master $BRIDGE_NAME "* && "$link" =~ $up ]]
-}
-
-# libvirt takes a port down and off its bridge when its filter fails to apply; every later filter change on it then fails.
-detached_taps() {
-  local uuid f tap
-  while read -r uuid; do
-    [ -n "$uuid" ] && f=$(virsh dumpxml -- "$uuid" 2>/dev/null | grep -oE "<filterref filter=['\"]dcvm-(private|shared)['\"]") || continue
-    for tap in $(virsh domiflist -- "$uuid" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
-      # A link set down on purpose (domif-setlink) takes the host's port down too.
-      tap_up_on_bridge "$tap" || virsh domif-getlink -- "$uuid" "$tap" 2>/dev/null | grep -qw down || echo "$(virsh domname -- "$uuid" 2>/dev/null) $tap"
-    done
-  done < <(virsh list --uuid 2>/dev/null)
-}
-
 # The sets as the kernel holds them, as one changed by hand differs from the saved file; nft prints /32 CIDRs without the suffix, so those rules come from the file.
 nft_live_policy_pairs() {
   local s
@@ -478,15 +469,6 @@ nwfilter_on_nftables() {
 # libvirt restores a learned address at start only from an unexpired lease of this "<uuid>-<mac>" in its leases file (nwfilter_dhcpsnoop.c).
 nwfilter_leased() {
   awk -v k="${1,,}" -v now="$(date +%s)" '$2 == k { if ($1 == 0) delete ip[$3]; else if ($1 > now) ip[$3] = 1 } END { for (a in ip) exit 0; exit 1 }' "$DCVM_NWFILTER_LEASES" 2>/dev/null
-}
-
-# With the nf_tables backend even ebtables -L deletes and adds a rule in every chain, and libvirt, setting up a VM's filter at that moment, fails and takes the VM's port down for good.
-libvirt_bridge_chains() {
-  if command_exists nft && ebtables --version 2>/dev/null | grep -q nf_tables; then
-    nft list table bridge nat 2>/dev/null | sed -n 's/^[[:space:]]*chain \([^ ]*\) {.*/\1/p'
-  else
-    ebtables -t nat -L 2>/dev/null | sed -n 's/^Bridge chain: \([^,]*\),.*/\1/p'
-  fi
 }
 
 # nftables.service's flush ruleset also takes libvirt's own rules (ebtables-nft, iptables-nft); only a libvirt restart puts them back.

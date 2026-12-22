@@ -2482,12 +2482,16 @@ nic_links_up_on() {
 
 # libvirt's filter rebuilds leave gaps that only dcvm's own tables close, and an older version's table lacks the rules that keep unknown ports and MACs out.
 vm_isolation_table_ok() {
-  local fwd br pre
+  local fwd br pre bridge="${BRIDGE_NAME:-virbr-dc}"
   fwd=$(nft list chain inet dcvm forward 2>/dev/null)
   br=$(nft list chain bridge dcvm forward 2>/dev/null)
-  grep -qF "oifname \"${BRIDGE_NAME:-virbr-dc}\" jump vm_to_vm" <<<"$fwd" && grep -qF "oifname != \"${BRIDGE_NAME:-virbr-dc}\" jump from_vm" <<<"$fwd" &&
-    nft list chain inet dcvm vm_to_vm 2>/dev/null | grep -qw drop && grep -qw drop <<<"$br" && grep -qF 'jump arp_vm' <<<"$br" &&
-    nft list chain bridge dcvm arp_vm 2>/dev/null | grep -qw drop && pre=$(nft list chain bridge dcvm prerouting 2>/dev/null) && grep -qF 'map @vm_mac' <<<"$pre" && grep -qF '@port_mac' <<<"$pre" && grep -qF 'iifname @cut drop' <<<"$pre" && grep -qF 'jump group_vm' <<<"$br" && nft list chain bridge dcvm group_vm 2>/dev/null | grep -qw drop && nft list chain inet dcvm input 2>/dev/null | grep -qF "iifname \"${BRIDGE_NAME:-virbr-dc}\" jump to_host" && nft list chain inet dcvm to_host 2>/dev/null | grep -qw reject
+  pre=$(nft list chain bridge dcvm prerouting 2>/dev/null)
+  # No pipes: grep -q ends early, and a caller's pipefail would then take nft's SIGPIPE for a missing chain.
+  grep -qF "oifname \"$bridge\" jump vm_to_vm" <<<"$fwd" && grep -qF "oifname != \"$bridge\" jump from_vm" <<<"$fwd" &&
+    grep -qw drop <<<"$(nft list chain inet dcvm vm_to_vm 2>/dev/null)" && grep -qw drop <<<"$br" && grep -qF 'jump arp_vm' <<<"$br" &&
+    grep -qw drop <<<"$(nft list chain bridge dcvm arp_vm 2>/dev/null)" && grep -qF 'map @vm_mac' <<<"$pre" && grep -qF '@port_mac' <<<"$pre" &&
+    grep -qF 'iifname @cut drop' <<<"$pre" && grep -qF 'jump group_vm' <<<"$br" && grep -qw drop <<<"$(nft list chain bridge dcvm group_vm 2>/dev/null)" &&
+    grep -qF "iifname \"$bridge\" jump to_host" <<<"$(nft list chain inet dcvm input 2>/dev/null)" && grep -qw reject <<<"$(nft list chain inet dcvm to_host 2>/dev/null)"
 }
 
 # Who may reach a VM follows from every VM's owner, MACs and sharing, so each change re-derives all filters.
@@ -3499,6 +3503,56 @@ domain_macs() {
     ifs=$(virsh domiflist -- "$d" 2>/dev/null) || return 1
     awk 'NR > 2 && $5 ~ /:/ { print tolower($5) }' <<<"$ifs"
   done <<<"$names"
+}
+
+# With the nf_tables backend even ebtables -L deletes and adds a rule in every chain, and libvirt, setting up a VM's filter at that moment, fails and takes the VM's port down for good.
+libvirt_bridge_chains() {
+  if command_exists nft && ebtables --version 2>/dev/null | grep -q nf_tables; then
+    nft list table bridge nat 2>/dev/null | sed -n 's/^[[:space:]]*chain \([^ ]*\) {.*/\1/p'
+  else
+    ebtables -t nat -L 2>/dev/null | sed -n 's/^Bridge chain: \([^,]*\),.*/\1/p'
+  fi
+}
+
+tap_up_on_bridge() {
+  local link up='[<,]UP[,>]'
+  link=$(ip -o link show dev "$1" 2>/dev/null)
+  [[ "$link" == *" master $BRIDGE_NAME "* && "$link" =~ $up ]]
+}
+
+# libvirt takes a port down and off its bridge when its filter fails to apply; every later filter change on it then fails.
+detached_taps() {
+  local uuid f tap
+  while read -r uuid; do
+    [ -n "$uuid" ] && f=$(virsh dumpxml -- "$uuid" 2>/dev/null | grep -oE "<filterref filter=['\"]dcvm-(private|shared)['\"]") || continue
+    for tap in $(virsh domiflist -- "$uuid" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
+      # A link set down on purpose (domif-setlink) takes the host's port down too.
+      tap_up_on_bridge "$tap" || grep -qw down <<<"$(virsh domif-getlink -- "$uuid" "$tap" 2>/dev/null)" || echo "$(virsh domname -- "$uuid" 2>/dev/null) $tap"
+    done
+  done < <(virsh list --uuid 2>/dev/null)
+}
+
+# Whether a detached port may go back on the bridge: libvirt's filter is still on it, unlike after a failed filter, and dcvm's tables are loaded.
+port_still_filtered() {
+  local tap="$1" chains link up='[<,]UP[,>]'
+  link=$(ip -o link show dev "$tap" 2>/dev/null)
+  [[ "$link" =~ $up && "$link" != *" master "* ]] && vm_isolation_table_ok || return 1
+  chains=$(libvirt_bridge_chains)
+  grep -qxF "libvirt-I-$tap" <<<"$chains" && grep -qxF "libvirt-O-$tap" <<<"$chains"
+}
+
+# A network that stopped and started again has a new bridge without the running VMs' ports; libvirt puts them back only when it restarts itself.
+reattach_vm_ports() {
+  local vm tap
+  while read -r vm tap; do
+    port_still_filtered "$tap" && ip link set "$tap" master "$BRIDGE_NAME" 2>/dev/null && echo "$vm"
+  done < <(detached_taps)
+  return 0
+}
+
+start_dcvm_network() {
+  virsh net-start "$NETWORK_NAME" >/dev/null 2>&1 || return 1
+  reattach_vm_ports >/dev/null
 }
 
 # Status-file leases whose MAC belongs to no defined domain, whatever the guest
