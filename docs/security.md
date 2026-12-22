@@ -346,8 +346,10 @@ Since 0.9.10 members of the `dcvm` group run dcvm without sudo (see
 
 ## Isolation between VMs
 
-Since 1.0 every VM's network card has a libvirt network filter (nwfilter)
-that dcvm chooses from the VM's owner, and that keeps two promises:
+Since 1.0 every VM's network card has a libvirt network filter (nwfilter),
+and dcvm's own nftables tables decide, from each VM's owner, which VMs may
+reach it (since 1.0.1 the filter is the same for every VM, and only the
+tables hold who may reach whom). Together they keep two promises:
 
 - **VMs of different owners can't reach each other.** A VM accepts a new
   connection, or an ARP request, only from VMs of its own owner (and from the
@@ -363,7 +365,11 @@ that dcvm chooses from the VM's owner, and that keeps two promises:
   addressed to its own MAC, plus broadcasts and multicasts. The IP is the static one dcvm
   recorded (`--ip`), otherwise the one the host's DHCP server leased to it:
   libvirt watches the DHCP replies of `10.10.10.1` only, so a guest's own DHCP
-  server can't hand out addresses that count.
+  server can't hand out addresses that count. Since 1.0.1 dcvm's
+  `bridge dcvm` table also holds each VM port to its VM's MAC and each
+  address dcvm knows to the VM that holds it, so no VM can send with another
+  VM's MAC or claim another VM's address while libvirt restarts or rebuilds
+  a filter either.
 
 **Shared VMs.** `dcvm share <vm>` (or `create --shared`) lets every user's VMs
 connect to that VM; `dcvm unshare <vm>` takes it back. A user can share only
@@ -404,65 +410,77 @@ data through DNS queries), the host's own services (`lan` decides), and the
 owner's other VMs, which may have a wider egress. Details and limits:
 [Egress](networking.md#egress).
 
-**How.** dcvm defines seven filters (`virsh nwfilter-dumpxml <name>`): `dcvm-private`
-and `dcvm-shared` on top of libvirt's `clean-traffic`, plus `dcvm-base`,
-`dcvm-private-arp`, `dcvm-mac`
-(frames for the VM's own MAC, broadcasts and multicasts only),
-`dcvm-hairpin` and `dcvm-new`. Each VM's NIC references `dcvm-private` or
-`dcvm-shared` with its own parameters: the MACs of its owner's VMs, the
-host's bridge MAC, the static IP or DHCP learning. Whenever that changes
-(create, restore, `owner`, `user remove`, `share`, `unshare`) dcvm
-re-derives every VM's parameters and re-applies only the filters that
-changed. A share or unshare redefines no filter: libvirt re-applies every
-VM's filter when one they use changes, and libvirtd can crash doing so, so
-sharing changes dcvm's nftables tables and the shared VM's own filter only.
+**How.** dcvm defines five filters (`virsh nwfilter-dumpxml <name>`):
+`dcvm-shared`, which every VM's NIC references, on top of `dcvm-base`
+(libvirt's `clean-traffic` with `dcvm-hairpin` and `dcvm-mac`, which passes
+frames for the VM's own MAC, broadcasts and multicasts only), and
+`dcvm-new`. Hosts updated from 1.0.0 keep that version's `dcvm-private` and
+`dcvm-private-arp` defined, unused once no VM is left on them. Each NIC's
+parameters are the host's bridge MAC and the static IP or DHCP learning:
+the filter says who the VM is, not whom it may reach. Whenever an owner, a
+share or the set of VMs changes (create, restore, `delete`, `owner`, `user
+remove`, `share`, `unshare`), dcvm re-derives its nftables tables for every
+VM and re-applies only the filters whose parameters changed, so since 1.0.1
+such a change makes libvirt rebuild no other VM's filter: libvirt re-applies
+every VM's filter when one they use changes, and libvirtd can crash doing so.
 An update that changes a filter's text tries again up to three times when
 libvirtd crashes; creating, restoring or importing a VM never does. If the
-update still fails, `dcvm doctor` reports the filters left from the earlier
-build under "VM isolation", and `sudo dcvm doctor --fix` defines them again.
+update still fails, `dcvm doctor` reports it under "VM isolation" (VMs
+still on 1.0.0's filter, or filters missing), and `sudo dcvm doctor --fix`
+defines the filters again.
 A new or restored VM starts on
 `dcvm-new`, which drops everything, until it has its own; if that step fails
-the VM has no network, and `dcvm doctor --fix` repairs it. A restored or
+the VM's network is limited until `dcvm doctor --fix` repairs it. A restored or
 imported VM never keeps a filter from its backup.
-The rule for new connections uses iptables, which sees traffic between VMs
-only when the bridge hands it over: dcvm sets `nf_call_iptables` on its own
+The rules for new connections are in dcvm's `inet dcvm` table, which sees
+traffic between VMs only when the bridge hands it to the host's IP layer:
+dcvm sets `nf_call_iptables` on its own
 bridge only, from a udev rule each time the bridge is created
 (details in [Networking](networking.md#isolation-between-owners)), and leaves
 the host-wide `bridge-nf-call-*` switches, and so the host's other bridges,
-as they were. Of the traffic a private VM didn't start, it accepts replies
-to its own connections from anyone, but related packets (ICMP errors) only
-from the host and its owner's VMs: a VM of another owner can't forge an
+as they were. Of the traffic a private VM didn't start, it accepts from
+other owners' VMs only the replies of shared VMs to its own connections,
+and no related packets (ICMP errors): a VM of another owner can't forge an
 error about the VM's connections. A guest can't route through the host to
 another VM either: frames to the host's MAC for another address in the
 subnet are dropped.
-dcvm also loads two nftables tables of its own: `inet dcvm` says who may
+Of dcvm's two tables, `inet dcvm` says who may
 open connections to whom, matched on the VMs' MACs (a VM's own owner's VMs
 and the shared VMs; of other owners' VMs, only shared ones can answer a
 connection; no VM can answer another's DHCP, not even its own owner's or a
-shared VM's), and `bridge dcvm` drops
-every other kind of Ethernet traffic between VMs, and frames between VMs
-that carry the host's MAC. libvirt never rewrites them, so the moments in
+shared VM's), and drops a DHCP request whose client hardware address is not
+the sending VM's own MAC, so no VM can release or take another VM's lease.
+`bridge dcvm` works on the bridge itself, also without bridge filtering: it
+ties each VM port to its VM's MAC (`ports`, `port_mac`) and each VM address
+dcvm knows to its MAC (`known_ip`, `mac_ip`); passes unicast between VMs only
+within one owner and to or from a shared VM (`arp_vm`); passes a broadcast
+or multicast to a port only when the port is a shared VM's or the sender is
+a VM of the port's owner (`group_vm`, with `shared_ports` and `peer_ports`);
+and drops every other kind of Ethernet traffic between VMs, frames between
+VMs that carry the host's MAC, and ARP between VMs that claims the host's
+address. libvirt never rewrites these tables, so the moments in
 which libvirt rebuilds a VM's filter (it takes the old one off before the
-new one is on) leave no gap. ARP is split between libvirt's filter and dcvm's table: `dcvm-private-arp`
-drops broadcast ARP to a private VM from all but the host and its owner's
-VMs, and lets ARP addressed to the VM's own MAC through to `bridge dcvm`,
-which passes unicast ARP between VMs only within one owner and to or from a
-shared VM. `bridge dcvm` also turns a shared VM's broadcast ARP request for
+new one is on) leave no gap. `bridge dcvm` also turns a shared VM's broadcast ARP request for
 another owner's private VM into a unicast one to the VM that holds the
-address asked for (its static IP or DHCP lease when dcvm last updated the
-filters), so no other owner's private VM sees it; its requests for its own
-owner's VMs stay broadcasts, which their filters pass. Without dcvm's tables (after `nft flush ruleset`, until the
-drop-in loads them again) unicast ARP between owners passes; the sender must
-already know the other VM's MAC, and libvirt's filters still drop its IP
-traffic. dcvm loads both tables as one batch, before it
+address asked for (its static IP or DHCP lease when dcvm last updated its
+tables), so no other owner's private VM sees it; its requests for its own
+owner's VMs stay broadcasts, which `group_vm` passes to them. Without dcvm's
+tables (after `nft flush ruleset`, until the drop-in or `dcvm-reaper.timer`
+loads them again) nothing keeps VMs of different owners apart; libvirt's
+filter still holds each VM to its own MAC and IP. dcvm loads both tables as one batch, before it
 changes any libvirt filter, from `/etc/dcvm/isolation.nft` (root's only: it
 shows which VMs share an owner). The udev rule loads that file again each
-time the bridge is created, before the bridge hands its traffic to iptables,
+time the bridge is created, before the bridge hands its traffic to iptables
+(when the file is missing or nft refuses it, it loads a table that drops
+all traffic between VMs, until `dcvm-boot.service` loads the real one),
 and a drop-in for `nftables.service` loads it again after that service
 flushed the ruleset (when it starts, reloads or stops). While libvirt changes a running VM's filter (in
-between, the VM could send with any address), `bridge dcvm` drops
+between, libvirt checks nothing on its port), `bridge dcvm` holds the port
+to the VM's MAC and the address dcvm knows for it: everything else the port
+sends, and unicast to it for another MAC, is dropped. When dcvm knows no
+address for the VM, `bridge dcvm` drops
 everything that VM's port sends or receives, also to the host, for the few
-seconds libvirt needs; the guest keeps its link and its DHCP lease. Without
+seconds libvirt needs. Either way the guest keeps its link and its DHCP lease. Without
 dcvm's tables the VM's network link is down instead (a link that was
 already down stays down). A refresh that is interrupted lets the traffic
 through again.
@@ -475,7 +493,10 @@ later filter change finds that lease expired, so that the address can't
 outlive it), so libvirt needn't learn it (ifupdown's dhclient never asks again after a link cut);
 only a guest with no known lease has its link cut for 5 seconds so that it
 asks for one. `sudo dcvm doctor` reports a VM without one, and
-`--fix` applies it. If libvirt's `clean-traffic` filter or `ebtables` is
+`--fix` applies it. The update to 1.0.1 moves running VMs from 1.0.0's
+`dcvm-private` to `dcvm-shared` the same way, with each port held to its MAC
+and leased address meanwhile, so their traffic doesn't pause; doctor
+reports a VM still on `dcvm-private`. If libvirt's `clean-traffic` filter or `ebtables` is
 missing, the update changes no VM and names the packages to install.
 `self-update` also installs `nftables`, writes `/etc/dcvm/isolation.nft` and
 the `nftables.service` drop-in, sets `firewall_backend = "iptables"` in
@@ -547,11 +568,6 @@ affected.
 - Two VMs of different owners with the same MAC (possible with an imported
   backup) reach neither owner's other VMs.
 - Within one owner nothing is filtered between VMs except spoofing.
-- While libvirt rebuilds a VM's filter, another owner's VM can still send
-  one-way IPv4 broadcast or multicast datagrams (not DHCP offers) into a
-  private VM. It can't open a connection to the private VM, but a
-  forged broadcast answer (mDNS, for example) could lead the private VM to
-  connect to a shared VM itself.
 - A start, restart or reload of `nftables.service` (the stock
   `/etc/nftables.conf` begins with `flush ruleset`) and `nft flush ruleset`
   remove dcvm's tables and libvirt's own rules wherever ebtables or iptables
@@ -563,6 +579,9 @@ affected.
   (`nft list ruleset > /etc/nftables.conf`) that holds dcvm's or libvirt's
   tables, leaves dcvm's tables in place, so nothing runs either: keep those
   tables out of the file, or run `sudo dcvm doctor --fix` after a reload.
+  When dcvm's tables are deleted otherwise, `dcvm-reaper.timer` loads them
+  again within 5 minutes; until then nothing keeps VMs of different owners
+  apart.
   libvirt's rules and the port forwards come back within about a minute,
   through `dcvm-boot.service`, which restarts the libvirt daemon whose rules
   are gone, waits for its rules and then applies the forwards; on libvirt
@@ -574,28 +593,25 @@ affected.
   client) passes only DHCP until its guest asks again, and dcvm does not
   wait for it.
   A VM port libvirt took down after a failed filter gets no rules back;
-  `dcvm doctor` reports it. Until then VMs run without libvirt's
-  address checks. After `nft flush ruleset`, `sudo dcvm doctor` reports the
+  `dcvm doctor` reports it. Until then only dcvm's tables hold VMs to
+  their MACs and the addresses dcvm knows. After `nft flush ruleset`, `sudo dcvm doctor` reports the
   missing tables and rules, and `--fix` loads the tables and restarts
   libvirt.
-- Whenever a running VM's filter changes (when it is shared or unshared or
-  changes owner, and when its owner creates or restores a VM), its traffic
+- A running VM's filter changes only when it gets its first one or the
+  address dcvm pinned in it changes or expires (since 1.0.1 sharing,
+  unsharing, an owner change or another VM's create or restore change no
+  VM's filter). When dcvm knows no address for the VM then, its traffic
   stops for as long as libvirt needs: from about a second to tens of
   seconds, depending on libvirt and the host (about 25 seconds on a Fedora
-  host whose reverse DNS lookups time out). When an owner creates a VM,
-  their other running VMs pause one after another. Connections survive, but
+  host whose reverse DNS lookups time out). Connections survive, but
   packets sent meanwhile are lost.
 - A firewalld reload makes libvirt apply every VM's filter again; each VM is
   unreachable for up to a minute or so, one after another.
-- Sharing or unsharing a VM re-applies every VM's filter on some hosts
-  (Arch Linux with libvirt 12.10), which takes about a minute with a few
-  VMs.
-- A guest can still fill the DHCP lease table by putting made-up hardware
-  addresses in its DHCP requests. It can't use those addresses (the filter
-  learns only replies to its own MAC), but new leases then fail for every VM
-  until it stops. VMs with `--ip` are unaffected. Ignoring client-ids, which
-  stops a VM from getting several usable addresses, needs dnsmasq 2.81 or
-  later on the host.
+- Since 1.0.1 a VM's DHCP requests must carry its own MAC as the client
+  hardware address, so a guest can no longer fill the DHCP lease table with
+  made-up hardware addresses. Ignoring client-ids, which stops a VM from
+  getting several usable addresses with made-up client-ids, needs dnsmasq
+  2.81 or later on the host.
 
 ## Hardening checklist
 

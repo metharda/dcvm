@@ -3,8 +3,9 @@
 This guide covers VM backup and restore operations in DCVM.
 
 A backup shuts the VM down (gracefully, forced after 60 seconds), copies its
-disk and libvirt configuration, compresses the disk with gzip, and starts the
-VM again if it was running. On the demo host a fresh Ubuntu 24.04 VM took 20
+disk and libvirt configuration, starts the VM again if it was running, and
+then compresses the copy with gzip (`pigz` when it is installed), at level 1.
+On the demo host a fresh Ubuntu 24.04 VM took 20
 seconds to back up and 80 seconds to restore. The 5 most recent backups of
 each VM are kept; older ones are removed after each new backup.
 
@@ -27,6 +28,23 @@ Create a backup for a VM:
 ```bash
 dcvm backup create <vm>
 ```
+
+Since 1.0.1 the VM is off only while its disk is copied: a clone where the
+file system can make one (btrfs, XFS), otherwise a sparse copy, which needs
+free space for twice the disk's allocated size plus 1 GiB in the backups
+folder, as the copy waits there to be compressed. On a 600 MB disk the VM is
+off for about 7 seconds. With less room the disk is compressed while the VM
+stays off, as before 1.0.1, and the backup says so. A backup with less free space
+than the disk's allocated size is refused before the VM is stopped.
+
+A VM that is still booting would ignore the shutdown request, so the backup
+first waits until it is ready, at most until it has run for 90 seconds; a VM
+dcvm created less than 10 minutes ago may still be in its first-boot setup,
+and is given until it has run for 10 minutes, so the backup doesn't stop it
+halfway through. A paused VM is refused: resume or stop it first. Ctrl-C
+while the VM shuts down or its disk is copied starts the VM again once it is
+off (if that takes over 20 seconds, it names `dcvm start <vm>` instead), and
+an interrupted backup leaves no partial backup behind.
 
 List backups:
 ```bash
@@ -71,8 +89,14 @@ is usually much smaller; the importing host needs the recorded base build,
 which import finds as described under [Restore](#restore).
 
 Export assembles the package in a hidden folder under
-`$DATACENTER_BASE/backups`, not in `/tmp` (often in RAM), and checks the free
-space there first: a `--full` export unpacks and flattens the whole disk. It
+`$DATACENTER_BASE/backups`, not in `/tmp` (often in RAM). It checks first that
+the folder it writes the package to has room for it (about the size of the
+backup's disk file), and a `--full` export, which unpacks and flattens the
+whole disk, checks the free space under `$DATACENTER_BASE/backups` too. Since
+1.0.1 a thin export packs the disk straight from the backup's folder, without
+a copy, and only stores, without compressing it again, a disk that is
+compressed already; an admin's export unpacks the disk once to remove the
+`authorized_keys` files (below) and compresses it once again. Packages stay readable by 1.0. It
 refuses to overwrite an existing file, and writes the package under a new name
 that it renames into place once complete.
 
@@ -98,7 +122,10 @@ Import refuses archives with links or special files, and file names that
 don't give a valid VM name and backup date. Like export, it unpacks in a hidden
 folder under `$DATACENTER_BASE/backups` (not `/tmp`), checks first that the
 package fits there, and removes the folder however the import ends. If the
-restore fails, the imported backup is removed again. Archives are untrusted: see
+restore fails or is interrupted (Ctrl-C), the imported backup is removed
+again. A folder a killed backup, export or import leaves there (`.*.part`,
+`.export-*`, `.import-*`) is reported by `dcvm doctor` once it is an hour
+old, and `--fix` removes it. Archives are untrusted: see
 [Security](security.md#backups-and-exports) for what restore checks and drops.
 
 ## Owners
@@ -135,6 +162,15 @@ the backup was taken (backups record no state; every backup is taken with the
 VM shut down). The exceptions, a copy that keeps another VM's static IP and a
 disk another VM still uses, are described below. Stop it afterwards with
 `dcvm stop <vm>` if you want it off.
+
+Restore (and import) unpacks a compressed disk once, into a hidden file in
+the backups folder, and stops before less than 256 MiB would be left free
+there: a restore that doesn't fit is refused before anything of an existing
+VM is touched, and an archive that unpacks to more than it claims can't fill
+the disk. A running VM that is being replaced gets the shutdown request again
+every 5 seconds until it is off (forced after 60 seconds). Ctrl-C while the
+disk is unpacked leaves neither the half-unpacked disk nor, for an import,
+the imported backup behind.
 
 **Base check.** Before anything of an existing VM is touched, restore (and
 import) unpacks the disk and looks for the base build it was made on:

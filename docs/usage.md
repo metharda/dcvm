@@ -58,6 +58,15 @@ dcvm create vm1 --ttl 2h --wait --json    # deleted after 2 hours; returns once 
   `dcvm ttl` changes it later (see [Time to live](#time-to-live)).
 - `--egress open|none|<CIDRs>` limits where the VM may connect past this
   host (see [Egress](#egress)).
+- `--no-upgrade` (since 1.0.1) skips the OS updates at first boot, so the VM
+  is ready in about half the time (Ubuntu 24.04: 125 s instead of 265 s). It
+  is for short-lived VMs: the VM keeps the packages of its base image's
+  build date, without the security fixes published since (see
+  [Keeping VMs up to date](base-images.md#keeping-vms-up-to-date)). `-k`
+  packages are still installed. Refused on Arch Linux, where installing
+  packages without upgrading the rest is unsupported, and for ISOs (exit 2).
+  A retry of the same `create -f` must give it again: it is part of what is
+  compared.
 - `--wait` returns only once the VM answers on SSH. Ctrl-C stops the wait
   (exit 130); the VM stays. If the VM is shut off or has crashed, `--wait`
   fails at once with `"ready": false` (exit 1): start it first.
@@ -70,6 +79,24 @@ dcvm create vm1 --ttl 2h --wait --json    # deleted after 2 hours; returns once 
   another VM fails with `exists`, your own VM made with other options with
   `exists-different`. See [Retries](compatibility.md#retries) for exactly what
   is compared.
+
+#### Short-lived VMs
+
+dcvm has no `--ephemeral` flag. For a VM that lives for one job (a CI run, a
+test), combine the options above and delete the VM when the job is done:
+
+```bash
+dcvm create ci1 -f -p "$pw" --no-upgrade --ttl 2h --wait
+dcvm exec ci1 -- 'make test'
+dcvm delete ci1 --yes --force
+```
+
+`--no-upgrade` halves the first boot, `--ttl` deletes the VM if the job never
+gets to the delete, and `delete --force` powers it off at once instead of
+giving it 10 seconds to shut down (see [Deleting a VM](#deleting-a-vm)).
+`--wait` waits for SSH only: run `dcvm wait ci1` before the job when it needs
+its `-k` packages. As the VM installs no updates, keep the base image fresh
+(`dcvm template download <image> -f`).
 
 #### Custom Configuration
 ```bash
@@ -231,11 +258,13 @@ dcvm stop myvm --force    # power it off when the guest ignores the shutdown req
 ```
 
 `dcvm stop` asks the guest to shut down and returns once the VM is off, so a
-`dcvm start` right after it starts the VM again. When the guest is still
+`dcvm start` right after it starts the VM again. A guest that is still
+booting ignores the request, so `stop` asks again every 5 seconds until the
+VM is off. When the guest is still
 running after 120 seconds (it ignored the request), `stop` exits 1 and names
 `dcvm stop myvm --force`, which powers the VM off like pulling the plug.
-`stop --all` waits for all of them within the same 120 seconds and names each
-VM still running. Ctrl-C stops the wait (exit 130); the guest goes on shutting
+`stop --all` asks each VM, then waits for all of them together within the same
+120 seconds and names each VM still running. Ctrl-C stops the wait (exit 130); the guest goes on shutting
 down.
 
 `start`, `stop` and `restart` need a VM name, or `--all` for every dcvm VM
@@ -301,15 +330,29 @@ VMs in the port mappings file.
 ```bash
 dcvm delete myvm
 dcvm delete myvm --yes --json   # {"api":1,"name":"myvm","deleted":true}
+dcvm delete myvm --force        # power it off at once instead of waiting for it to shut down
 dcvm delete --all    # every dcvm VM (admin only); asks you to type yes and a random number
 ```
+
+A running VM gets 10 seconds to shut down, then it is powered off; a paused
+VM is powered off. `--force` (since 1.0.1) powers it off at once, without
+asking the guest. A power-off loses what the VM has not written out yet: a
+file still open on the NFS share (`/mnt/shared`) can lose everything written
+to it, while files the VM closed before are kept. `--force` doesn't count as
+`--yes`: a user without a terminal needs both. `delete --all` asks every
+running VM that isn't protected to shut down at once and waits for them
+together, up to 10 seconds, before it deletes any (with `--force`, it powers
+each off instead).
+A VM that can't be stopped is not deleted: delete leaves it as it is and
+exits 1. A VM with a managed save image (`virsh managedsave`) is deleted
+together with the image.
 
 With `--json`, a VM that doesn't exist (for a user: that isn't theirs) prints
 `"deleted": false` and exits 0, so a delete retried after a lost answer
 doesn't fail. Without `--json` it stays an error (`not-found`, exit 1).
 
 > [!WARNING]
-> `dcvm delete <vm>` does not ask for confirmation. It stops the VM and removes
+> `dcvm delete <vm>` does not ask for confirmation. It stops the VM (see above) and removes
 > its disk, cloud-init files, DHCP lease and reservation, port forwards and
 > static IP record. Backups are kept. If libvirt refuses to remove the VM
 > (for example, because it has snapshots), the VM stays defined and stopped
@@ -503,7 +546,8 @@ dcvm backup create myvm
 ```
 
 Shuts the VM down, copies its disk and configuration to
-`$DATACENTER_BASE/backups`, and starts it again if it was running. The 5 most recent backups of
+`$DATACENTER_BASE/backups`, starts it again if it was running, and then
+compresses the copy (see [backups.md](backups.md#backup)). The 5 most recent backups of
 each VM are kept.
 
 ### Restore a VM

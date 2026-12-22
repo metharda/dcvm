@@ -72,7 +72,7 @@ or a dcvm admin.
 
 | Command | Flags | Who |
 | :------ | :---- | :-- |
-| `create <name>[,<name>...]` | `-f`/`--force`, `-p`/`--password <pw>`, `-u`/`--username <name>`, `-o`/`--os <1-10\|file.iso>`, `-m`/`--memory <MB>`, `-c`/`--cpus <N>`, `-d`/`--disk <size>`, `-k`/`--packages <list>`, `--ip <address>`, `--enable-root`, `-r`/`--root-password <pw>`, `--disable-root`, `--with-ssh-key`, `--without-ssh-key`, `--tailscale-authkey <key>`, `--graphics <none\|vnc\|spice>`, `--uefi`, `--ttl <90m\|2h\|3d>`, `--egress <open\|none\|CIDR[,...]>`, `--shared`, `--wait`, `--json` | user (one name) |
+| `create <name>[,<name>...]` | `-f`/`--force`, `-p`/`--password <pw>`, `-u`/`--username <name>`, `-o`/`--os <1-10\|file.iso>`, `-m`/`--memory <MB>`, `-c`/`--cpus <N>`, `-d`/`--disk <size>`, `-k`/`--packages <list>`, `--ip <address>`, `--enable-root`, `-r`/`--root-password <pw>`, `--disable-root`, `--with-ssh-key`, `--without-ssh-key`, `--tailscale-authkey <key>`, `--graphics <none\|vnc\|spice>`, `--uefi`, `--ttl <90m\|2h\|3d>`, `--egress <open\|none\|CIDR[,...]>`, `--shared`, `--no-upgrade`, `--wait`, `--json` | user (one name) |
 | `create-iso <name>` | `--iso <file>` (or `-o`), `-m`/`--memory`, `-c`/`--cpus`, `-d`/`--disk`, `--os-variant <name>`, `--graphics <vnc\|spice\|none>`, `--boot <hd,cdrom\|cdrom,hd\|cdrom\|hd>`, `--uefi`, `--ip`, `-u`/`--username`, `--copy-iso`, `--ttl`, `--egress`, `--shared`, `--wait`, `--json`, `-f`/`--force` | user (no `--copy-iso`) |
 | `list` | `--json` | user |
 | `status` | | user |
@@ -81,7 +81,7 @@ or a dcvm admin.
 | `start <vm>`, `restart <vm>` | `--all` instead of a name | user |
 | `stop <vm>` | `--all` instead of a name; `--force` (one VM) | user |
 | `console [vm]` | | user |
-| `delete <vm>` | `-y`/`--yes`, `--json`; `--all` instead of a name (admins) | user (one VM) |
+| `delete <vm>` | `-y`/`--yes`, `--force`, `--json`; `--all` instead of a name (admins) | user (one VM) |
 | `ttl <vm> [<90m\|2h\|3d>\|off]` | `--json` | user |
 | `egress <vm> [open\|none\|<CIDR>[,...]]` | `--json` | user |
 | `protect <vm>`, `unprotect <vm>` | | user |
@@ -209,11 +209,15 @@ Every other command has no JSON output: given `--json`, it runs nothing and
 fails with `invalid-argument` (the error object above, exit 2).
 
 `extensions` names optional features, so a client can check for one instead
-of comparing versions. Later 1.x releases add names; none is removed. 1.0 has:
+of comparing versions. Later 1.x releases add names; none is removed:
 
 - `agent-shell`: `dcvm agent-shell`, the forced command for remote agents
+- `delete-force`: `dcvm delete --force`, which powers the VM off without
+  asking its OS to shut down (since 1.0.1)
 - `dry-run`: `--dry-run` on network commands and `reap`
 - `egress`: `--egress`, `dcvm egress` and `egress` in `info --json`
+- `no-upgrade`: `dcvm create --no-upgrade`, which skips the OS upgrade on
+  first boot (since 1.0.1)
 - `relay`: `dcvm relay`
 - `ttl`: `--ttl` and `dcvm ttl`
 - `wait`: `dcvm wait` and `readiness` in `info --json`
@@ -317,8 +321,8 @@ when it is made with `-f`, and compared as text:
   `-d` (default 30G), the static IP (each VM's own in a multi-name create),
   `-u`, `-k` (spaces dropped, in the order given), root login (`--disable-root`),
   the host SSH key (`--without-ssh-key`), `--graphics`, `--uefi`, `--ttl`,
-  `--shared` and `--egress` (normalized; only when given, so a VM made
-  without it still matches), as the command gives them. The password, root password and
+  `--shared`, `--egress` (normalized) and `--no-upgrade` (these two only
+  when given, so a VM made without them still matches), as the command gives them. The password, root password and
   Tailscale key are compared too, but only through a salted SHA-512 crypt hash
   of their SHA-256 digest (`spec_secret=`); they are never stored or compared in clear.
 - ISOs: the ISO's size in bytes (not its path or contents), `-c` (2), `-m`

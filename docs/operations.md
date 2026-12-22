@@ -31,8 +31,8 @@ without sudo ([Users and agents](users.md#what-a-user-can-do)).
 | Reach VMs from other machines | `dcvm network ports setup` | Run again after starting or adding VMs; see [Networking](networking.md#port-forwarding) |
 | Serial console | `dcvm console web` | Exit with `Ctrl+]` |
 | Access summary | `dcvm console` | Without a VM name: SSH, HTTP and console hints for VMs with port mappings |
-| Back up / restore | `dcvm backup create web`, `dcvm backup restore web` | The VM is shut down during the backup; see [Backups](backups.md) |
-| Delete | `dcvm delete web` | No confirmation prompt; removes the disk, leases, port forwards and static IP record |
+| Back up / restore | `dcvm backup create web`, `dcvm backup restore web` | The VM is shut down while the backup copies its disk; see [Backups](backups.md) |
+| Delete | `dcvm delete web` | No confirmation prompt; gives the VM 10 seconds to shut down (`--force`: powers it off at once), then removes the disk, leases, port forwards and static IP record |
 | Images | `dcvm template status`, `dcvm template download <file>` | Installed images with an integrity check; `-f` gets the newest build and moves VMs onto it |
 | Health | `dcvm doctor`, `dcvm doctor --fix` | Base images of VMs and backups, kept builds, leftover downloads |
 
@@ -125,7 +125,10 @@ packages: when a release needs a new dependency, its
 `dnsmasq-utils`; see [Installation](installation.md#updating-dcvm)). VMs,
 backups and settings are not touched, except that an update to 1.0 puts every
 VM under its network filter (a running VM on DHCP loses its link for 5
-seconds; see [Isolation between owners](networking.md#isolation-between-owners)).
+seconds; see [Isolation between owners](networking.md#isolation-between-owners)),
+and an update to 1.0.1 moves every VM to the filter all VMs share, without a
+pause, and names each VM's network port in its saved configuration
+([Upgrading to 1.0.1](installation.md#upgrading-to-101)).
 
 ## Logs and monitoring
 

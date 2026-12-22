@@ -165,10 +165,12 @@ flowchart LR
   `$DATACENTER_BASE/port-mappings.txt` and, when `iptables-save` exists, the
   rules to `/etc/iptables/rules.v4`. `dcvm network ports apply` rebuilds the
   rules from the saved table.
-- **Isolation.** Every VM's NIC carries a libvirt network filter chosen from
-  its owner: VMs of different owners can't reach each other unless one is
-  shared, and no VM can use another MAC or IP than its own (see
-  [Networking](networking.md#isolation-between-owners)).
+- **Isolation.** Every VM's NIC carries the same libvirt network filter,
+  which holds it to its own MAC and IP; dcvm's nftables tables (`inet dcvm`,
+  `bridge dcvm`), loaded as one batch from `/etc/dcvm/isolation.nft`, decide
+  who may reach whom from each VM's owner: VMs of different owners can't
+  reach each other unless one is shared, and no VM can use another MAC or IP
+  than its own (see [Networking](networking.md#isolation-between-owners)).
 - **DHCP cleanup.** `dcvm delete` and `dcvm network dhcp clear` release a
   lease in the running dnsmasq with `dhcp_release` and remove it from
   libvirt's status file with `jq`, under a lock, so a deleted VM's address is
@@ -179,17 +181,19 @@ flowchart LR
 ```mermaid
 flowchart LR
     vm[running VM] -->|virsh shutdown, up to 60 s| off[VM shut off]
-    off -->|cp disk, virsh dumpxml| bk[backups/web-YYYYMMDD_HHMMSS/<br/>disk .qcow2.gz + config .xml]
-    bk -->|virsh start| vm
+    off -->|clone or copy disk, virsh dumpxml| saved[disk copy + config .xml]
+    saved -->|virsh start| vm
+    saved -->|gzip -1| bk[backups/web-YYYYMMDD_HHMMSS/<br/>disk .qcow2.gz + config .xml]
     bk -->|restore| same[same VM, disk replaced]
     bk -->|restore as new name| copy[copy: new MACs, hostname,<br/>machine-id, SSH host keys]
     bk -->|export| tar[.tar.gz package<br/>overlay disk + XML,<br/>authorized_keys removed]
 ```
 
 - **Consistency over uptime.** A backup shuts the VM down (gracefully, forced
-  after 60 seconds), copies the disk and the libvirt XML, gzips the disk, and
-  starts the VM again if it was running. The guest file system is never
-  copied while it is being written.
+  after 60 seconds), copies the disk (a clone where the file system can) and
+  the libvirt XML, starts the VM again if it was running, and then gzips the
+  copy; without room for a copy it gzips the disk while the VM stays off.
+  The guest file system is never copied while it is being written.
 - **Retention.** The 5 most recent backups of each VM are kept; older ones are
   removed after each new backup.
 - **Restore.** Restoring over an existing VM asks for confirmation and
