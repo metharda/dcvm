@@ -2389,7 +2389,7 @@ for nic in doc.findall("./devices/interface"):
     # DHCP learning sees only new leases: a running guest from before the filter must ask again.
     relink = int("CTRL_IP_LEARNING" in dict(params) and not ours)
     if not renamed and old is not None and old.get("filter") == name and \
-            sorted((p.get("name"), (p.get("value") or "").lower()) for p in old.findall("parameter")) == sorted(params):
+            sorted((p.get("name"), (p.get("value") or "").lower()) for p in old.findall("parameter") if p.get("name") != "DCVM_REBUILT") == sorted(params):
         continue
     if old is not None:
         nic.remove(old)
@@ -2433,6 +2433,8 @@ unlisted_vm_ports() {
     p=${p##*/}
     [[ "$p" =~ ^(dc|vnet)[0-9a-f]+$ ]] || continue
     mac=$(cat "$sys/$p/address" 2>/dev/null)
+    # udev's MACAddressPolicy can replace the MAC libvirt gave the port (fe:, or fa:); a dc name is one VM's only.
+    [[ "$p" != dc* || "$mac" == f[ea]:* ]] || ! grep -qF "\"$p\" . " <<<"$listed" || continue
     grep -qE "\"$p\" \. [0-9a-f]{2}:${mac#*:}( |,|$)" <<<"$listed" || echo "$p $mac"
   done
 }
@@ -3508,10 +3510,13 @@ domain_macs() {
 # With the nf_tables backend even ebtables -L deletes and adds a rule in every chain, and libvirt, setting up a VM's filter at that moment, fails and takes the VM's port down for good.
 libvirt_bridge_chains() {
   if command_exists nft && ebtables --version 2>/dev/null | grep -q nf_tables; then
-    nft list table bridge nat 2>/dev/null | sed -n 's/^[[:space:]]*chain \([^ ]*\) {.*/\1/p'
+    nft list table bridge nat 2>/dev/null
   else
-    ebtables -t nat -L 2>/dev/null | sed -n 's/^Bridge chain: \([^,]*\),.*/\1/p'
-  fi
+    ebtables -t nat -L 2>/dev/null
+  fi | awk '$1 == "chain" { c[++n] = $2 } $1 " " $2 == "Bridge chain:" { sub(/,$/, "", $3); c[++n] = $3 }
+    { for (i = 1; i < NF; i++) if ($i == "jump" || $i == "-j") used[$(i + 1)] = 1 }
+    # A port whose root chain nothing jumps to (ebtables -F) is not filtered.
+    END { for (i = 1; i <= n; i++) if (c[i] !~ /^libvirt-[IO]-/ || c[i] in used) print c[i] }'
 }
 
 tap_up_on_bridge() {
@@ -3520,35 +3525,156 @@ tap_up_on_bridge() {
   [[ "$link" == *" master $BRIDGE_NAME "* && "$link" =~ $up ]]
 }
 
-# libvirt takes a port down and off its bridge when its filter fails to apply; every later filter change on it then fails.
+# libvirt takes a port down and off its bridge when its filter fails to apply; every later filter change on it then fails. Ports named in $1 count as detached too.
 detached_taps() {
-  local uuid f tap
+  local uuid f tap also=" ${1:-} "
   while read -r uuid; do
     [ -n "$uuid" ] && f=$(virsh dumpxml -- "$uuid" 2>/dev/null | grep -oE "<filterref filter=['\"]dcvm-(private|shared)['\"]") || continue
     for tap in $(virsh domiflist -- "$uuid" 2>/dev/null | awk -v n="$NETWORK_NAME" '$3 == n && $1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
       # A link set down on purpose (domif-setlink) takes the host's port down too.
-      tap_up_on_bridge "$tap" || grep -qw down <<<"$(virsh domif-getlink -- "$uuid" "$tap" 2>/dev/null)" || echo "$(virsh domname -- "$uuid" 2>/dev/null) $tap"
+      { [[ "$also" != *" $tap "* ]] && tap_up_on_bridge "$tap"; } || grep -qw down <<<"$(virsh domif-getlink -- "$uuid" "$tap" 2>/dev/null)" || echo "$(virsh domname -- "$uuid" 2>/dev/null) $tap $uuid"
     done
   done < <(virsh list --uuid 2>/dev/null)
 }
 
+port_has_filter() {
+  local chains
+  chains=$(libvirt_bridge_chains)
+  grep -qxF "libvirt-I-$1" <<<"$chains" && grep -qxF "libvirt-O-$1" <<<"$chains"
+}
+
 # Whether a detached port may go back on the bridge: libvirt's filter is still on it, unlike after a failed filter, and dcvm's tables are loaded.
 port_still_filtered() {
-  local tap="$1" chains link up='[<,]UP[,>]'
-  link=$(ip -o link show dev "$tap" 2>/dev/null)
-  [[ "$link" =~ $up && "$link" != *" master "* ]] && vm_isolation_table_ok || return 1
-  chains=$(libvirt_bridge_chains)
-  grep -qxF "libvirt-I-$tap" <<<"$chains" && grep -qxF "libvirt-O-$tap" <<<"$chains"
+  local link up='[<,]UP[,>]'
+  link=$(ip -o link show dev "$1" 2>/dev/null)
+  [[ "$link" =~ $up && "$link" != *" master "* ]] && vm_isolation_table_ok && port_has_filter "$1"
 }
 
 # A network that stopped and started again has a new bridge without the running VMs' ports; libvirt puts them back only when it restarts itself.
 reattach_vm_ports() {
-  local vm tap
-  while read -r vm tap; do
+  local vm tap _
+  while read -r vm tap _; do
     port_still_filtered "$tap" && ip link set "$tap" master "$BRIDGE_NAME" 2>/dev/null && echo "$vm"
   done < <(detached_taps)
   return 0
 }
+
+# The running VM's NIC on port $1 (domain XML on stdin) with a changed filter parameter, without which libvirt keeps the filter it failed to apply; $2 is the address its guest already has.
+rebuilt_nic() {
+  python3 -I -S -c '
+import sys, time, xml.etree.ElementTree as ET
+tap, ip = sys.argv[1:3]
+for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
+    ref = nic.find("filterref")
+    if nic.find("target") is None or nic.find("target").get("dev") != tap or ref is None:
+        continue
+    for p in ref.findall("parameter"):
+        # libvirt learns only new leases, and the guest keeps the one it has.
+        if p.get("name") == "DCVM_REBUILT" or (ip and p.get("name") == "CTRL_IP_LEARNING"):
+            ref.remove(p)
+    if ip and not [p for p in ref.findall("parameter") if p.get("name") == "IP"]:
+        ET.SubElement(ref, "parameter", {"name": "IP", "value": ip})
+    ET.SubElement(ref, "parameter", {"name": "DCVM_REBUILT", "value": str(time.time_ns())})
+    print(ET.tostring(nic, encoding="unicode"))
+' "$1" "$2"
+}
+
+# VMs' ports that are down, by dcvm's saved tables, as libvirt may not answer.
+down_vm_ports() {
+  local tap link up='[<,]UP[,>]'
+  for tap in $(grep -E '^add element bridge dcvm port_mac ' "$DCVM_ISOLATION_NFT" 2>/dev/null | grep -oE '"(dc|vnet)[0-9a-f]+"' | tr -d '"' | sort -u); do
+    link=$(ip -o link show dev "$tap" 2>/dev/null)
+    [ -z "$link" ] || [[ "$link" =~ $up ]] || echo "$tap"
+  done
+}
+
+# A starting libvirt gives up when the port of a VM whose address it learns is down ("That device is not up"), and starts over forever. Up, but blocked by dcvm's table, the ports don't stop it.
+raise_down_ports() {
+  local tap
+  vm_isolation_table_ok || return 0
+  for tap in $(down_vm_ports); do
+    nft add element bridge dcvm cut "{ \"$tap\" }" 2>/dev/null && ip link set "$tap" up 2>/dev/null && echo "$tap"
+  done
+  return 0
+}
+
+lower_ports() {
+  local tap
+  for tap; do
+    ip link set "$tap" down 2>/dev/null
+    nft delete element bridge dcvm cut "{ \"$tap\" }" 2>/dev/null
+  done
+  return 0
+}
+
+# With modular daemons virtqemud answers without virtnwfilterd.
+libvirt_answers() {
+  timeout 15 virsh list >/dev/null 2>&1 && timeout 15 virsh nwfilter-dumpxml dcvm-shared >/dev/null 2>&1
+}
+
+# Gets a libvirt that a down port keeps from starting going again, and names the ports; status 1 when that was not it.
+revive_libvirt() (
+  [ -n "$(down_vm_ports)" ] && ! libvirt_answers || exit 1
+  locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
+  locks=${locks:-/run/dcvm/locks} raised=""
+  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 300 "$lockfd" || exit 1
+  # shellcheck disable=SC2086 # word list
+  trap 'lower_ports $raised; exit 130' INT TERM HUP
+  raised=$(raise_down_ports)
+  [ -n "$raised" ] || exit 1
+  systemctl reset-failed libvirtd.service virtqemud.service virtnwfilterd.service >/dev/null 2>&1
+  end=$((SECONDS + 300))
+  until libvirt_answers || [ "$SECONDS" -ge "$end" ]; do sleep 1; done
+  # shellcheck disable=SC2086 # word list
+  lower_ports $raised
+  paste -sd ' ' - <<<"$raised"
+  libvirt_answers
+)
+
+# Has libvirt build the filter of each port it took down again, and names the VMs that got their network back. dcvm's bridge table drops all of a port's frames until its filter is there; a port that gets none goes down again. Ports named in $1 are built again even if up: a starting libvirt raises them, but lets only DHCP through until the guest renews its lease.
+rebuild_vm_ports() (
+  locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
+  locks=${locks:-/run/dcvm/locks} tap="" relink=""
+  vm_isolation_table_ok && ports=$(detached_taps "${1:-}") && [ -n "$ports" ] || exit 0
+  # A refresh empties the cut set, so not beside one.
+  mkdir -p -m 700 "$locks" && exec {lockfd}>>"$locks/nic-filters" && flock -w 900 "$lockfd" && tmp=$(mktemp) || exit 0
+  links_up() {
+    while read -r uuid mac; do
+      [ -z "$uuid" ] || virsh domif-setlink -- "$uuid" "$mac" up
+    done <<<"$relink"
+  } >/dev/null 2>&1
+  trap '[ -z "$tap" ] || lower_ports "$tap"; links_up; rm -f "$tmp"; exit 130' INT TERM HUP
+  leases=$(virsh net-dhcp-leases "$NETWORK_NAME" 2>/dev/null | awk '$4 == "ipv4" { sub(/\/.*/, "", $5); print tolower($3), $5 }')
+  macs=$(domain_macs) || macs=""
+  # A VM still starting is paused, and its port not up yet.
+  while read -r vm tap uuid; do
+    [ -n "$tap" ] && [ "$(get_vm_state "$uuid")" = running ] && { [[ " ${1:-} " == *" $tap "* ]] || ! port_still_filtered "$tap"; } || continue
+    mac=$(virsh domiflist -- "$uuid" 2>/dev/null | awk -v t="$tap" '$1 == t { print tolower($5) }')
+    addr=""
+    [ "$(grep -cxF -- "$mac" <<<"$macs")" != 1 ] || addr=$(awk -v m="$mac" '$1 == m { n++; a = $2 } END { if (n == 1) print a }' <<<"$leases")
+    valid_vm_ip "$addr" || addr=""
+    built=""
+    # Again, as another firewall change at the same moment makes libvirt's ebtables calls fail.
+    for _ in 1 2 3; do
+      nft add element bridge dcvm cut "{ \"$tap\" }" 2>/dev/null || break
+      if ip link set "$tap" master "$BRIDGE_NAME" 2>/dev/null && ip link set "$tap" up 2>/dev/null &&
+        virsh dumpxml -- "$uuid" 2>/dev/null | rebuilt_nic "$tap" "$addr" >"$tmp" && [ -s "$tmp" ] &&
+        virsh update-device --live -- "$uuid" "$tmp" >/dev/null 2>&1 && tap_up_on_bridge "$tap" && port_has_filter "$tap"; then
+        built=1
+        break
+      fi
+      ip link set "$tap" down 2>/dev/null
+    done
+    [ -n "$built" ] || { lower_ports "$tap" && continue; }
+    nft delete element bridge dcvm cut "{ \"$tap\" }" 2>/dev/null
+    echo "$vm"
+    # Without an address the guest must ask DHCP again; a link cut makes it.
+    grep -qF CTRL_IP_LEARNING "$tmp" && virsh domif-setlink -- "$uuid" "$mac" down >/dev/null 2>&1 && relink+="$uuid $mac"$'\n'
+  done <<<"$ports"
+  # NetworkManager ignores a link cut shorter than 4 s.
+  [ -z "$relink" ] || { sleep 5 && links_up; }
+  rm -f "$tmp"
+)
 
 start_dcvm_network() {
   virsh net-start "$NETWORK_NAME" >/dev/null 2>&1 || return 1

@@ -48,6 +48,10 @@ history, so the commit or PR is listed for each release.
 - A backup that root or a `dcvm-admin` restores or imports under a new name has network again: the copy's new MAC is written into the guest's network config, which cloud-init ties to the MAC, so the copy never asked for an address (since 0.9.12)
 - A shared VM can answer a VM of another owner as soon as `dcvm wait` sees its address, and otherwise within 5 minutes, instead of only after the next filter change (#271)
 - `dcvm network restart`, and `stop` then `start`, no longer leave every running VM without network until libvirt or the VM restarts: they put the VMs' ports back on the new bridge, and name a VM they can't (one whose filter is gone). `dcvm doctor` names VMs cut off by `virsh net-destroy` and `net-start` as such, instead of blaming a failed filter, and `--fix` puts them back
+- `dcvm doctor --fix` (and so `dcvm-boot.service`) gives a running VM its network back when libvirt cut it off after a failed filter: it has libvirt build the filter again, with the port blocked until it is there. Before, doctor only printed commands to run, and the VM stayed offline until its next start
+- `dcvm doctor --fix` gets libvirt going again when a VM's port that is down keeps it from starting, and no longer runs into this itself when it restarts libvirt; `dcvm doctor` names the port
+- `dcvm doctor` notices when nothing leads to a VM's libvirt filter any more (`ebtables -t nat -F`), instead of checking only that the filter's chains exist
+- `dcvm doctor` no longer warns that a VM's port is "not in dcvm's tables" when systemd-udevd gave the port a MAC of its own, which `--fix` could not clear
 - `dcvm status`, `dcvm doctor` and the hourly check no longer run `ebtables -L`, which on the nf_tables backend rewrites a rule in every chain: on a busy host that could make libvirt fail while it set up a starting VM's filter and take the VM's network port down until its next start
 
 ### Security

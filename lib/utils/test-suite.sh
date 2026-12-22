@@ -7073,7 +7073,7 @@ test_doctor_libvirt_rules() {
     filterrules() { { [ -n "${NETONLY:-}" ] && [ ! -e "$t/reflushed" ]; } || back virtnwfilterd; }
     # NOFILTER: a VM's filter that never comes back.
     ebtables() {
-      ! filterrules || [ -n "${NOFILTER:-}" ] || printf 'Bridge chain: libvirt-I-vnet1, entries: 4, policy: ACCEPT\nBridge chain: libvirt-O-vnet1, entries: 3, policy: ACCEPT\n'
+      ! filterrules || [ -n "${NOFILTER:-}" ] || printf 'Bridge chain: PREROUTING, entries: 1, policy: ACCEPT\n-i vnet1 -j libvirt-I-vnet1\n\nBridge chain: POSTROUTING, entries: 1, policy: ACCEPT\n-o vnet1 -j libvirt-O-vnet1\n\nBridge chain: libvirt-I-vnet1, entries: 4, policy: ACCEPT\nBridge chain: libvirt-O-vnet1, entries: 3, policy: ACCEPT\n'
       ! filterrules || [ -n "${NOFILTER:-}${LEARNING:-}" ] || printf 'Bridge chain: O-vnet1-mac-dcvm, entries: 2, policy: ACCEPT\n'
     }
     iptables() {
@@ -7136,8 +7136,8 @@ test_doctor_libvirt_rules() {
     # A port a killed refresh left cut off has no network; one cut by a running refresh is in its gap.
     CUT=1 vm_isolation | grep -q "ports left cut off by an interrupted filter change have no network: --fix" && CUT=1 LOCKED=1 vm_isolation | grep -q "kept apart" && echo cut-left-named
     [ -z "$(check_network 2>&1 | grep 'VM ports')" ] &&
-      DETACHED=down check_network 2>&1 | grep 'VM ports' | grep -q "libvirt took vnet1 of web1 off virbr-dc after a failed filter: sudo ip link set vnet1 master virbr-dc up, then dcvm doctor --fix" &&
-      DETACHED=off NOFILTER=1 check_network 2>&1 | grep 'VM ports' | grep -q "libvirt took vnet1 of web1 off virbr-dc after a failed filter" && echo detached-named
+      DETACHED=down check_network 2>&1 | grep 'VM ports' | grep -q "web1 has no network: libvirt took its port vnet1 off virbr-dc after a failed filter: --fix rebuilds the filter and puts it back" &&
+      DETACHED=off NOFILTER=1 check_network 2>&1 | grep 'VM ports' | grep -q "libvirt took its port vnet1 off virbr-dc after a failed filter" && echo detached-named
     DETACHED=off check_network 2>&1 | grep 'VM ports' | grep -q "web1 has no network: its port vnet1 is off virbr-dc since the network was restarted: --fix puts it back" && echo restarted-named
     # A link the admin set down (domif-setlink) is not libvirt's doing.
     [ -z "$(DETACHED=down LINKDOWN=1 check_network 2>&1 | grep 'VM ports')" ] && echo link-down-kept
@@ -7286,7 +7286,7 @@ test_doctor_libvirt_learning() {
     filtered() { [ ! -e "$t/flushed" ] || [ -e "$t/restarted" ]; }
     learned() { filtered && { [ -n "${LEARNED:-}" ] || { [ -n "${LEARN_AT:-}" ] && [ "$(slept)" -ge "$LEARN_AT" ]; }; }; }
     ebtables() {
-      ! filtered || printf 'Bridge chain: libvirt-I-vnet0, entries: 48, policy: ACCEPT\nBridge chain: libvirt-O-vnet0, entries: 3, policy: ACCEPT\n'
+      ! filtered || printf -- '-i vnet0 -j libvirt-I-vnet0\n-o vnet0 -j libvirt-O-vnet0\nBridge chain: libvirt-I-vnet0, entries: 48, policy: ACCEPT\nBridge chain: libvirt-O-vnet0, entries: 3, policy: ACCEPT\n'
       ! learned || printf 'Bridge chain: O-vnet0-mac-dcvm, entries: 2, policy: ACCEPT\n'
     }
     iptables() {
@@ -7372,6 +7372,135 @@ test_doctor_host_libvirt() {
   rm -rf "$t"
 }
 
+# libvirt can't start while the port of a VM whose address it learns is down.
+# shellcheck disable=SC2034,SC2317,SC2329 # stubs are called by revive_libvirt and doctor
+test_revive_libvirt() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    TERM=dumb FIX=false DCVM_STATE_DIR="$t" DCVM_ISOLATION_NFT="$t/isolation.nft"
+    printf '%s\n' 'add element bridge dcvm port_mac { "dc01" . 52:54:00:00:00:a1,"dc02" . 52:54:00:00:00:a2,"dc03" . 52:54:00:00:00:a3 }' >"$t/isolation.nft"
+    nwfilter_selinux_ok() { :; }
+    vm_isolation_table_ok() { :; }
+    flock() { :; }
+    sleep() { :; }
+    timeout() { shift && "$@"; }
+    systemctl() { [ "$1" = reset-failed ]; }
+    virsh_snapshot() { :; }
+    nft() {
+      echo "$1 $6" >>"$t/calls"
+      [ -z "${NOCUT:-}" ]
+    }
+    # dc01 is up, dc02 down, dc03 belongs to a VM that is off.
+    ip() {
+      case "$*" in
+      *dc03) return 1 ;;
+      "link set dc02 up") echo up >>"$t/calls" && touch "$t/up" ;;
+      "link set dc02 down") echo down >>"$t/calls" && rm "$t/up" ;;
+      "link set"*) echo "wrong $*" >>"$t/calls" ;;
+      *dc02) [ -z "${ALLUP:-}" ] && [ ! -e "$t/up" ] && echo "5: dc02: <BROADCAST> state DOWN" || echo "5: dc02: <BROADCAST,UP> state UNKNOWN" ;;
+      *) echo "4: dc01: <BROADCAST,UP> state UNKNOWN" ;;
+      esac
+    }
+    virsh() { [ -z "${BUSY:-}" ] && [ ! -e "$t/dead" ] || { [ -e "$t/up" ] && rm -f "$t/dead"; }; }
+    ! revive_libvirt && [ ! -e "$t/calls" ] && echo answers
+    touch "$t/dead"
+    grep -q "not answering, and a VM's network port is down (dc02), with which it can't start: --fix gets it going again" <<<"$(libvirt_ready 2>&1)" && [ ! -e "$t/calls" ] && echo named
+    ! ALLUP=1 revive_libvirt && [ ! -e "$t/calls" ] && echo other-reason
+    ! NOCUT=1 revive_libvirt && ! grep -q up "$t/calls" && rm "$t/calls" && echo unblocked-kept-down
+    FIX=true
+    libvirt_ready >"$t/out" && [ "$RAISED" = dc02 ] && grep -q "started again: a VM's network port that was down had kept it from starting" "$t/out" && [ "$(paste -sd, "$t/calls")" = 'add { "dc02" },up,down,delete { "dc02" }' ] && echo revived
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "answers named other-reason unblocked-kept-down revived " ]; then
+    log_test "PASS" "doctor names a VM port that is down as what keeps libvirt from starting, and --fix brings it up, blocked, until libvirt answers"
+  else
+    log_test "FAIL" "doctor names a VM port that is down as what keeps libvirt from starting, and --fix brings it up, blocked, until libvirt answers" "$(tr '\n' ' ' <<<"$r")$(cat "$t/calls" 2>/dev/null)"
+  fi
+  rm -rf "$t"
+}
+
+# A port libvirt took down after a failed filter: blocked by dcvm's table until the filter is there, off the bridge again when it can't be built.
+# shellcheck disable=SC2034,SC2317,SC2329 # stubs are called by rebuild_vm_ports
+test_rebuild_vm_ports() {
+  local t r
+  t=$(mktemp -d)
+  r=$(
+    source "$SCRIPT_DIR/common.sh" >/dev/null 2>&1
+    TERM=dumb NETWORK_NAME=net BRIDGE_NAME=br DCVM_STATE_DIR="$t"
+    log() { echo "$*" >>"$t/calls"; }
+    calls() { paste -sd, "$t/calls"; }
+    reset() { rm -f "$t"/calls "$t"/on "$t"/filter "$t"/tries; }
+    vm_isolation_table_ok() { [ -z "${NOTABLES:-}" ]; }
+    flock() { :; }
+    sleep() { log "sleep $1"; }
+    libvirt_bridge_chains() { [ ! -e "$t/filter" ] || printf 'libvirt-I-t1\nlibvirt-O-t1\n'; }
+    domain_macs() {
+      printf '52:54:00:00:00:01\n'
+      [ -z "${TWICE:-}" ] || echo 52:54:00:00:00:01
+    }
+    nft() {
+      log "${1} cut"
+      [ -z "${NOCUT:-}" ]
+    }
+    ip() {
+      case "$*" in
+      "link set t1 master br") log on && touch "$t/on" ;;
+      "link set t1 down") log off && rm -f "$t/on" ;;
+      "link set"*) ;;
+      *) [ ! -e "$t/on" ] && echo "5: t1: <BROADCAST> mtu 1500 state DOWN" || echo "5: t1: <BROADCAST,UP> mtu 1500 master br state UNKNOWN" ;;
+      esac
+    }
+    virsh() {
+      case "$1" in
+      list) echo u1 ;;
+      domstate) echo "${STATE:-running}" ;;
+      domname) echo web ;;
+      dumpxml) echo "<domain><devices><interface type='network'><mac address='52:54:00:00:00:01'/><source network='net'/><target dev='t1'/><filterref filter='dcvm-shared'><parameter name='DHCPSERVER' value='10.10.10.1'/><parameter name='${PARAM:-CTRL_IP_LEARNING}' value='${VALUE:-dhcp}'/></filterref></interface></devices></domain>" ;;
+      domiflist) echo " t1 network net virtio 52:54:00:00:00:01" ;;
+      domif-getlink) echo "t1 up" ;;
+      domif-setlink) log "link $5" ;;
+      net-dhcp-leases) [ -z "${LEASE:-}" ] || echo " 2026-12-22 12:00:00 52:54:00:00:00:01 ipv4 $LEASE/24 web -" ;;
+      update-device)
+        cp "$5" "$t/nic"
+        echo x >>"$t/tries"
+        log update
+        [ "$(wc -l <"$t/tries")" -gt "${FAILS:-0}" ] && touch "$t/filter"
+        ;;
+      esac
+    }
+    [ "$(LEASE=10.10.10.7 rebuild_vm_ports)" = web ] && [ "$(calls)" = "add cut,on,update,delete cut" ] && grep -q 'name="IP" value="10.10.10.7"' "$t/nic" && ! grep -q CTRL_IP "$t/nic" && grep -q DCVM_REBUILT "$t/nic" && echo rebuilt
+    reset
+    [ "$(rebuild_vm_ports)" = web ] && [ "$(calls)" = "add cut,on,update,delete cut,link down,sleep 5,link up" ] && grep -q CTRL_IP "$t/nic" && echo asks-dhcp-again
+    reset
+    # Two VMs with one MAC: the lease could be the other's.
+    [ "$(TWICE=1 LEASE=10.10.10.7 rebuild_vm_ports)" = web ] && ! grep -q 10.10.10.7 "$t/nic" && echo shared-mac
+    reset
+    [ "$(PARAM=IP VALUE=10.10.10.50 LEASE=10.10.10.7 rebuild_vm_ports)" = web ] && grep -q 'value="10.10.10.50"' "$t/nic" && ! grep -q 10.10.10.7 "$t/nic" && echo static-kept
+    reset
+    [ "$(FAILS=2 LEASE=10.10.10.7 rebuild_vm_ports)" = web ] && [ "$(calls)" = "add cut,on,update,off,add cut,on,update,off,add cut,on,update,delete cut" ] && echo tried-again
+    reset
+    [ -z "$(FAILS=9 rebuild_vm_ports)" ] && [ "$(calls)" = "add cut,on,update,off,add cut,on,update,off,add cut,on,update,off,off,delete cut" ] && [ ! -e "$t/on" ] && echo off-again
+    reset
+    [ -z "$(NOCUT=1 rebuild_vm_ports)" ] && ! grep -qxE 'on|update' "$t/calls" && echo unblocked-kept-off
+    reset
+    # On the bridge with a filter, but only the DHCP one a starting libvirt gave it.
+    touch "$t/on" "$t/filter"
+    [ -z "$(LEASE=10.10.10.7 rebuild_vm_ports)" ] && [ ! -e "$t/calls" ] && [ "$(LEASE=10.10.10.7 rebuild_vm_ports "t0 t1")" = web ] && [ "$(calls)" = "add cut,on,update,delete cut" ] && echo named-port
+    reset
+    [ -z "$(NOTABLES=1 rebuild_vm_ports)$(STATE=paused rebuild_vm_ports)" ] && [ ! -e "$t/calls" ] && echo not-touched
+    # The next refresh must not see the extra parameter as a change.
+    printf '%s' "<domain><devices><interface type='network'><mac address='52:54:00:00:00:01'/><source network='net'/><filterref filter='dcvm-shared'><parameter name='DHCPSERVER' value='10.10.10.1'/><parameter name='DCVM_GW_MAC' value='02:00:00:00:00:01'/><parameter name='DCVM_SUBNET' value='10.10.10.0'/><parameter name='IP' value='10.10.10.7'/><parameter name='DCVM_REBUILT' value='5'/></filterref></interface></devices></domain>" >"$t/xml"
+    [ -z "$(nic_filter_updates u1 net 10.10.10.1 02:00:00:00:00:01 10.10.10 "" "u1 0 0 52:54:00:00:00:01" live "52:54:00:00:00:01 10.10.10.7" "" "" <"$t/xml")" ] && echo no-change
+  )
+  if [ "$(tr '\n' ' ' <<<"$r")" = "rebuilt asks-dhcp-again shared-mac static-kept tried-again off-again unblocked-kept-off named-port not-touched no-change " ]; then
+    log_test "PASS" "doctor --fix has libvirt build a failed filter again with the port blocked meanwhile, keeps the guest's address or has it ask DHCP, tries 3 times, and leaves a port without a filter off the bridge"
+  else
+    log_test "FAIL" "doctor --fix has libvirt build a failed filter again with the port blocked meanwhile, keeps the guest's address or has it ask DHCP, tries 3 times, and leaves a port without a filter off the bridge" "$(tr '\n' ' ' <<<"$r")"
+  fi
+  rm -rf "$t"
+}
+
 # A stopped and started network has a new bridge without the running VMs' ports. Only a port that still has libvirt's filter goes back on it.
 # shellcheck disable=SC2034,SC2317 # stubs are called by the network functions
 test_network_restart_reattaches() {
@@ -7443,18 +7572,20 @@ test_doctor_ebtables_read_only() {
         echo "ebtables v1.8.11 (${BACKEND:-nf_tables})"
       else
         echo LISTED >&2
-        printf 'Bridge table: nat\n\nBridge chain: libvirt-I-dc1, entries: 4, policy: ACCEPT\n-j ACCEPT\n\nBridge chain: I-dc1-mac-dcvm, entries: 1, policy: RETURN\n'
+        printf 'Bridge table: nat\n\nBridge chain: PREROUTING, entries: 1, policy: ACCEPT\n-i dc1 -j libvirt-I-dc1\n\nBridge chain: libvirt-I-dc1, entries: 4, policy: ACCEPT\n-j ACCEPT\n\nBridge chain: I-dc1-mac-dcvm, entries: 1, policy: RETURN\n'
       fi
     }
-    nft() { printf 'table bridge nat {\n\tchain libvirt-I-dc1 {\n\t\tcounter packets 0 bytes 0 accept\n\t}\n\n\tchain I-dc1-mac-dcvm {\n\t}\n}\n'; }
-    [ "$(libvirt_bridge_chains 2>&1 | paste -sd' ' -)" = "libvirt-I-dc1 I-dc1-mac-dcvm" ] && echo -n "nft-not-listed "
-    [ "$(BACKEND=legacy libvirt_bridge_chains 2>/dev/null | paste -sd' ' -)" = "libvirt-I-dc1 I-dc1-mac-dcvm" ] && echo -n "legacy "
-    [ "$(NONFT=1 libvirt_bridge_chains 2>/dev/null | paste -sd' ' -)" = "libvirt-I-dc1 I-dc1-mac-dcvm" ] && echo -n "no-nft "
+    nft() { printf 'table bridge nat {\n\tchain PREROUTING {\n\t\ttype filter hook prerouting priority dstnat; policy accept;\n\t\t%s\n\t}\n\n\tchain libvirt-I-dc1 {\n\t\tcounter packets 0 bytes 0 accept\n\t}\n\n\tchain I-dc1-mac-dcvm {\n\t}\n}\n' "$JUMP"; }
+    JUMP='iifname "dc1" counter packets 0 bytes 0 jump libvirt-I-dc1'
+    [ "$(libvirt_bridge_chains 2>&1 | paste -sd' ' -)" = "PREROUTING libvirt-I-dc1 I-dc1-mac-dcvm" ] && echo -n "nft-not-listed "
+    [ "$(JUMP="" libvirt_bridge_chains 2>&1 | paste -sd' ' -)" = "PREROUTING I-dc1-mac-dcvm" ] && echo -n "unused "
+    [ "$(BACKEND=legacy libvirt_bridge_chains 2>/dev/null | paste -sd' ' -)" = "PREROUTING libvirt-I-dc1 I-dc1-mac-dcvm" ] && echo -n "legacy "
+    [ "$(NONFT=1 libvirt_bridge_chains 2>/dev/null | paste -sd' ' -)" = "PREROUTING libvirt-I-dc1 I-dc1-mac-dcvm" ] && echo -n "no-nft "
   )
-  if [ "$r" = "nft-not-listed legacy no-nft " ]; then
-    log_test "PASS" "doctor and status never run ebtables -L on the nf_tables backend, where it rewrites rules and can make libvirt take a starting VM's port down"
+  if [ "$r" = "nft-not-listed unused legacy no-nft " ]; then
+    log_test "PASS" "doctor and status never run ebtables -L on the nf_tables backend, where it rewrites rules and can make libvirt take a starting VM's port down; a chain no rule jumps to doesn't count"
   else
-    log_test "FAIL" "doctor and status never run ebtables -L on the nf_tables backend, where it rewrites rules and can make libvirt take a starting VM's port down" "$r"
+    log_test "FAIL" "doctor and status never run ebtables -L on the nf_tables backend, where it rewrites rules and can make libvirt take a starting VM's port down; a chain no rule jumps to doesn't count" "$r"
   fi
 }
 
@@ -9312,6 +9443,12 @@ test_isolation_upkeep() {
     # Unsafe file, or a refresh holding the lock: it may be loading a newer table.
     GONE=1 UNSAFE=1 isolation_upkeep && ! grep -q 'nft -f' "$t/calls" && calls >/dev/null &&
       exec {fd}>>"$t/state/run/locks/nic-filters" && flock -n "$fd" && GONE=1 isolation_upkeep && ! grep -q 'nft -f' "$t/calls" && exec {fd}>&- && calls >/dev/null && echo guarded
+    # A MAC udev gave the port says nothing; one libvirt gave it that the tables don't have does.
+    echo f6:3b:46:61:36:62 >"$t/net/dc0123456789a0/address"
+    [ -z "$(unlisted_vm_ports)" ] && echo udev-mac
+    echo fe:54:00:00:00:b1 >"$t/net/dc0123456789a0/address"
+    [ "$(unlisted_vm_ports)" = "dc0123456789a0 fe:54:00:00:00:b1" ] && echo changed-mac
+    echo fe:54:00:00:00:a1 >"$t/net/dc0123456789a0/address"
     # A reused vnetN with another VM's MAC is as unknown as a new port.
     echo fe:54:00:00:00:b7 >"$t/net/vnet3/address"
     [ "$(unlisted_vm_ports)" = "vnet3 fe:54:00:00:00:b7" ] && isolation_upkeep && grep -qx refresh "$t/calls" && calls >/dev/null && echo unlisted-refreshed
@@ -9324,7 +9461,7 @@ test_isolation_upkeep() {
       learn_vm_address 52:54:00:00:00:a1 junk && [ ! -e "$t/calls" ] && echo learned
   )
   grep -qF '[ "$DRY_RUN" = true ] || isolation_upkeep' "$SCRIPT_DIR/../core/access.sh" && grep -qF 'learn_vm_address "$(get_vm_mac "$vm" | head -1)" "$learned"' "$SCRIPT_DIR/../core/access.sh" && r+=" callers"
-  if [ "$(tr '\n' ' ' <<<"$r")" = "quiet reloaded guarded unlisted-refreshed unlistable-once new-address root-only learned callers " ]; then
+  if [ "$(tr '\n' ' ' <<<"$r")" = "quiet reloaded guarded udev-mac changed-mac unlisted-refreshed unlistable-once new-address root-only learned callers " ]; then
     log_test "PASS" "the reaper loads dcvm's tables again when someone deleted them (not over a running refresh or from an unsafe file), refreshes for a VM port the table doesn't tie to its MAC (once for one it can't list) and for an address newer than the table, as root only; dcvm wait does it for its VM's new address (not with --dry-run)"
   else
     log_test "FAIL" "the reaper loads dcvm's tables again when someone deleted them (not over a running refresh or from an unsafe file), refreshes for a VM port the table doesn't tie to its MAC (once for one it can't list) and for an address newer than the table, as root only; dcvm wait does it for its VM's new address (not with --dry-run)" "$(tr '\n' ' ' <<<"$r")"
@@ -15150,6 +15287,8 @@ test_common_functions() {
   test_doctor_libvirt_learning
   test_doctor_host_libvirt
   test_network_restart_reattaches
+  test_rebuild_vm_ports
+  test_revive_libvirt
   test_doctor_ebtables_read_only
   test_virsh_snapshot
   test_doctor_libvirt_probe

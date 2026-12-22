@@ -14,6 +14,8 @@ SECTION=""
 LIBVIRT_STATE=""
 LIBVIRT_REPORTED=false
 SELINUX_FAILED=false
+RAISED=""
+REBUILT=""
 
 section() {
   SECTION="$1${2:+|$2}"
@@ -61,6 +63,9 @@ libvirt_probe() {
   if [ -z "$LIBVIRT_STATE" ] && ! nwfilter_selinux_ok; then
     LIBVIRT_STATE=selinux
   elif [ -z "$LIBVIRT_STATE" ]; then
+    if $FIX && RAISED=$(revive_libvirt); then
+      report fixed "libvirt" "started again: a VM's network port that was down had kept it from starting"
+    fi
     # Unbounded with --fix: it waits for libvirt applying every VM's filter again, and dcvm-boot.service has its own timeout.
     # shellcheck disable=SC2046 # no command prefix with --fix
     $($FIX || echo timeout 60) virsh list >/dev/null 2>&1
@@ -83,11 +88,16 @@ libvirt_skipped() {
 }
 
 libvirt_ready() {
-  local unit=libvirtd since units
+  local unit=libvirtd since units down
   libvirt_probe && return 0
   $LIBVIRT_REPORTED && return 1
   LIBVIRT_REPORTED=true
   ! systemctl is-enabled --quiet virtqemud.socket 2>/dev/null || unit=virtqemud
+  down=$(down_vm_ports | paste -sd, - | sed 's/,/, /g')
+  if [ "$LIBVIRT_STATE" != selinux ] && [ -n "$down" ]; then
+    report fail "libvirt" "not answering, and a VM's network port is down ($down), with which it can't start: $($FIX && echo "--fix could not get it going, journalctl -u $unit shows why" || echo "--fix gets it going again")$(libvirt_skipped)"
+    return 1
+  fi
   case "$LIBVIRT_STATE" in
   # The SELinux line counts the problem when it was printed.
   selinux) report "$($SELINUX_FAILED && echo skip || echo fail)" "libvirt" "not asked: virsh waits on virtnwfilterd until the SELinux module $DCVM_SELINUX_MODULE is installed (--fix)$(libvirt_skipped)" ;;
@@ -372,18 +382,21 @@ check_network() {
     report fail "VM network policy" "lan/nfs of $DCVM_LIMITS_CONF or egress not applied to $drift (limits.conf, an admin or a MAC changed since, or the loaded sets were changed by hand): --fix applies it"
   fi
 
-  local vm tap back
-  if $FIX; then
+  local vm tap back _
+  if $FIX && [ "$active" = yes ]; then
     back=$(reattach_vm_ports | sort -u | paste -sd, - | sed 's/,/, /g')
     [ -z "$back" ] || report fixed "VM ports" "put $back back on $BRIDGE_NAME (the network was restarted while they ran)"
+    back=$(grep . <<<"$REBUILT" | sort -u | paste -sd, - | sed 's/,/, /g')
+    [ -z "$back" ] || report fixed "VM ports" "put $back back on $BRIDGE_NAME, with the filter libvirt had failed to build"
   fi
   # A stopped network has no bridge to put them on.
-  while [ "$active" = yes ] && read -r vm tap; do
+  while [ "$active" = yes ] && read -r vm tap _; do
     if port_still_filtered "$tap"; then
       report fail "VM ports" "$vm has no network: its port $tap is off $BRIDGE_NAME since the network was restarted: --fix puts it back"
+    elif $FIX; then
+      report fail "VM ports" "$vm has no network: libvirt could not build the filter of its port $tap again (journalctl -u libvirtd or virtnwfilterd shows why): dcvm restart $vm"
     else
-      # No --fix: the port lost its filter, and putting it back on the bridge would let the VM send unchecked.
-      report fail "VM ports" "libvirt took $tap of $vm off $BRIDGE_NAME after a failed filter: sudo ip link set $tap master $BRIDGE_NAME up, then dcvm doctor --fix"
+      report fail "VM ports" "$vm has no network: libvirt took its port $tap off $BRIDGE_NAME after a failed filter: --fix rebuilds the filter and puts it back"
     fi
   done < <(detached_taps)
   local unlisted
@@ -527,6 +540,7 @@ libvirt_units_to_restart() {
 
 restart_libvirt() {
   local u
+  RAISED+=" $(raise_down_ports | paste -sd ' ' -)"
   for u; do
     # libvirt 6.0 exits 0 after a failed nwfilter start, and a crash loop hits the start limit.
     systemctl reset-failed "$u.service" >/dev/null 2>&1
@@ -590,7 +604,17 @@ restore_libvirt_rules() {
 fix_vm_isolation() {
   local rc=0
   setup_vm_isolation || rc=1
+  # Before a libvirt restart, which a port that is down makes fail.
+  REBUILT=$(rebuild_vm_ports "$RAISED")
+  RAISED=""
+  # No filter change works on a port that is down.
+  [ "$rc" = 0 ] || [ -z "$REBUILT" ] || ! setup_vm_isolation || rc=0
   restore_libvirt_rules || rc=1
+  if [ -n "${RAISED// /}" ]; then
+    # shellcheck disable=SC2086 # word list
+    lower_ports $RAISED
+    REBUILT+=$'\n'$(rebuild_vm_ports "$RAISED")
+  fi
   [ "$rc" = 0 ] && ! nwfilter_on_nftables
 }
 
