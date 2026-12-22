@@ -709,6 +709,8 @@ stub_backup_tools() {
   virt-customize() { echo "virt-customize ${LIBGUESTFS_BACKEND:+backend=$LIBGUESTFS_BACKEND }$*" >>"$t/calls"; }
   # shellcheck disable=SC2317
   sleep() { :; }
+  # shellcheck disable=SC2317 # timeout runs programs, so a stubbed function is called directly
+  timeout() { if declare -F "$2" >/dev/null; then "${@:2}"; else command timeout "$@"; fi; }
   # shellcheck disable=SC2317
   isolation_missing() { :; }
   # shellcheck disable=SC2317
@@ -1156,10 +1158,10 @@ test_backup_create_streams_disk() {
   (run_backup)
   local f="$t/backups/vm1-20260101_120000/vm1-disk-20260101_120000.qcow2.gz"
   if grep -q '^rc=0$' "$t/out" && gunzip -c "$f" 2>/dev/null | cmp -s - "$t/disk.qcow2" &&
-    [ "$(find "$t/backups" -name '*.qcow2' -o -name '*.part' | wc -l)" = 0 ] && ! grep -q '^cp ' "$t/calls"; then
-    log_test "PASS" "backup create (streams the disk into .qcow2.gz, sized by allocated blocks)"
+    [ "$(find "$t/backups" -name '*.qcow2' -o -name '*.part' | wc -l)" = 0 ] && ! grep -q '^cp --sparse' "$t/calls"; then
+    log_test "PASS" "backup create (without room for a copy, streams the disk into .qcow2.gz with the VM off, sized by allocated blocks)"
   else
-    log_test "FAIL" "backup create (streams the disk into .qcow2.gz, sized by allocated blocks)" "$(grep -E 'rc=|Free space|cp ' "$t/out" "$t/calls" | tr '\n' ';')"
+    log_test "FAIL" "backup create (without room for a copy, streams the disk into .qcow2.gz with the VM off, sized by allocated blocks)" "$(grep -E 'rc=|Free space|cp ' "$t/out" "$t/calls" | tr '\n' ';')"
   fi
 
   rm -rf "$t/backups" "$t/calls"
@@ -1182,6 +1184,117 @@ test_backup_create_streams_disk() {
     log_test "PASS" "backup create (failed dumpxml is a failed backup: nothing kept, VM restarted)"
   else
     log_test "FAIL" "backup create (failed dumpxml is a failed backup: nothing kept, VM restarted)" "$(tail -1 "$t/out"); $(find "$t/backups" 2>/dev/null | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs are called by backup.sh
+test_backup_short_downtime() {
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/bin"
+  head -c 1048576 /dev/urandom >"$t/disk.qcow2"
+  printf '#!/bin/sh\necho "pack $*" >>"%s/calls"\nexec gzip "$@"\n' "$t" >"$t/bin/pigz"
+  chmod +x "$t/bin/pigz"
+  run_backup() {
+    (
+      PATH="$t/bin:$PATH"
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      DATE=20260101_120000 FREE=$((4 << 30))
+      free_bytes() { echo "$FREE"; }
+      get_vm_disk_path() { echo "$t/disk.qcow2"; }
+      prepare_vm_disk() { :; }
+      write_base_record() { :; }
+      vm_owner_uid() { echo 0; }
+      vm_login() { :; }
+      vm_qemu_pid() { return 1; }
+      cp() {
+        echo "cp $*" >>"$t/calls"
+        [ "$1" != --reflink=always ] || [ -e "$t/clone" ] || return 1
+        command cp "${@/--reflink=always/--reflink=auto}"
+      }
+      eval "${1:-}"
+      backup_vm vm1 2>&1
+      echo "rc=$?"
+    ) >"$t/out"
+  }
+  reset() {
+    rm -rf "$t/backups" "$t/calls" "$t/clone"
+    printf ' 1    vm1    running\n' >"$t/list"
+    echo running >"$t/state"
+  }
+  f="$t/backups/vm1-20260101_120000/vm1-disk-20260101_120000.qcow2.gz"
+  reset
+  run_backup
+  order=$(grep -E '^(virsh (shutdown|dumpxml|start)|cp --sparse|pack)' "$t/calls" | cut -d' ' -f1-2 | tr '\n' ' ')
+  grep -qx 'rc=0' "$t/out" && gunzip -c "$f" | cmp -s - "$t/disk.qcow2" && [ ! -e "${f%.gz}" ] &&
+    [ "$order" = "virsh shutdown cp --sparse=always virsh dumpxml virsh start pack -1 " ] && grep -q 'running again after' "$t/out" &&
+    [ -z "$(find "$t/backups" -name '.*')" ] && r+="copy-start-compress "
+  ! grep -E '^cp ' "$t/calls" | grep -q -- '--reflink=always.*--sparse\|--sparse.*--reflink=always' && r+="never-both "
+  reset
+  : >"$t/clone"
+  run_backup
+  grep -qx 'rc=0' "$t/out" && grep -q 'Copied disk.*(cloned)' "$t/out" && ! grep -q '^cp --sparse' "$t/calls" && r+="clone "
+  local need
+  need=$(du -B1 "$t/disk.qcow2" | cut -f1)
+  reset
+  run_backup "FREE=$((2 * need + (1 << 30)))"
+  grep -q '^cp --sparse' "$t/calls" && r+="ladder-copy "
+  reset
+  run_backup "FREE=$((2 * need + (1 << 30) - 1))"
+  order=$(grep -E '^(virsh start|pack)' "$t/calls" | cut -d' ' -f1-2 | tr '\n' ' ')
+  grep -qx 'rc=0' "$t/out" && ! grep -q '^cp --sparse' "$t/calls" && [ "$order" = "pack -1 virsh start " ] &&
+    grep -q 'stays off while its disk is compressed' "$t/out" && gunzip -c "$f" | cmp -s - "$t/disk.qcow2" && r+="ladder-off "
+  reset
+  printf '#!/bin/sh\necho "pack $*" >>"%s/calls"\nexit 1\n' "$t" >"$t/bin/pigz"
+  run_backup
+  grep -qx 'rc=1' "$t/out" && [ -z "$(ls -A "$t/backups" 2>/dev/null)" ] && [ "$(grep -c '^virsh start' "$t/calls")" = 1 ] &&
+    [ "$(grep -n '^virsh start\|^pack' "$t/calls" | cut -d: -f2 | cut -d' ' -f1 | tr '\n' ' ')" = "virsh pack " ] && r+="pack-fails-after-start "
+  printf '#!/bin/sh\necho "pack $*" >>"%s/calls"\nexec gzip "$@"\n' "$t" >"$t/bin/pigz"
+  reset
+  run_backup 'wait_shut_off() { echo "shut off" >"$t/state"; exit 143; }'
+  [ -z "$(ls -A "$t/backups" 2>/dev/null)" ] && [ "$(grep -c '^virsh start vm1' "$t/calls")" = 1 ] && r+="term-restarts "
+  reset
+  run_backup 'save_vm_disk() { exit 143; }'
+  [ -z "$(ls -A "$t/backups" 2>/dev/null)" ] && [ "$(grep -c '^virsh start vm1' "$t/calls")" = 1 ] && r+="term-copy-restarts "
+  reset
+  run_backup 'compress_backup_disk() { exit 143; }'
+  [ -z "$(ls -A "$t/backups" 2>/dev/null)" ] && [ "$(grep -c '^virsh start vm1' "$t/calls")" = 1 ] && r+="term-pack-once "
+  reset
+  echo paused >"$t/state"
+  run_backup
+  grep -qx 'rc=1' "$t/out" && grep -q 'vm1 is paused; resume or stop it first' "$t/out" && ! grep -q '^cp\|^virsh \(shutdown\|start\)' "$t/calls" &&
+    [ -z "$(ls -A "$t/backups" 2>/dev/null)" ] && r+="paused-refused "
+  out=$(
+    load_backup_sh_for_test "$t"
+    DCVM_STATE_DIR="$t/st"
+    sleeps=0 ready=" false" state=running
+    sleep() { sleeps=$((sleeps + 1)); }
+    get_vm_state() { echo "$state"; }
+    get_vm_ip_trusted() { echo 10.10.10.9; }
+    vm_readiness() { echo "true true true true$ready"; }
+    ready=" true" && wait_booted web 90 && echo "ready=$sleeps"
+    ready=" false" && sleeps=0 && { wait_booted web 90 || echo "timeout=$? after $sleeps"; }
+    : >"$t/cancel"
+    DCVM_CANCEL_FILE="$t/cancel" wait_booted web 90
+    echo "cancel=$?"
+    state="shut off" wait_booted web 90 && echo off=0
+    vm_qemu_pid() { echo 4242; }
+    ps() { echo "  $AGE"; }
+    registry_set web "created=$(($(date +%s) - 120))" setup_marker=1
+    AGE=30 boot_time_left web && echo "setup=$BOOT_LEFT/$BOOT_LIMIT"
+    registry_set web "created=$(($(date +%s) - 3600))"
+    AGE=30 boot_time_left web && echo "old=$BOOT_LEFT/$BOOT_LIMIT"
+    AGE=200 boot_time_left web && echo "booted=$BOOT_LEFT"
+    vm_qemu_pid() { return 1; }
+    boot_time_left web && echo "no-qemu=$BOOT_LEFT"
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "ready=0 timeout=1 after 30 cancel=130 off=0 setup=570/600 old=60/90 booted=0 no-qemu=0 " ] && r+="boot-wait "
+  if [ "$r" = "copy-start-compress never-both clone ladder-copy ladder-off pack-fails-after-start term-restarts term-copy-restarts term-pack-once paused-refused boot-wait " ]; then
+    log_test "PASS" "backup copies the stopped disk (cloned where it can), starts the VM, then compresses; without room for a copy it compresses with the VM off; it waits for a booting VM only until it is ready (10 min during first-boot setup); an interrupted backup starts the VM again and leaves nothing; a paused VM is refused"
+  else
+    log_test "FAIL" "backup copies the stopped disk (cloned where it can), starts the VM, then compresses; without room for a copy it compresses with the VM off; it waits for a booting VM only until it is ready (10 min during first-boot setup); an interrupted backup starts the VM again and leaves nothing; a paused VM is refused" "$r | $(tr '\n' ' ' <<<"$out")"
   fi
   rm -rf "$t"
 }
@@ -7372,6 +7485,49 @@ test_doctor_fix_guards() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs are called by check_storage
+test_doctor_leftover_folders() {
+  local t r="" out held
+  t=$(mktemp -d)
+  mkdir -p "$t/vms" "$t/state/vms" "$t/backups/.web-20260101_120000.part" "$t/backups/.export-abc123" "$t/backups/.import-busy1" \
+    "$t/backups/.db-20260102_120000.part" "$t/backups/web-20260101_110000"
+  touch -d '2 days ago' "$t/backups/.web-20260101_120000.part/web-disk-20260101_120000.qcow2" "$t/backups/.export-abc123/manifest.txt" \
+    "$t/backups/.import-busy1/disk" "$t/backups/web-20260101_110000/web-disk-20260101_110000.qcow2.gz"
+  : >"$t/backups/.db-20260102_120000.part/db-disk-20260102_120000.qcow2"
+  touch -d '2 days ago' "$t"/backups/.*.part "$t"/backups/.export-* "$t"/backups/.import-* "$t/backups/web-20260101_110000"
+  touch -d '1 day ago' "$t/marker"
+  exec {held}<"$t/backups/.import-busy1/disk"
+  run() {
+    (
+      source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+      TERM=dumb DATACENTER_BASE="$t" DCVM_STATE_DIR="$t/state" FAST=true FIX=$1
+      # -cmin reads the ctime, which a test cannot set: mtime stands in for it.
+      find() {
+        local a=() x
+        for x in "$@"; do
+          case "$x" in +60) a[-1]="!" a+=(-newer "$t/marker") ;; -60) a[-1]=-newer a+=("$t/marker") ;; *) a+=("$x") ;; esac
+        done
+        command find "${a[@]}"
+      }
+      libvirt_ready() { return 1; }
+      check_storage
+    ) 2>&1
+  }
+  out=$(run false)
+  grep -q 'Leftovers.*2 items from interrupted downloads, ISO uploads, record writes, backups, restores or base moves: --fix removes them' <<<"$out" &&
+    [ -d "$t/backups/.export-abc123" ] && r+="reported "
+  out=$(run true)
+  grep -q 'removed 2 items from interrupted operations' <<<"$out" && [ ! -e "$t/backups/.web-20260101_120000.part" ] && [ ! -e "$t/backups/.export-abc123" ] &&
+    [ -d "$t/backups/.import-busy1" ] && [ -d "$t/backups/.db-20260102_120000.part" ] && [ -d "$t/backups/web-20260101_110000" ] && r+="fixed "
+  exec {held}<&-
+  if [ "$r" = "reported fixed " ]; then
+    log_test "PASS" "doctor reports and --fix removes folders of interrupted backups, exports and imports, but not one with an open or recent file, nor a finished backup"
+  else
+    log_test "FAIL" "doctor reports and --fix removes folders of interrupted backups, exports and imports, but not one with an open or recent file, nor a finished backup" "$r | $(grep -i 'leftover' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317,SC2034 # stubs; groups are read by manage_users
 test_user_remove_and_owner_hint() {
   local r
@@ -13248,7 +13404,7 @@ test_backup_egress_clamp() {
   echo open >"$t/backups/b-1/egress"
   echo junk >"$t/backups/d-1/egress"
   out=$(
-    eval "$(sed -n '/^restored_egress()/,/^}/p; /^write_backup_files()/,/^}/p' "$SCRIPT_DIR/../storage/backup.sh")"
+    eval "$(sed -n '/^restored_egress()/,/^}/p; /^save_vm_disk()/,/^}/p; /^write_backup_files()/,/^}/p' "$SCRIPT_DIR/../storage/backup.sh")"
     BACKUP_DIR="$t/backups"
     re() { DCVM_CALLER_ROLE=$1 DCVM_EGRESS_CAP=$2 restored_egress "$t/backups/$3"; }
     echo "$(re user "" a-1) $(re user "" c-1) $(re user none a-1) $(re user none c-1) $(re user 1.2.3.0/24 a-1) $(re user 10.0.0.0/8 a-1)"
@@ -14644,6 +14800,7 @@ test_common_functions() {
   test_backup_restore_safety
   test_backup_export_selectors
   test_backup_create_streams_disk
+  test_backup_short_downtime
   test_backup_export_recompress
   test_backup_builds_kept
   test_backup_ssh_setup_ip_wait
@@ -14730,6 +14887,7 @@ test_common_functions() {
   test_doctor_libvirt_probe
   test_doctor_lock_checks
   test_doctor_fix_guards
+  test_doctor_leftover_folders
   test_reap_needs_libvirt
   test_ttl_command
   test_ttl_reaper_beats_protect

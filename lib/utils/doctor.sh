@@ -887,7 +887,7 @@ check_storage() {
   elif [ "$largest" -gt 0 ] && [ "$free" -lt "$largest" ]; then
     report fail "Free space" "$(format_bytes "$free") free; a backup of the largest VM disk needs $(format_bytes "$largest")"
   elif [ "$largest" -gt 0 ] && [ "$free" -lt $((largest * 2)) ]; then
-    report warn "Free space" "$(format_bytes "$free") free; little room for a backup of the largest VM disk ($(format_bytes "$largest"))"
+    report warn "Free space" "$(format_bytes "$free") free; a backup keeps the largest VM ($(format_bytes "$largest") disk) off while it compresses"
   else
     report ok "Free space" "$(format_bytes "$free") free"
   fi
@@ -908,14 +908,18 @@ check_storage() {
     grep -qxF -- "$f" <<<"$open" || files+=("$f")
   done < <(find "$DATACENTER_BASE/vms" "$DATACENTER_BASE/backups" "$(templates_dir)" "${DCVM_STATE_DIR:-/var/lib/dcvm}/vms" -maxdepth 2 -type f \
     \( -name '*.rebase' -o -name '.restore-*.qcow2' -o -name '*.tmp.*' -o -name '.fetch.*' -o -name '.rescue.tmp' -o -name installer.iso.part -o -path "${DCVM_STATE_DIR:-/var/lib/dcvm}/vms/*.tmp*" \) -cmin +60 -print0 2>/dev/null)
+  # An interrupted backup, export or import leaves a folder that can hold a whole disk; one still written to has an open or recent file.
+  while IFS= read -r -d '' d; do
+    grep -qF -- "$d/" <<<"$open" || [ -n "$(find "$d" -cmin -60 -print -quit 2>/dev/null)" ] || files+=("$d")
+  done < <(find "$DATACENTER_BASE/backups" -mindepth 1 -maxdepth 1 -type d \( -name '.*.part' -o -name '.export-*' -o -name '.import-*' \) -cmin +60 -print0 2>/dev/null)
   local count=${#files[@]}
   if [ "$count" -eq 0 ]; then
     report ok "Leftovers" "no files from interrupted operations"
   elif $FIX; then
-    rm -f -- "${files[@]}"
-    report fixed "Leftovers" "removed $(plural "$count" file) from interrupted operations"
+    rm -rf -- "${files[@]}"
+    report fixed "Leftovers" "removed $(plural "$count" item) from interrupted operations"
   else
-    report warn "Leftovers" "$(plural "$count" file) from interrupted downloads, ISO uploads, record writes, restores or base moves: --fix removes them"
+    report warn "Leftovers" "$(plural "$count" item) from interrupted downloads, ISO uploads, record writes, backups, restores or base moves: --fix removes them"
   fi
 
   $FAST && return 0

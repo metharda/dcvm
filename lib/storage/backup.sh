@@ -23,6 +23,12 @@ DATE=$(date +%Y%m%d_%H%M%S)
 KEEP_BACKUPS=5
 SHUTDOWN_TIMEOUT=60
 BOOT_GRACE=90
+SETUP_GRACE=600
+# Room for what the running VMs write while their disk copy waits to be compressed.
+COPY_MARGIN=$((1 << 30))
+# Globals, as the EXIT trap may run after backup_vm's locals are gone.
+BACKUP_TMP=""
+BACKUP_RESUME=""
 COMPRESSION_ENABLED=true
 ASSUME_YES=false
 
@@ -916,38 +922,103 @@ restored_egress() {
   echo "$e"
 }
 
+# The stopped VM's disk as <dst>, or packed as <dst>.gz while it stays off when a second copy doesn't fit; DISK_SAVED names the file.
+save_vm_disk() {
+  local src="$1" dst="$2" need free how
+  DISK_SAVED=$dst
+  # Not with --sparse: coreutils refuses the two together.
+  if cp --reflink=always "$src" "$dst" 2>/dev/null; then
+    ui_step ok "Copied disk" "$(get_file_size "$dst") (cloned)"
+    return 0
+  fi
+  rm -f "$dst"
+  need=$(du -B1 "$src" 2>/dev/null | cut -f1) free=$(free_bytes "${dst%/*}")
+  if [ "$COMPRESSION_ENABLED" != true ] || [ "$free" -ge $((2 * ${need:-0} + COPY_MARGIN)) ]; then
+    ui_run "Copying disk" cp --sparse=always "$src" "$dst" || return 1
+    ui_step ok "Copied disk" "$(get_file_size "$dst") in ${UI_RUN_SECS}s"
+    return 0
+  fi
+  how=$(command -v pigz || echo gzip) DISK_SAVED=$dst.gz
+  ui_step skip "Copy" "only $(format_bytes "$free") free: the VM stays off while its disk is compressed"
+  ui_run "Compressing disk" sh -c '"$1" -1 -c "$2" >"$3"' _ "$how" "$src" "$DISK_SAVED" || return 1
+  ui_step ok "Compressed disk" "$(get_file_size "$DISK_SAVED") (${how##*/}) in ${UI_RUN_SECS}s"
+}
+
+# Packs the copy in the backup folder once the VM runs again.
+compress_backup_disk() {
+  local disk="$1" how
+  [ "$COMPRESSION_ENABLED" = true ] && [[ "$disk" == *.qcow2 ]] || return 0
+  how=$(command -v pigz || echo gzip)
+  if ! ui_run "Compressing disk" sh -c '"$1" -1 -c "$2" >"$2.gz"' _ "$how" "$disk"; then
+    ui_step fail "Compress disk" "failed"
+    cat "$UI_RUN_LOG"
+    return 1
+  fi
+  rm -f "$disk"
+  ui_step ok "Compressed disk" "$(get_file_size "$disk.gz") (${how##*/}) in ${UI_RUN_SECS}s"
+  log "INFO" "Disk backup completed: $(get_file_size "$disk.gz")"
+}
+
 # Writes a stopped VM's disk, base record, owner, login, egress and config into a new <folder>.
 write_backup_files() {
-  local vm_name="$1" vm_disk_path="$2" folder="$3" how=uncompressed disk config
-  disk="$folder/${vm_name}-disk-$DATE.qcow2" config="$folder/${vm_name}-config-$DATE.xml"
+  local vm_name="$1" vm_disk_path="$2" folder="$3" config
+  config="$folder/${vm_name}-config-$DATE.xml"
   if ! mkdir -m 700 "$folder"; then
     ui_step fail "Save disk" "cannot create $folder"
     return 1
   fi
-  [ "$COMPRESSION_ENABLED" = true ] && disk+=".gz" && how=$(command -v pigz || echo gzip)
-  if [ "$how" = uncompressed ]; then
-    ui_run "Copying disk" cp --sparse=always "$vm_disk_path" "$disk"
-  else
-    ui_run "Compressing disk" sh -c '"$1" -c "$2" >"$3"' _ "$how" "$vm_disk_path" "$disk"
-  fi || {
+  if ! save_vm_disk "$vm_disk_path" "$folder/${vm_name}-disk-$DATE.qcow2"; then
     ui_step fail "Save disk" "failed"
     cat "$UI_RUN_LOG"
     return 1
-  }
-  ui_step ok "Saved disk" "$(get_file_size "$disk") (${how##*/}) in ${UI_RUN_SECS}s"
-  log "INFO" "Disk backup completed for $vm_name: $(get_file_size "$disk")"
+  fi
   if ! write_base_record "$vm_disk_path" "$folder" || ! vm_owner_uid "$vm_name" >"$folder/owner" ||
     ! vm_login "$vm_name" >"$folder/login" || ! vm_egress_policy "$vm_name" >"$folder/egress"; then
     ui_step fail "Save backup" "could not write the base, owner, login or egress record"
     return 1
   fi
   # --security-info keeps the VNC/SPICE password; without it a restore opens the console to every local user.
+  # Before the start: a running domain's XML holds runtime values.
   if ! (umask 077 && virsh dumpxml --security-info "$vm_name" >"$config") 2>/dev/null || [ ! -s "$config" ]; then
     ui_step fail "Save config" "virsh dumpxml failed"
     return 1
   fi
-  chmod 600 "$folder"/*
   ui_step ok "Saved config" "$(basename "$config")"
+}
+
+# Sets BOOT_LEFT, the seconds a running VM may still need: up to 90 s of age, or 10 min while dcvm's first-boot setup may still run, and BOOT_LIMIT.
+boot_time_left() {
+  local vm="$1" pid age="" created
+  BOOT_LEFT=0 BOOT_LIMIT=$BOOT_GRACE
+  pid=$(vm_qemu_pid "$vm") && age=$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')
+  [[ "$age" =~ ^[0-9]+$ ]] || return 0
+  created=$(registry_get "$vm" created)
+  # By creation, not the missing marker alone: a VM whose owner removed it must not wait 10 min on every backup.
+  [ "$(registry_get "$vm" setup_marker)" = 1 ] && [[ "$created" =~ ^[0-9]+$ ]] &&
+    [ $(($(date +%s) - created)) -lt "$SETUP_GRACE" ] && BOOT_LIMIT=$SETUP_GRACE
+  [ "$age" -ge "$BOOT_LIMIT" ] || BOOT_LEFT=$((BOOT_LIMIT - age))
+}
+
+# A booting guest loses a shutdown request, and one stopped during first-boot setup stays half set up. 0 ready or not running, 1 not ready in time, 130 the caller went away.
+wait_booted() {
+  local vm="$1" i
+  # Counted, not timed by SECONDS: each probe takes its own time.
+  for ((i = 0; i * 3 < $2; i++)); do
+    [ ! -e "${DCVM_CANCEL_FILE:-}" ] || return 130
+    [ "$(get_vm_state "$vm")" = running ] || return 0
+    [[ "$(vm_readiness "$vm" running "$(get_vm_ip_trusted "$vm")")" != *" true" ]] || return 0
+    sleep 3
+  done
+  return 1
+}
+
+backup_cleanup() {
+  trap '' INT TERM HUP
+  [ -z "$BACKUP_TMP" ] || rm -rf "$BACKUP_TMP"
+  [ -n "$BACKUP_RESUME" ] || return 0
+  # 20 s: the service kills the module 35 s after a passed-on Ctrl-C.
+  wait_for_vm_state "$BACKUP_RESUME" "shut off" 20 && virsh start "$BACKUP_RESUME" >/dev/null 2>&1 ||
+    print_warning "$BACKUP_RESUME was asked to shut down; once it is off: dcvm start $BACKUP_RESUME"
 }
 
 backup_vm() {
@@ -976,7 +1047,6 @@ backup_vm() {
     print_error "Failed to create backup directory: $BACKUP_DIR"
     return 1
   fi
-  # The disk streams into the backup file, so it never needs more than the disk's allocated blocks.
   local need
   need=$(du -B1 "$vm_disk_path" 2>/dev/null | cut -f1)
   if [ "$(free_bytes "$BACKUP_DIR")" -lt "${need:-0}" ]; then
@@ -985,58 +1055,90 @@ backup_vm() {
     return 1
   fi
 
+  local backup_folder_path="$BACKUP_DIR/${vm_name}-$DATE" rc=0 off_at=$SECONDS
+  # Built under a hidden name and renamed once complete, so a failed or interrupted backup never lists as one.
+  BACKUP_TMP="$BACKUP_DIR/.${vm_name}-$DATE.part" BACKUP_RESUME=""
+  # Before the shutdown request, so an interrupted shutdown still starts the VM again.
+  trap backup_cleanup EXIT
   if [ "$(get_vm_state "$vm_name")" = "running" ]; then
     was_running=true
-    # A VM that is still booting ignores the shutdown request; let it boot.
-    local age
-    age=$(ps -o etimes= -p "$(pgrep -f "[g]uest=$vm_name," | head -1)" 2>/dev/null | tr -d ' ')
-    if [ "${age:-999}" -lt "$BOOT_GRACE" ]; then
-      ui_run "Waiting for boot" sleep $((BOOT_GRACE - age))
-      ui_step ok "Booted" "$vm_name started ${age}s ago; waited until it finished booting"
+    boot_time_left "$vm_name"
+    if [ "$BOOT_LEFT" -gt 0 ]; then
+      ui_run "Waiting for boot" wait_booted "$vm_name" "$BOOT_LEFT" || rc=$?
+      if [ "$rc" = 130 ]; then
+        print_error "The caller went away; $vm_name was not stopped" interrupted
+        return 130
+      elif [ "$rc" = 0 ]; then
+        ui_step ok "Booted" "ready after ${UI_RUN_SECS}s"
+      elif [ "$BOOT_LIMIT" = "$SETUP_GRACE" ]; then
+        ui_step warn "First boot" "setup had not finished after $((SETUP_GRACE / 60)) min; backing up anyway"
+      else
+        ui_step ok "Booted" "waited until it was ${BOOT_GRACE}s old"
+      fi
+      rc=0
     fi
-    if ! virsh shutdown "$vm_name" >/dev/null 2>&1; then
+    BACKUP_RESUME=$vm_name off_at=$SECONDS
+    if ! request_shutdown "$vm_name" 2>/dev/null; then
+      BACKUP_RESUME=""
       print_error "Failed to send shutdown command"
       log "ERROR" "Failed to send shutdown command to VM $vm_name"
       return 1
     fi
-    if ui_run "Shutting down" wait_for_vm_state "$vm_name" "shut off" "$SHUTDOWN_TIMEOUT"; then
+    ui_run "Shutting down" wait_shut_off "$SHUTDOWN_TIMEOUT" "$vm_name" || rc=$?
+    if [ "$rc" = 0 ]; then
       ui_step ok "Shut down" "cleanly in ${UI_RUN_SECS}s"
       log "INFO" "VM $vm_name shut down gracefully"
+    elif [ "$rc" = 130 ]; then
+      print_error "The caller went away; $vm_name starts again once it is off" interrupted
+      return 130
     else
+      rc=0
       if [ -t 0 ] && ! confirm_action "$vm_name did not shut down in ${SHUTDOWN_TIMEOUT}s. Force it off (like pulling the plug)?"; then
+        BACKUP_RESUME=""
         log "INFO" "Backup of $vm_name cancelled: it did not shut down"
         return 1
       fi
       virsh destroy "$vm_name" >/dev/null 2>&1
-      sleep 5
       ui_step warn "Shut down" "forced after ${SHUTDOWN_TIMEOUT}s"
       log "WARNING" "Forced shutdown of VM $vm_name"
     fi
   fi
+  # A paused VM, or one that would not power off, still has its disk open.
+  local state
+  state=$(get_vm_state "$vm_name")
+  if [ "$state" != "shut off" ]; then
+    BACKUP_RESUME=""
+    print_error "$vm_name is $state; resume or stop it first"
+    return 1
+  fi
 
-  local backup_folder_path="$BACKUP_DIR/${vm_name}-$DATE" rc=0
-  # Built under a hidden name and renamed once complete, so a failed or interrupted backup never lists as one.
-  local tmp="$BACKUP_DIR/.${vm_name}-$DATE.part"
-  trap 'rm -rf "$tmp"; [ "$was_running" = true ] && virsh start "$vm_name" >/dev/null 2>&1' EXIT
   if ! prepare_vm_disk "$vm_name"; then
     log "ERROR" "Backup of $vm_name stopped: its base image could not be identified"
     rc=1
-  elif ! write_backup_files "$vm_name" "$vm_disk_path" "$tmp" || ! mv -T "$tmp" "$backup_folder_path"; then
+  elif ! write_backup_files "$vm_name" "$vm_disk_path" "$BACKUP_TMP"; then
     log "ERROR" "Backup of $vm_name failed"
     rc=1
   fi
-  trap - EXIT
-  rm -rf "$tmp"
 
   if [ "$was_running" = true ]; then
+    BACKUP_RESUME=""
     if virsh start "$vm_name" >/dev/null 2>&1; then
-      ui_step ok "Started VM" "running again"
+      ui_step ok "Started VM" "running again after $((SECONDS - off_at))s off"
       log "INFO" "VM $vm_name restarted successfully"
     else
       ui_step fail "Start VM" "failed; run: dcvm start $vm_name"
       log "ERROR" "Failed to restart VM $vm_name"
     fi
   fi
+  # sync: a power cut must not leave a listed backup with empty files.
+  if [ "$rc" = 0 ] && { ! compress_backup_disk "$DISK_SAVED" || ! chmod 600 "$BACKUP_TMP"/* || ! sync "$BACKUP_TMP"/* ||
+    ! mv -T "$BACKUP_TMP" "$backup_folder_path"; }; then
+    log "ERROR" "Backup of $vm_name failed"
+    rc=1
+  fi
+  trap - EXIT
+  rm -rf "$BACKUP_TMP"
+  BACKUP_TMP=""
   [ "$rc" = 0 ] || return 1
 
   local before after

@@ -26,6 +26,9 @@ history, so the commit or PR is listed for each release.
 - `dcvm share`, `unshare` and `egress` exit 1 when nft refuses dcvm's table, instead of reporting success
 - `dcvm delete --all` asks every running VM to shut down first and waits once, instead of up to 10 seconds per VM
 - `dcvm delete` runs `net-update` only for a DHCP reservation that exists, as each one makes libvirt rewrite the network's firewall rules, and no longer sleeps 2 seconds before its last check
+- `dcvm backup create` keeps the VM off only while it copies the disk (a clone on btrfs or XFS), starts it, and then compresses the copy, with `gzip -1` or `pigz -1`; on a 600 MB disk the VM is off for about 7 seconds instead of 21. Without room for a second copy (twice the disk plus 1 GiB) it compresses with the VM off, as before, and says so
+- `dcvm backup create` waits for a VM that is still booting only until it is ready, not until it is 90 seconds old; during dcvm's first-boot setup it waits up to 10 minutes, so the backup doesn't stop the VM halfway through it
+- `dcvm doctor` reports folders that an interrupted backup, export or import left in `backups/`, and `--fix` removes them
 - `dcvm create` and `create-iso` with `--wait` look for SSH every second instead of every 3; `dcvm backup ssh-setup` no longer sleeps 30 seconds after starting a stopped VM, as it waits for the address and SSH anyway
 - Self-update and the installer say that they are waiting for libvirt, once, instead of waiting up to 5 minutes without a word (part of #253)
 - `dcvm doctor` reports VMs still on 1.0.0's filter, STP or link-local learning on dcvm's bridge, and VM ports dcvm's table doesn't list yet; it waits for libvirt's full filter, not its DHCP-only one, also for shared VMs
@@ -35,6 +38,7 @@ history, so the commit or PR is listed for each release.
 - `dcvm stop` asks again every 5 seconds, so a VM still booting, which ignores the first request, shuts down within seconds instead of failing after 120; `stop --all` waits for all VMs at once (#270)
 - Ctrl-C while `dcvm stop` waits says the VMs are still shutting down, as it was meant to (#270)
 - `dcvm delete` of a paused VM, or one that would not power off, no longer leaves it running without a definition while its disk is removed; such a VM is now kept whole with an error
+- `dcvm backup create` of a paused VM is refused instead of copying a disk that QEMU still has open, and Ctrl-C while the VM shuts down starts it again instead of leaving it off
 - `CollectMode=` in `dcvm@.service` is in `[Unit]`, where systemd reads it, so failed requests no longer stay loaded and systemd no longer logs an unknown key on each request; self-update and `dcvm doctor --fix` rewrite the unit (#252)
 - `dcvm delete` removes a VM that has a managed save image, which libvirt refused to undefine
 - A shared VM can answer a VM of another owner as soon as `dcvm wait` sees its address, and otherwise within 5 minutes, instead of only after the next filter change (#271)
