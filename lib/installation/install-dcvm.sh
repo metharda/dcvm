@@ -726,7 +726,7 @@ create_network() {
 	  <port start='1024' end='65535'/>
 	</nat>
   </forward>
-  <bridge name='${bridge_name}' stp='on' delay='0'/>
+  <bridge name='${bridge_name}' stp='off' delay='0'/>
   <ip address='${ip_addr}' netmask='${netmask}'>
 	<dhcp>
 	  <range start='${dhcp_start}' end='${dhcp_end}'/>

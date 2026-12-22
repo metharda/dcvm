@@ -1550,7 +1550,7 @@ install_vm() {
     --disk "path=$DATACENTER_BASE/vms/$VM_NAME/cloud-init.iso,device=cdrom,format=raw"
     --graphics "$GRAPHICS"
     --os-variant "$(known_os_variant "$OS_VARIANT")"
-    --network "network=$NETWORK_NAME${VM_MAC:+,mac=$VM_MAC},filterref=dcvm-new"
+    --network "network=$NETWORK_NAME${VM_MAC:+,mac=$VM_MAC},filterref=dcvm-new,target.dev=$(nic_taps "$VM_UUID" <<<"- -" | cut -d" " -f1)"
     --console pty,target_type=serial
     --import
     --noautoconsole)
@@ -1900,7 +1900,7 @@ main() {
       "spec_secret=$([ -z "${SPECS[i]:-}" ] || generate_password_hash "$(create_secrets)")"
     registry_set "$VM_NAME" "setup_marker=1"
     registry_set "$VM_NAME" "egress=$EGRESS"
-    refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
+    refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: its network is limited until an admin runs dcvm doctor --fix"
     CREATING=false
     if [ "${VM_AUTOSTART_OK:-true}" = true ]; then
       ui_step ok "VM" "defined and started, starts with the host"

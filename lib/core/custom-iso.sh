@@ -469,7 +469,7 @@ build_virt_install_opts() {
     --vcpus "$CPUS"
     --disk "path=$DISK_PATH,format=qcow2"
     --disk "path=$INSTALL_ISO,device=cdrom,readonly=on,format=raw"
-    --network "network=$NETWORK_NAME,filterref=dcvm-new"
+    --network "network=$NETWORK_NAME,filterref=dcvm-new,target.dev=$(nic_taps "$VM_UUID" <<<"- -" | cut -d" " -f1)"
     --boot "$([ "$UEFI" = true ] && echo uefi,)$BOOT_ORDER"
     --import
     --noautoconsole
@@ -509,7 +509,7 @@ run_virt_install() {
   register_vm "$VM_NAME" "source=iso" "user=$LOGIN_USER" "cpus=$CPUS" "memory_mb=$MEMORY" "disk_gb=$(size_gb "$DISK_SIZE")" \
     "expires=${TTL_SECONDS:+$(($(date +%s) + TTL_SECONDS))}" "shared=$([ "$SHARED" = true ] && echo 1 || echo 0)" "spec=${ISO_SPEC:-}"
   registry_set "$VM_NAME" "egress=$EGRESS"
-  refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
+  refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: its network is limited until an admin runs dcvm doctor --fix"
   ui_step ok "VM" "defined and booting the ISO"
   [ -n "${VNC_PW:-}" ] && ui_step ok "${GRAPHICS^^}" "password $VNC_PW (dcvm network vnc status $VM_NAME shows it again)"
 }

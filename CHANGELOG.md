@@ -16,6 +16,26 @@ history, so the commit or PR is listed for each release.
 
 - A website with recorded demos, measured comparisons and the docs: https://metharda.github.io/dcvm/
 
+### Changed
+
+- Creating, deleting, sharing or unsharing a VM, or changing its owner, no longer pauses the network of other VMs: who may reach whom is kept only in dcvm's nftables tables, and every VM has the same libvirt filter. The update to 1.0.1 swaps running VMs' filters without a pause. `dcvm owner` on Fedora takes about a second instead of minutes (#269)
+- New VMs get a fixed network port name (`dc` and a hash of their UUID); existing VMs get theirs at their next start
+- Routed traffic of all VMs now passes the host's own FORWARD rules (Docker's `DOCKER-USER`, ufw), as only shared VMs' traffic did before
+- `dcvm share`, `unshare` and `egress` exit 1 when nft refuses dcvm's table, instead of reporting success
+- `dcvm doctor` reports VMs still on 1.0.0's filter, STP or link-local learning on dcvm's bridge, and VM ports dcvm's table doesn't list yet; it waits for libvirt's full filter, not its DHCP-only one, also for shared VMs
+
+### Fixed
+
+- A shared VM can answer a VM of another owner as soon as `dcvm wait` sees its address, and otherwise within 5 minutes, instead of only after the next filter change (#271)
+
+### Security
+
+- A VM can no longer send with another VM's MAC, or claim an address another VM holds, even while libvirt restarts or rebuilds its filter, nor send the gateway's ARP to other VMs
+- A VM can no longer release or take another VM's DHCP lease with a forged client hardware address
+- STP, link-local MAC learning and multicast snooping are off on dcvm's bridge, so a guest's BPDUs, link-local frames or IGMP queries can't steer it; new networks are saved with `stp='off'`, and the update writes that into the existing one
+- Broadcasts and multicast between VMs are judged per receiving port in dcvm's bridge table, and unicast between owners is blocked there too, also without br_netfilter
+- If nftables.service, `nft flush ruleset` or anything else deletes dcvm's tables, the reaper loads them again within 5 minutes; at boot with a broken or missing `isolation.nft`, VMs can't reach each other until dcvm-boot loads the real table
+
 ## [1.0.0] - 2026-12-10
 
 The 1.x stability promise starts here: command names, flags, `--json` fields, exit codes, JSON error codes, config keys, the on-disk layout and the socket protocol only change additively until 2.0 ([docs/compatibility.md](docs/compatibility.md)). Upgrading from 0.9.x: see "Upgrading to 1.0" in [docs/installation.md](docs/installation.md).
