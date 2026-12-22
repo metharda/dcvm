@@ -1402,6 +1402,55 @@ validate_password() {
   return 0
 }
 
+# Each virsh process costs about 10 ms, and status and doctor ask about every VM over and over: one process asks everything, and virsh then answers from its output.
+# Only for runs that read: one that changes a VM or waits for it needs fresh answers. What the snapshot lacks goes to the real virsh.
+virsh_snapshot() {
+  # A test's stub answers itself.
+  ! declare -F virsh >/dev/null || return 0
+  local net="${NETWORK_NAME:-datacenter-net}" sep=$'\x1e' names vm k v q out="" uuid keys
+  declare -gA VIRSH_SEEN=()
+  names=$(timeout 60 virsh list --all --name 2>/dev/null) || return 0
+  VIRSH_SEEN["list --all --name"]=$names
+  keys=("list --all" "list --uuid" "list --all --uuid" net-list)
+  ! safe_vm_name "$net" || keys+=("net-info $net" "net-dhcp-leases $net" "net-dumpxml --inactive $net")
+  while read -r vm; do
+    # Any other libvirt VM's name could need quoting.
+    ! safe_vm_name "$vm" || keys+=("domstate $vm" "domiflist $vm" "dominfo $vm" "domblklist $vm --details" "dumpxml $vm" "dumpxml --inactive $vm")
+  done <<<"$names"
+  # In parts, as the kernel takes 128 KiB per argument; the last echo proves that the answer before it is whole.
+  while [ ${#keys[@]} -gt 0 ]; do
+    q=""
+    for k in "${keys[@]:0:600}"; do q+="echo '$sep$k'; $k; "; done
+    out+=$(timeout 60 virsh "$q echo '${sep}end'" 2>/dev/null) || break
+    keys=("${keys[@]:600}")
+  done
+  local IFS="$sep" -
+  set -f
+  # shellcheck disable=SC2206 # split at the separator
+  out=($out)
+  for v in "${out[@]:0:${#out[@]}-1}"; do
+    k=${v%%$'\n'*} v=${v#*$'\n'}
+    while [[ "$v" == $'\n'* ]]; do v=${v#$'\n'}; done
+    while [[ "$v" == *$'\n' ]]; do v=${v%$'\n'}; done
+    # Nothing: it failed, or there is nothing to list; the real virsh tells them apart.
+    [ -n "$v" ] || continue
+    VIRSH_SEEN[$k]=$v
+    [[ "$k" == "dumpxml "* && "$k" != *--inactive* && "$v" =~ \<uuid\>([0-9a-f-]+)\</uuid\> ]] || continue
+    uuid=${BASH_REMATCH[1]} vm=${k#* }
+    VIRSH_SEEN["dumpxml $uuid"]=$v
+    [ -z "${VIRSH_SEEN["domiflist $vm"]+x}" ] || VIRSH_SEEN["domiflist $uuid"]=${VIRSH_SEEN["domiflist $vm"]}
+  done
+  virsh() {
+    local k="$*"
+    k=${k/-- /}
+    if [ -n "${VIRSH_SEEN[$k]+x}" ]; then
+      printf '%s\n' "${VIRSH_SEEN[$k]}"
+    else
+      command virsh "$@"
+    fi
+  }
+}
+
 get_vm_state() {
   local vm_name="$1"
   virsh domstate "$vm_name" 2>/dev/null || echo "not-found"

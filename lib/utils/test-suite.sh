@@ -7397,6 +7397,78 @@ test_doctor_ebtables_read_only() {
   fi
 }
 
+test_virsh_snapshot() {
+  local t r
+  t=$(mktemp -d)
+  mkdir -p "$t/bin"
+  cat >"$t/bin/virsh" <<'EOF'
+#!/usr/bin/env bash
+echo "${*//$'\x1e'/^}" >>"$CALLS"
+answer() {
+  case "$*" in
+  "list --all --name") printf 'web\ngone\nodd name\ndb\n\n' ;;
+  "dumpxml --inactive db") echo '<domain last="1"/>' ;;
+  "domstate web") echo running ;;
+  "domstate db") echo 'shut off' ;;
+  "domiflist web" | "domiflist -- web") printf ' Interface Type Source Model MAC\n---\n dc1 network datacenter-net virtio 52:54:00:00:00:01\n' ;;
+  "dumpxml web") printf "<domain>\n  <name>web</name>\n  <uuid>3c41cd72-a8c4-4966-8c01-107589717072</uuid>\n</domain>\n" ;;
+  "domstate odd name") echo paused ;;
+  *) echo "error: $*" >&2 && return 1 ;;
+  esac
+}
+if [ $# = 1 ] && [[ "$1" == *";"* ]]; then
+  IFS=';' read -r -d '' -a cmds <<<"$1"
+  for c in "${cmds[@]}"; do
+    eval "set -- $c"
+    if [ "${1:-}" = echo ]; then echo "$2"; elif [ $# -gt 0 ]; then answer "$@"; fi
+    echo
+    [ -z "${HANG_AT:-}" ] || [ "$*" != "$HANG_AT" ] || exec sleep 5
+  done
+  exit 0
+fi
+answer "$@"
+EOF
+  chmod +x "$t/bin/virsh"
+  r=$(
+    export PATH="$t/bin:$PATH" CALLS="$t/calls"
+    unset -f virsh
+    timeout() { shift && command timeout 1 "$@"; }
+    NETWORK_NAME=datacenter-net
+    virsh_snapshot
+    [ "$(wc -l <"$t/calls")" = 2 ] && echo -n "two-processes "
+    : >"$t/calls"
+    [ "$(get_vm_state web)/$(get_vm_state db)" = "running/shut off" ] && [ "$(vm_network_macs web datacenter-net)" = 52:54:00:00:00:01 ] &&
+      [ "$(virsh list --all --name | grep -c .)" = 4 ] && virsh dumpxml --inactive -- db | grep -q last && virsh dumpxml -- web | grep -q '<name>web' &&
+      [ "$(virsh dumpxml -- 3c41cd72-a8c4-4966-8c01-107589717072)" = "$(virsh dumpxml web)" ] &&
+      virsh domiflist -- 3c41cd72-a8c4-4966-8c01-107589717072 | grep -q 52:54:00:00:00:01 && [ ! -s "$t/calls" ] && echo -n "answered-from-it "
+    # A failed question and a name virsh would split are asked again, for their real status.
+    [ "$(get_vm_state gone)" = not-found ] && [ "$(virsh domstate "odd name")" = paused ] && ! virsh dominfo web 2>/dev/null && [ "$(wc -l <"$t/calls")" = 3 ] && echo -n "rest-asked "
+    unset -f virsh
+    # Cut off in the middle, an answer does not count.
+    HANG_AT="domstate web" virsh_snapshot
+    [ -z "${VIRSH_SEEN["domstate web"]+x}" ] && [ -n "${VIRSH_SEEN["list --all --name"]+x}" ] && echo -n "cut-off-dropped "
+    virsh() { echo stub; }
+    virsh_snapshot
+    [ "$(virsh list)" = stub ] && echo -n "stub-kept "
+  )
+  # A run that repairs asks afresh after each change.
+  r+=$(
+    source "$SCRIPT_DIR/doctor.sh" >/dev/null 2>&1
+    nwfilter_selinux_ok() { :; }
+    timeout() { shift && "$@"; }
+    virsh() { :; }
+    virsh_snapshot() { echo -n "$1snapshot-fix=$FIX "; }
+    (FIX=true libvirt_probe)
+    (FIX=false libvirt_probe)
+  )
+  if [ "$r" = "two-processes answered-from-it rest-asked cut-off-dropped stub-kept snapshot-fix=false " ]; then
+    log_test "PASS" "list, status and doctor ask libvirt everything in two virsh processes (one more per 100 VMs); what failed, was cut off or has an unusual name is asked again, and doctor --fix always asks afresh"
+  else
+    log_test "FAIL" "list, status and doctor ask libvirt everything in two virsh processes (one more per 100 VMs); what failed, was cut off or has an unusual name is asked again, and doctor --fix always asks afresh" "$r"
+  fi
+  rm -rf "$t"
+}
+
 test_doctor_libvirt_probe() {
   local t r
   t=$(mktemp -d)
@@ -15017,6 +15089,7 @@ test_common_functions() {
   test_doctor_libvirt_learning
   test_doctor_host_libvirt
   test_doctor_ebtables_read_only
+  test_virsh_snapshot
   test_doctor_libvirt_probe
   test_doctor_lock_checks
   test_doctor_fix_guards

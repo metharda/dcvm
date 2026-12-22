@@ -65,7 +65,10 @@ libvirt_probe() {
     # shellcheck disable=SC2046 # no command prefix with --fix
     $($FIX || echo timeout 60) virsh list >/dev/null 2>&1
     case $? in
-    0) LIBVIRT_STATE=ok ;;
+    0)
+      LIBVIRT_STATE=ok
+      $FIX || virsh_snapshot
+      ;;
     124) LIBVIRT_STATE=timeout ;;
     *) LIBVIRT_STATE=down ;;
     esac

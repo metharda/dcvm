@@ -271,6 +271,7 @@ restart_vms() {
 show_vm_table() {
   local vm state ip vcpu mem owner total=0 running=0 others=0 json="${1:-}"
   local rows
+  virsh_snapshot
   if ! virsh list --all --name >/dev/null 2>&1; then
     print_error "libvirt is not answering (virsh list failed); an admin can check: dcvm doctor" libvirt-unavailable
     return "$(error_status libvirt-unavailable)"
@@ -312,6 +313,9 @@ show_vm_table() {
 }
 
 show_enhanced_status() {
+  local summary line found
+  # Doctor's checks take longer than the table, so they start first.
+  [ "$(caller_role)" = user ] || exec {summary}< <("$SCRIPT_DIR/../utils/doctor.sh" --summary)
   show_vm_table
   # Users see only their own VMs and forwards; the host's network is an admin's view.
   if [ "$(caller_role)" != user ]; then
@@ -328,7 +332,12 @@ show_enhanced_status() {
   else
     ui_step skip "Port forwards" "none ($(ports_hint))"
   fi
-  [ "$(caller_role)" = user ] || "$SCRIPT_DIR/../utils/doctor.sh" --summary
+  if [ -n "${summary:-}" ]; then
+    # Doctor writes to a pipe here, so without colors.
+    line=$(cat <&"$summary")
+    found=${line%%  *}
+    [ -z "$line" ] || echo -e "${YELLOW}${found:0:1}${NC}${found:1}  ${DIM}${line#*  }${NC}"
+  fi
   echo ""
 }
 
