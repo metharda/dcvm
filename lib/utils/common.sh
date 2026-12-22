@@ -164,7 +164,7 @@ ui_bar() {
 ui_watch() {
   local _w_pid=$1 _w_tick=$2 _w_rc=0 _w_traps
   _w_traps=$(trap -p INT TERM)
-  trap 'ui_spin_clear; printf "\033[?25h" >&2; pkill -P "$_w_pid" 2>/dev/null; kill "$_w_pid" 2>/dev/null; exit 130' INT TERM
+  trap 'ui_spin_clear; printf "\033[?25h" >&2; pkill -P "$_w_pid" 2>/dev/null; kill "$_w_pid" 2>/dev/null; [ -z "${UI_INTERRUPTED:-}" ] || die interrupted "$UI_INTERRUPTED"; exit 130' INT TERM
   printf '\033[?25l' >&2
   while kill -0 "$_w_pid" 2>/dev/null; do
     "$_w_tick"
@@ -2825,8 +2825,18 @@ release_forward_ip() {
   fi
   mac=$(get_vm_mac "$vm")
   [ -n "$mac" ] || return 0
-  virsh net-update "$net" delete ip-dhcp-host "<host mac='${mac,,}'/>" --config >/dev/null 2>&1
-  virsh net-update "$net" delete ip-dhcp-host "<host mac='${mac,,}'/>" --live >/dev/null 2>&1
+  drop_dhcp_host "$mac" "$net"
+}
+
+# Each net-update makes libvirt rewrite the network's firewall rules, so only for an entry that is there.
+# Saved and live config separately: with both flags, an inactive network fails the whole update.
+drop_dhcp_host() {
+  local mac="${1,,}" net="${2:-${NETWORK_NAME:-datacenter-net}}" entry
+  entry="<host [^>]*mac=['\"]${mac}['\"]"
+  grep -qiE "$entry" <<<"$(virsh net-dumpxml --inactive -- "$net" 2>/dev/null)" &&
+    virsh net-update "$net" delete ip-dhcp-host "<host mac='$mac'/>" --config >/dev/null 2>&1
+  grep -qiE "$entry" <<<"$(virsh net-dumpxml -- "$net" 2>/dev/null)" &&
+    virsh net-update "$net" delete ip-dhcp-host "<host mac='$mac'/>" --live >/dev/null 2>&1
   return 0
 }
 
@@ -3319,27 +3329,52 @@ validate_disk_size() {
   return 0
 }
 
-stop_vm_gracefully() {
-  local vm_name="$1"
-  local timeout="${2:-60}"
+# libvirt answers a shutdown through the guest agent only once the guest is off: a late answer counts as sent.
+request_shutdown() {
+  local rc=0
+  timeout 5 virsh shutdown "$1" >/dev/null || rc=$?
+  [ "$rc" = 124 ] || return "$rc"
+}
 
-  if ! virsh list | grep -q " $vm_name .*running"; then
+# wait_shut_off <seconds> <vm>...: 0 all off, 1 not in time or not running, 130 when the caller went away.
+# A guest that is still booting drops the power button, so the request goes again every 5 s.
+wait_shut_off() {
+  local ticks=$(($1 * 2)) i vm left rc=0
+  shift
+  for ((i = 0; ; i++)); do
+    left=()
+    for vm in "$@"; do
+      case "$(get_vm_state "$vm")" in
+      "shut off") ;;
+      running)
+        left+=("$vm")
+        ((i == 0 || i % 10)) || virsh shutdown "$vm" --mode acpi >/dev/null 2>&1
+        ;;
+      "in shutdown") left+=("$vm") ;;
+      *) rc=1 ;;
+      esac
+    done
+    [ ${#left[@]} -gt 0 ] || return "$rc"
+    # The service makes it when a caller without a terminal goes away.
+    [ ! -e "${DCVM_CANCEL_FILE:-}" ] || return 130
+    [ "$i" -lt "$ticks" ] || return 1
+    set -- "${left[@]}"
+    sleep 0.5
+  done
+}
+
+# Sets STOPPED_HOW; 1 when the VM is still on.
+stop_vm_gracefully() {
+  local vm="$1" timeout="${2:-60}"
+  STOPPED_HOW="shut down"
+  [ "$(get_vm_state "$vm")" != "shut off" ] || return 0
+  # Without the cancel file: a caller that went away must not cut the guest's time short.
+  if request_shutdown "$vm" 2>/dev/null && DCVM_CANCEL_FILE="" wait_shut_off "$timeout" "$vm"; then
     return 0
   fi
-
-  virsh shutdown "$vm_name" >/dev/null 2>&1
-
-  local count=0
-  while [ $count -lt $timeout ]; do
-    if ! virsh list | grep -q " $vm_name .*running"; then
-      return 0
-    fi
-    sleep 2
-    count=$((count + 2))
-  done
-
-  virsh destroy "$vm_name" >/dev/null 2>&1
-  return 0
+  STOPPED_HOW="powered off (it did not shut down in ${timeout}s)"
+  virsh destroy "$vm" >/dev/null 2>&1
+  [ "$(get_vm_state "$vm")" = "shut off" ]
 }
 
 filter_lease_lines() {
@@ -3694,7 +3729,7 @@ export -f format_bytes create_dir_safe backup_file confirm_action
 export -f get_system_info get_host_info
 export -f check_port_connectivity check_port_forward libvirt_nft_rejects_forwards is_vm_in_network get_port_mappings_file read_port_mappings
 export -f check_vm_exists list_all_vms list_datacenter_vms get_host_ip check_ping require_confirmation
-export -f validate_memory_size validate_cpu_count validate_disk_size stop_vm_gracefully
+export -f validate_memory_size validate_cpu_count validate_disk_size stop_vm_gracefully request_shutdown wait_shut_off
 export -f detect_host_ip get_fix_lock_script_path
 export -f filter_lease_lines cleanup_dhcp_lease cleanup_dhcp_lease_unlocked
 export -f validate_ip_in_subnet interactive_prompt_static_ip_common

@@ -45,7 +45,7 @@ run_on_vms() {
       ui_step fail "$vm" "not started (base image, see above)"
       continue
     fi
-    if virsh "$action" "$vm" >/dev/null 2>&1; then
+    if { [ "$action" = shutdown ] && request_shutdown "$vm" 2>/dev/null; } || { [ "$action" != shutdown ] && virsh "$action" "$vm" >/dev/null 2>&1; }; then
       ui_step ok "$vm" "$label"
       ok=$((ok + 1))
       RUN_ON_VMS_OK+="$vm"$'\n'
@@ -58,21 +58,6 @@ run_on_vms() {
 }
 
 STOP_TIMEOUT=120
-
-# libvirt reports a guest that is handling the shutdown request as running: a start right after an unwaited stop would find it running.
-wait_shut_off() {
-  local vm="$1" i
-  for ((i = 0; ; i++)); do
-    case "$(get_vm_state "$vm")" in
-    "shut off") return 0 ;;
-    crashed | not-found) return 1 ;;
-    esac
-    # The service makes it when a caller without a terminal goes away.
-    [ ! -e "${DCVM_CANCEL_FILE:-}" ] || return 130
-    [ "$i" -lt "$2" ] || return 1
-    sleep 1
-  done
-}
 
 stop_failed() {
   local state
@@ -180,14 +165,17 @@ stop_vms() {
       return 0
     fi
     run_on_vms "Stopping VMs" shutdown "shutting down" "$vms" || rc=1
-    local vm w end=$((SECONDS + STOP_TIMEOUT)) stuck=0
+    local vm w=0 stuck=0
+    UI_INTERRUPTED="Stopped waiting; the VMs are still shutting down (dcvm list)"
+    # One wait for all: a VM still booting at the end of the list gets its request again too.
+    # shellcheck disable=SC2046 # one VM per word
+    [ -z "$RUN_ON_VMS_OK" ] || ui_run "Shutting down" wait_shut_off "$STOP_TIMEOUT" $(printf '%s\n' "$RUN_ON_VMS_OK") || w=$?
+    [ "$w" != 130 ] || die interrupted "$UI_INTERRUPTED"
     while read -r vm; do
       [ -n "$vm" ] || continue
-      w=0
-      ui_run "Shutting down" wait_shut_off "$vm" $((end > SECONDS ? end - SECONDS : 0)) || w=$?
-      [ "$w" != 130 ] || die interrupted "Stopped waiting; the VMs are still shutting down (dcvm list)"
-      [ "$w" = 0 ] || { ui_step fail "$vm" "$(stop_failed "$vm")" && stuck=$((stuck + 1)); }
+      [ "$(get_vm_state "$vm")" = "shut off" ] || { ui_step fail "$vm" "$(stop_failed "$vm")" && stuck=$((stuck + 1)); }
     done <<<"$RUN_ON_VMS_OK"
+    UI_INTERRUPTED=""
     [ "$stuck" = 0 ] || rc=1
     [ "$stuck" != 0 ] || [ -z "$RUN_ON_VMS_OK" ] || echo -e "  ${DIM}They are off.${NC}"
     echo ""
@@ -206,13 +194,15 @@ stop_vms() {
         return 1
       fi
     elif virsh list | grep -q " $target .*running"; then
-      if ! virsh shutdown "$target" >/dev/null; then
+      if ! request_shutdown "$target"; then
         print_error "Failed to stop VM '$target'"
         return 1
       fi
       local w=0
-      ui_run "Shutting down" wait_shut_off "$target" "$STOP_TIMEOUT" || w=$?
-      [ "$w" != 130 ] || die interrupted "Stopped waiting; $target is still shutting down (dcvm info $target)"
+      UI_INTERRUPTED="Stopped waiting; $target is still shutting down (dcvm info $target)"
+      ui_run "Shutting down" wait_shut_off "$STOP_TIMEOUT" "$target" || w=$?
+      [ "$w" != 130 ] || die interrupted "$UI_INTERRUPTED"
+      UI_INTERRUPTED=""
       if [ "$w" != 0 ]; then
         print_error "$target is $(stop_failed "$target")" failed
         return 1

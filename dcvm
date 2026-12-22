@@ -53,6 +53,7 @@ show_version() {
   if [ "${1:-}" = --json ]; then
     local list extensions=(
       agent-shell
+      delete-force
       dry-run
       egress
       relay
@@ -81,7 +82,7 @@ VMs:
   status                        The same, plus the network and port forwards
   start | stop | restart <vm>   One VM; --all for every dcvm VM; stop <vm> --force powers it off
   console [vm]                  Serial console of a VM; without a name, access hints
-  delete <vm> | --all           Delete a VM with its disk, leases and forwards (backups stay)
+  delete <vm> | --all [--force] Delete a VM with its disk, leases and forwards (backups stay)
   info <vm> [--json]            State, IP, login user, owner and readiness of one VM
   wait <vm> [--json]            Wait until SSH answers and first-boot setup has finished
   ssh | exec | cp               Use a VM over SSH with your key (dcvm ssh --help)

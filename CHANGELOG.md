@@ -15,6 +15,7 @@ history, so the commit or PR is listed for each release.
 ### Added
 
 - A website with recorded demos, measured comparisons and the docs: https://metharda.github.io/dcvm/
+- `dcvm delete --force` powers the VM off at once instead of giving it 10 seconds to shut down; `dcvm version --json` lists it as `delete-force`
 
 ### Changed
 
@@ -22,10 +23,16 @@ history, so the commit or PR is listed for each release.
 - New VMs get a fixed network port name (`dc` and a hash of their UUID); existing VMs get theirs at their next start
 - Routed traffic of all VMs now passes the host's own FORWARD rules (Docker's `DOCKER-USER`, ufw), as only shared VMs' traffic did before
 - `dcvm share`, `unshare` and `egress` exit 1 when nft refuses dcvm's table, instead of reporting success
+- `dcvm delete --all` asks every running VM to shut down first and waits once, instead of up to 10 seconds per VM
+- `dcvm delete` runs `net-update` only for a DHCP reservation that exists, as each one makes libvirt rewrite the network's firewall rules, and no longer sleeps 2 seconds before its last check
 - `dcvm doctor` reports VMs still on 1.0.0's filter, STP or link-local learning on dcvm's bridge, and VM ports dcvm's table doesn't list yet; it waits for libvirt's full filter, not its DHCP-only one, also for shared VMs
 
 ### Fixed
 
+- `dcvm stop` asks again every 5 seconds, so a VM still booting, which ignores the first request, shuts down within seconds instead of failing after 120; `stop --all` waits for all VMs at once (#270)
+- Ctrl-C while `dcvm stop` waits says the VMs are still shutting down, as it was meant to (#270)
+- `dcvm delete` of a paused VM, or one that would not power off, no longer leaves it running without a definition while its disk is removed; such a VM is now kept whole with an error
+- `dcvm delete` removes a VM that has a managed save image, which libvirt refused to undefine
 - A shared VM can answer a VM of another owner as soon as `dcvm wait` sees its address, and otherwise within 5 minutes, instead of only after the next filter change (#271)
 
 ### Security

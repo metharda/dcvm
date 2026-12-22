@@ -119,8 +119,21 @@ delete_single_vm() {
   local VM_IP="" SSH_PORT="" HTTP_PORT=""
 
   if virsh list | grep -q " $VM_NAME "; then
-    stop_vm_gracefully "$VM_NAME" 10
-    ui_step ok "Stopped" "shut down"
+    if [ "${FORCE:-false}" = true ]; then
+      STOPPED_HOW="powered off (--force)"
+      virsh destroy "$VM_NAME" >/dev/null 2>&1
+    elif [[ " ${ASKED_TO_STOP:-} " == *" $VM_NAME "* ]]; then
+      STOPPED_HOW="powered off (it did not shut down in 10s)"
+      virsh destroy "$VM_NAME" >/dev/null 2>&1
+    else
+      stop_vm_gracefully "$VM_NAME" 10
+    fi
+    # Undefining a VM that still runs only makes it transient, and its disk would go from under it.
+    if virsh list --name 2>/dev/null | grep -qxF -- "$VM_NAME"; then
+      print_error "$VM_NAME could not be stopped, so nothing was deleted"
+      return 1
+    fi
+    ui_step ok "Stopped" "$STOPPED_HOW"
   fi
 
   local port_file=$(get_port_mappings_file)
@@ -138,12 +151,7 @@ delete_single_vm() {
   if [ -n "$SSH_PORT" ]; then
     ui_step ok "Port forwards" "$SSH_PORT $SYM_ARROW 22, $HTTP_PORT $SYM_ARROW 80 removed"
   fi
-  if [ -n "$MAC_ADDRESS" ]; then
-    # Saved and live config separately: with both flags, an inactive network
-    # fails the whole update and the saved reservation stays.
-    virsh net-update "$NETWORK_NAME" delete ip-dhcp-host "<host mac='$MAC_ADDRESS'/>" --config >/dev/null 2>&1 || true
-    virsh net-update "$NETWORK_NAME" delete ip-dhcp-host "<host mac='$MAC_ADDRESS'/>" --live >/dev/null 2>&1 || true
-  fi
+  [ -z "$MAC_ADDRESS" ] || drop_dhcp_host "$MAC_ADDRESS" "$NETWORK_NAME"
   local dhcp_rc=0
   cleanup_dhcp_lease "$MAC_ADDRESS" "$VM_NAME" || dhcp_rc=$?
   case "$dhcp_rc" in
@@ -158,9 +166,9 @@ delete_single_vm() {
   [ "$prev_state" = deleting ] || registry_set "$VM_NAME" "state=deleting" "end_reason=$(end_reason)"
 
   # Not --remove-all-storage: an attached ISO may be a shared file of root's.
-  # --nvram: libvirt refuses to undefine a UEFI VM that keeps its variables.
+  # --nvram and --managed-save: libvirt refuses to undefine a VM that keeps UEFI variables or a saved state.
   local undefine_err
-  if undefine_err=$(virsh undefine "$VM_NAME" --nvram 2>&1) || undefine_err=$(virsh undefine "$VM_NAME" 2>&1); then
+  if undefine_err=$(virsh undefine "$VM_NAME" --nvram --managed-save 2>&1) || undefine_err=$(virsh undefine "$VM_NAME" 2>&1); then
     [ -n "$VM_DISK_PATH" ] && [ -f "$VM_DISK_PATH" ] && rm -f "$VM_DISK_PATH"
   else
     if [ "$had_record" = false ]; then
@@ -195,7 +203,6 @@ delete_single_vm() {
     audit_deleted "$VM_NAME"
     registry_remove "$VM_NAME"
   fi
-  sleep 2
   local leases dhcp_check
   leases=$(virsh net-dhcp-leases "$NETWORK_NAME" 2>/dev/null)
   dhcp_check=$(filter_lease_lines "$VM_NAME" 6 <<<"$leases")
@@ -249,6 +256,23 @@ delete_all_vms() {
   read -r -p "  Type $code to confirm: " confirm || no_input
   [ "$confirm" != "$code" ] && echo "  Cancelled." && return 130
 
+  # Every guest gets the request now, so they all shut down in one 10 s window instead of one after another.
+  ASKED_TO_STOP=""
+  if [ "${FORCE:-false}" != true ]; then
+    while read -r vm; do
+      { [ "$(registry_get "$vm" protected)" != 1 ] || ttl_ended "$vm"; } || continue
+      [ "$(get_vm_state "$vm")" = running ] || continue
+      lock_vm_name "$vm" 0 2>/dev/null || continue
+      # Held to the end, as a start in between would be powered off; a cleared VM_LOCK_FD keeps it open.
+      DCVM_VM_LOCKS+=" $vm" VM_LOCK_FD=""
+      request_shutdown "$vm" 2>/dev/null && ASKED_TO_STOP+=" $vm"
+    done <<<"$vms"
+    # shellcheck disable=SC2086 # one VM per word
+    UI_INTERRUPTED="Stopped waiting before anything was deleted; the VMs asked to shut down keep shutting down"
+    [ -z "$ASKED_TO_STOP" ] || ui_run "Shutting down" wait_shut_off 10 $ASKED_TO_STOP || :
+    UI_INTERRUPTED=""
+  fi
+
   while read -r vm <&3; do
     if ! (delete_single_vm "$vm"); then
       failed=$((failed + 1))
@@ -298,8 +322,13 @@ main() {
 dcvm delete - delete a VM with its disk, DHCP lease, port forwards and static IP
 
 Usage:
-  dcvm delete <vm> [--yes] [--json]   One VM, without asking; users without a terminal must add --yes
-  dcvm delete --all                   Every dcvm VM (asks twice; admins only)
+  dcvm delete <vm> [--yes] [--force] [--json]   One VM, without asking; users without a terminal must add --yes
+  dcvm delete --all [--force]                   Every dcvm VM (asks twice; admins only)
+
+The VM gets 10 seconds to shut down, then it is powered off. --force powers it
+off at once. A power-off loses what the VM has not written out yet: a file
+still open on the NFS share (/mnt/shared) can lose everything written to it.
+Files the VM closed before are kept.
 
 --json prints {"api":1,"name":...,"deleted":true} on stdout, and "deleted":false
 (exit 0) for a VM that does not exist (or is not yours), so a retry is safe.
@@ -309,16 +338,17 @@ EOF
   fi
   load_dcvm_config
   local args=() a
-  JSON=false
+  JSON=false FORCE=false
   for a in "$@"; do
     case "$a" in
     --yes | -y) ;;
     --json) JSON=true ;;
+    --force) FORCE=true ;;
     *) args+=("$a") ;;
     esac
   done
   if [ ${#args[@]} -ne 1 ] || [[ "${args[0]}" == -* && ("$JSON" = true || ("${args[0]}" != --all && "${args[0]}" != -a)) ]]; then
-    print_error "Usage: dcvm delete <vm> [--yes] [--json] | --all" invalid-argument
+    print_error "Usage: dcvm delete <vm> [--yes] [--force] [--json] | --all [--force]" invalid-argument
     exit "$(error_status invalid-argument)"
   fi
   [ "$JSON" = true ] && exec 3>&1 1>&2

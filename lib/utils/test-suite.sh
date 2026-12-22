@@ -2334,6 +2334,7 @@ test_delete_vm_exact_match() {
       virsh() {
         echo "virsh $*" >>"$t/calls"
         [ "$1" = net-dhcp-leases ] && grep -v ' VM1 ' "$t/virsh-leases"
+        [ "$1" = net-dumpxml ] && echo "<host mac='52:54:00:00:00:01' ip='10.10.10.11'/>"
         return 0
       }
       systemctl() { echo "systemctl $*" >>"$t/calls"; }
@@ -7990,7 +7991,7 @@ test_forward_ip_reservation() {
       virsh() {
         echo "virsh $*" >>"$t/calls"
         case "$1" in
-        net-dumpxml) cat "$t/net.xml" 2>/dev/null ;;
+        net-dumpxml) if [ "$2" = --inactive ]; then cat "$t/net.xml"; else cat "$t/live.xml"; fi 2>/dev/null ;;
         net-update) [ "$*" != "${FAIL:-}" ] ;;
         esac
       }
@@ -7998,8 +7999,7 @@ test_forward_ip_reservation() {
     ) 2>&1
   }
   res 'reserve_forward_ip web 10.10.10.5' >/dev/null && [ "$(cat "$t/calls")" = "$(printf '%s\n' "virsh net-dumpxml --inactive -- net" \
-    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --config" \
-    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --live" \
+    "virsh net-dumpxml --inactive -- net" "virsh net-dumpxml -- net" \
     "virsh net-update net add ip-dhcp-host $host --config" "virsh net-update net add ip-dhcp-host $host --live")" ] && r+="reserved "
   : >"$t/calls"
   printf "<network>\n  <ip>\n    <dhcp>\n      %s\n      <host mac='52:54:00:00:00:0b' ip='10.10.10.6'/>\n    </dhcp>\n  </ip>\n</network>\n" "$host" >"$t/net.xml"
@@ -8010,9 +8010,17 @@ test_forward_ip_reservation() {
   echo 'IP="10.10.10.5"' >"$t/config/network/web.conf"
   res 'reserve_forward_ip web 10.10.10.5 && release_forward_ip web' >/dev/null && [ ! -s "$t/calls" ] && r+="static-untouched "
   rm -f "$t/config/network/web.conf"
-  res 'release_forward_ip web' >/dev/null && [ "$(cat "$t/calls")" = "$(printf '%s\n' \
+  res 'release_forward_ip web' >/dev/null && ! grep -q net-update "$t/calls" && r+="no-entry-no-update "
+  : >"$t/calls"
+  echo "$host" >"$t/net.xml"
+  res 'release_forward_ip web' >/dev/null && [ "$(grep net-update "$t/calls")" = \
+    "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --config" ] && r+="saved-only "
+  : >"$t/calls"
+  cp "$t/net.xml" "$t/live.xml"
+  res 'release_forward_ip web' >/dev/null && [ "$(grep net-update "$t/calls")" = "$(printf '%s\n' \
     "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --config" \
     "virsh net-update net delete ip-dhcp-host <host mac='52:54:00:00:00:0a'/> --live")" ] && r+="released "
+  rm -f "$t/live.xml"
   printf "<network><ip><dhcp>\n<host mac='52:54:00:00:00:0b' ip='10.10.10.6'/>\n</dhcp></ip></network>\n" >"$t/net.xml"
   res 'ip_held_by_other_vm 10.10.10.6 web' >/dev/null && ! res 'ip_held_by_other_vm 10.10.10.6 db' >/dev/null &&
     ! res 'ip_held_by_other_vm 10.10.10.60 web' >/dev/null && r+="held "
@@ -8046,7 +8054,7 @@ test_forward_ip_reservation() {
     reserve_forwarded_ips 2>&1
   )
   [ "$(cat "$t/calls")" = "reserve web 10.10.10.5" ] && grep -q "taken's port forward leads to 10.10.10.8" <<<"$out" && r+="upgrade "
-  if [ "$r" = "reserved kept refused static-untouched released held no-forward-unreserved remove-releases upgrade " ]; then
+  if [ "$r" = "reserved kept refused static-untouched no-entry-no-update saved-only released held no-forward-unreserved remove-releases upgrade " ]; then
     log_test "PASS" "a forwarded VM's address is reserved in DHCP (not a --ip VM's, which has its own), no forward without it, released with the forwards; self-update reserves existing forwards; other VMs' reservations count as taken (#219)"
   else
     log_test "FAIL" "a forwarded VM's address is reserved in DHCP (not a --ip VM's, which has its own), no forward without it, released with the forwards; self-update reserves existing forwards; other VMs' reservations count as taken (#219)" "$r; $(tr '\n' '|' <"$t/calls" 2>/dev/null)"
@@ -12027,7 +12035,7 @@ test_completion_by_role() {
   )
   user=$(sed -n 1p <<<"$out")
   admin=$(sed -n 2p <<<"$out")
-  if [ "$user" = "|--yes --json|web --dry-run|--all --force|--all|web" ] && [ "$admin" = "web 52:54:00:aa:bb:cc --dry-run|--yes --json --all" ] &&
+  if [ "$user" = "|--yes --force --json|web --dry-run|--all --force|--all|web" ] && [ "$admin" = "web 52:54:00:aa:bb:cc --dry-run|--yes --force --json --all" ] &&
     [ "$(sed -n 3p <<<"$out" | tr ' ' '\n' | grep -cxE 'update|-v')" = 2 ]; then
     log_test "PASS" "completion offers dhcp lease MACs and delete --all only to root and admins, ports add/remove, network vnc, --all and the update/-v aliases (#244 #215)"
   else
@@ -13313,7 +13321,7 @@ dcvm_local_commands() {
 }
 
 test_extensions_complete() {
-  local t doc="$SCRIPT_DIR/../../docs/compatibility.md" ext listed routed local_cmds cmds e bad=""
+  local t doc="$SCRIPT_DIR/../../docs/compatibility.md" ext listed routed local_cmds cmds e f bad=""
   if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$doc" ]; then
     log_test "SKIP" "version --json extensions, docs/compatibility.md and the server agree (python3 or docs/ missing)"
     return
@@ -13330,8 +13338,12 @@ test_extensions_complete() {
     if grep -qx -- "$e" <<<"$routed"; then
       # A command a user runs through the socket must be one the server knows.
       grep -qx -- "$e" <<<"$local_cmds" || grep -qx -- "$e" <<<"$cmds" || bad+="$e is not in the server's COMMANDS; "
-    elif ! grep -q -- "--$e" "$SCRIPT_DIR/../server/dcvm-server.py" || ! NO_COLOR=1 bash "$SCRIPT_DIR/../../dcvm" help | grep -q -- "--$e"; then
-      bad+="$e is neither a command nor a flag of the server and dcvm help; "
+    else
+      # <command>-<flag> names a flag that one command gained.
+      f=$e
+      ! grep -qx -- "${e%%-*}" <<<"$routed" || f=${e#*-}
+      grep -q -- "--$f" "$SCRIPT_DIR/../server/dcvm-server.py" && NO_COLOR=1 bash "$SCRIPT_DIR/../../dcvm" help | grep -q -- "--$f" ||
+        bad+="$e is neither a command nor a flag of the server and dcvm help; "
     fi
   done
   grep -qx relay <<<"$cmds" || bad+="the server's COMMANDS were not read: $cmds"
@@ -13503,6 +13515,7 @@ test_bulk_start_stop_locks() {
     load_dcvm_config() { :; }
     flock() { command flock -n "${@: -1}"; }
     virsh() { echo "virsh $*" >>"$t/calls"; }
+    timeout() { shift && "$@"; }
     prepare_vm_disk() { :; }
     restart_vm() { echo "restart $1" >>"$t/calls"; }
     get_vm_state() { echo "shut off"; }
@@ -13542,6 +13555,7 @@ test_stop_waits_for_shut_off() {
     unset DCVM_CANCEL_FILE
     check_vm_exists() { :; }
     lock_or_skip() { :; }
+    timeout() { shift && "$@"; }
     vms_in_state() { printf 'web\ndb\n'; }
     virsh() {
       echo "virsh $*" >>"$t/calls"
@@ -13578,6 +13592,62 @@ test_stop_waits_for_shut_off() {
     log_test "PASS" "stop waits until the VM is shut off, fails pointing to --force when it is still running after the timeout, and 130 when cancelled"
   else
     log_test "FAIL" "stop waits until the VM is shut off, fails pointing to --force when it is still running after the timeout, and 130 when cancelled" "$r | $(tr '\n' '|' <<<"$out" | cut -c1-500)"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317 # stubs are called by stop_vms
+test_stop_resends_request() {
+  local t r out
+  t=$(mktemp -d)
+  r=$(
+    source "$SCRIPT_DIR/../core/vm-manager.sh" >/dev/null 2>&1
+    unset DCVM_CANCEL_FILE
+    check_vm_exists() { :; }
+    lock_or_skip() { :; }
+    timeout() { shift && "$@"; }
+    sleep() { echo tick >>"$t/ticks"; }
+    vms_in_state() { printf 'web\ndb\n'; }
+    virsh() {
+      echo "virsh $*" >>"$t/calls"
+      [ "$1" != list ] || printf ' 1    web    running\n'
+    }
+    # A guest still booting drops the first request, and is off only after the second.
+    get_vm_state() {
+      [ "$1" != "${PAUSED:-}" ] || { echo paused && return; }
+      [ "$(grep -c "^virsh shutdown $1" "$t/calls" 2>/dev/null)" -ge 2 ] && echo "shut off" || echo running
+    }
+    ticks() {
+      cat "$t/ticks" 2>/dev/null | grep -c .
+      rm -f "$t/ticks" "$t/calls"
+    }
+    (stop_vms web >/dev/null 2>&1) && grep -qx 'virsh shutdown web --mode acpi' "$t/calls" && [ "$(ticks)" = 11 ] && echo resent
+    # One wait for all VMs: the last one's second request comes as soon as the first one's.
+    (stop_vms --all >/dev/null 2>&1) && [ "$(grep -c -- '--mode acpi' "$t/calls")" = 2 ] && [ "$(ticks)" = 11 ] && echo all-at-once
+    out=$(PAUSED=db stop_vms --all 2>&1)
+    [ $? = 1 ] && grep -q 'db .*paused, not off; power it off: dcvm stop db --force' <<<"$out" && [ "$(ticks)" = 11 ] && echo paused-reported
+    PAUSED=web wait_shut_off 120 web
+    [ $? = 1 ] && [ "$(ticks)" = 0 ] && echo paused-at-once
+    # libvirt waits for the guest when its agent answers: a request that took over 5 s still went out.
+    timeout() { return 124; }
+    request_shutdown web && echo agent-late-ok
+    timeout() { return 1; }
+    ! request_shutdown web && echo refused
+  )
+  # Ctrl-C while ui_run waits: stop says the VM is still shutting down, with exit 130.
+  out=$(
+    bash -c 'source "$1/common.sh" >/dev/null 2>&1; UI_INTERRUPTED="Stopped waiting; web is still shutting down"; sleep 30 & ui_watch $! :' _ "$SCRIPT_DIR" 2>&1 &
+    p=$!
+    sleep 1
+    kill -TERM "$p"
+    wait "$p"
+    echo "rc=$?"
+  )
+  grep -q 'Stopped waiting; web is still shutting down' <<<"$out" && grep -qx 'rc=130' <<<"$out" && r+=$'\ninterrupt-told'
+  if [ "$(tr '\n' ' ' <<<"$r")" = "resent all-at-once paused-reported paused-at-once agent-late-ok refused interrupt-told " ]; then
+    log_test "PASS" "stop sends the shutdown request again every 5 s while it waits, as a booting guest drops it, for all VMs in one wait; a paused VM fails at once; a request libvirt answers late counts as sent; Ctrl-C says the VM is still shutting down (#270)"
+  else
+    log_test "FAIL" "stop sends the shutdown request again every 5 s while it waits, as a booting guest drops it, for all VMs in one wait; a paused VM fails at once; a request libvirt answers late counts as sent; Ctrl-C says the VM is still shutting down (#270)" "$(tr '\n' ' ' <<<"$r") | $out"
   fi
   rm -rf "$t"
 }
@@ -13717,6 +13787,112 @@ test_delete_locks_and_spares_creating() {
     log_test "PASS" "delete takes the VM's lock (busy, 75) unless the server or reaper holds it, and leaves a record still being created alone (#229)"
   else
     log_test "FAIL" "delete takes the VM's lock (busy, 75) unless the server or reaper holds it, and leaves a record still being created alone (#229)" "$r | $(tr '\n' ' ' <<<"$out")"
+  fi
+  rm -rf "$t"
+}
+
+# shellcheck disable=SC2317,SC2034 # stubs are called by delete-vm.sh
+test_delete_stop_and_force() {
+  if ! command -v flock >/dev/null 2>&1; then
+    log_test "SKIP" "delete stops the VM first, --force powers it off (flock not installed)"
+    return
+  fi
+  local t r="" out
+  t=$(mktemp -d)
+  mkdir -p "$t/st/run/locks" "$t/base/vms"
+  del() {
+    (
+      source "$SCRIPT_DIR/../core/delete-vm.sh" >/dev/null 2>&1
+      HOME="$t" DCVM_STATE_DIR="$t/st" DATACENTER_BASE="$t/base" NETWORK_NAME=net
+      unset DCVM_VM_LOCKS
+      flock() { command flock -n "${@: -1}"; }
+      timeout() { shift && "$@"; }
+      sleep() { echo "sleep $*" >>"$t/sleeps"; }
+      shuf() { echo 1234; }
+      st() { cat "$t/state-$1" 2>/dev/null || echo "shut off"; }
+      up() {
+        local v
+        for v in "$t"/state-*; do [ "$(cat "$v")" = "shut off" ] || echo "${v##*/state-}"; done
+      }
+      virsh() {
+        echo "virsh $*" >>"$t/calls"
+        case "$1" in
+        list) case "${2:-}" in --name) up ;; --all) ls "$t" | sed -n 's/^state-//p' ;; *) up | sed 's/.*/ 1    &    running/' ;; esac ;;
+        domstate) st "$2" ;;
+        shutdown) [ "$(st "$2")" != running ] || [ ! -e "$t/obey-$2" ] || echo "shut off" >"$t/state-$2" ;;
+        destroy) [ -e "$t/stuck-$2" ] || echo "shut off" >"$t/state-$2" ;;
+        undefine) : >"$t/gone-$2" ;;
+        esac
+        return 0
+      }
+      check_vm_exists() { [ ! -e "$t/gone-$1" ]; }
+      list_datacenter_vm_names() { ls "$t" | sed -n 's/^state-//p'; }
+      list_datacenter_vms() { :; }
+      is_vm_in_network() { :; }
+      get_vm_mac() { :; }
+      get_vm_disk_path() { echo "$t/disk-$1"; }
+      get_vm_ip_trusted() { return 1; }
+      cleanup_dhcp_lease() { return 1; }
+      get_port_mappings_file() { echo "$t/pm"; }
+      drop_port_mapping() { :; }
+      save_iptables_rules() { :; }
+      eval "$1"
+    ) 2>&1
+  }
+  vm() { echo "$2" >"$t/state-$1" && : >"$t/disk-$1"; }
+  reset() { rm -f "$t"/state-* "$t"/disk-* "$t"/gone-* "$t"/obey-* "$t"/stuck-* "$t/calls" "$t/sleeps"; }
+  vm web running
+  out=$(del 'FORCE=true delete_single_vm web')
+  grep -qx 'virsh destroy web' "$t/calls" && ! grep -q 'virsh shutdown' "$t/calls" && grep -q 'powered off (--force)' <<<"$out" &&
+    [ ! -e "$t/disk-web" ] && r+="force "
+  reset
+  vm web running
+  out=$(del 'delete_single_vm web')
+  [ "$(grep -c '^virsh shutdown web' "$t/calls")" = 3 ] && grep -qx 'virsh shutdown web --mode acpi' "$t/calls" &&
+    grep -n 'virsh shutdown\|virsh destroy' "$t/calls" | tail -1 | grep -q 'destroy web' &&
+    grep -q 'powered off (it did not shut down in 10s)' <<<"$out" && r+="graceful-then-off "
+  grep -qx 'virsh undefine web --nvram --managed-save' "$t/calls" && ! grep -qx 'sleep 2' "$t/sleeps" && r+="managed-save-no-sleep "
+  reset
+  vm web running
+  : >"$t/obey-web"
+  out=$(del 'delete_single_vm web')
+  ! grep -q 'virsh destroy' "$t/calls" && grep -q 'Stopped.*shut down' <<<"$out" && r+="shut-down "
+  reset
+  vm web paused
+  del 'delete_single_vm web' >/dev/null
+  grep -n 'virsh destroy web\|virsh undefine web' "$t/calls" | cut -d' ' -f2 | tr '\n' ' ' | grep -qx 'destroy undefine ' && r+="paused "
+  reset
+  vm web running
+  : >"$t/stuck-web"
+  out=$(del 'delete_single_vm web; echo "rc=$?"')
+  ! grep -q 'virsh undefine' "$t/calls" && [ -e "$t/disk-web" ] && grep -q 'web could not be stopped, so nothing was deleted' <<<"$out" &&
+    grep -qx 'rc=1' <<<"$out" && r+="stuck-kept "
+  reset
+  vm a running
+  vm b running
+  vm k running
+  vm p running
+  vm off "shut off"
+  : >"$t/obey-a"
+  (DCVM_STATE_DIR="$t/st" registry_set p owner_uid=0 protected=1 state=ready)
+  exec {held}>>"$t/st/run/locks/vm-k"
+  command flock -n "$held"
+  out=$(printf 'yes\n1234\n' | del 'FORCE=false delete_all_vms')
+  exec {held}>&-
+  local first
+  first=$(grep -n '^virsh undefine' "$t/calls" | head -1 | cut -d: -f1)
+  [ -n "$first" ] && head -n "$first" "$t/calls" | grep -qx 'virsh shutdown a' && head -n "$first" "$t/calls" | grep -qx 'virsh shutdown b' &&
+    ! tail -n "+$first" "$t/calls" | grep -q 'virsh shutdown [ab]' && tail -n "+$first" "$t/calls" | grep -qx 'virsh destroy b' && r+="all-asked-first "
+  ! grep -q 'virsh shutdown p' "$t/calls" && ! grep -q 'virsh \(shutdown\|destroy\|undefine\) k' "$t/calls" && [ -e "$t/disk-p" ] && [ -e "$t/disk-k" ] &&
+    [ ! -e "$t/disk-a" ] && [ ! -e "$t/disk-b" ] && [ ! -e "$t/disk-off" ] && r+="protected-and-busy-skipped "
+  reset
+  vm a running
+  printf 'yes\n1234\n' | del 'FORCE=true delete_all_vms' >/dev/null
+  ! grep -q 'virsh shutdown' "$t/calls" && grep -qx 'virsh destroy a' "$t/calls" && r+="all-force "
+  if [ "$r" = "force graceful-then-off managed-save-no-sleep shut-down paused stuck-kept all-asked-first protected-and-busy-skipped all-force " ]; then
+    log_test "PASS" "delete asks the guest for 10s (again every 5s), then powers it off; --force powers off at once; a paused VM is destroyed before undefine and one still on is kept with its disk; --all asks every guest first, skipping protected and busy ones (#270)"
+  else
+    log_test "FAIL" "delete asks the guest for 10s (again every 5s), then powers it off; --force powers off at once; a paused VM is destroyed before undefine and one still on is kept with its disk; --all asks every guest first, skipping protected and busy ones (#270)" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-400)"
   fi
   rm -rf "$t"
 }
@@ -13877,10 +14053,10 @@ def reaping(name):
     return fd
 s.lock = reaping
 print("reaped", run(["backup", "restore", "reaped", "--yes"]))
-try:
-    s.decide_user(user(), ["delete", "fresh", "--force", "--yes"])
-except s.Denied as e:
-    print("delete-option", e.code, str(e).startswith("unknown option for delete: --force"))
+vm("guard", protected="1")
+print("delete-force", du(["delete", "fresh", "--force"]), " ".join(s.decide_user(dict(user(), origin="agent"), ["delete", "fresh", "--force", "--yes", "--json"])),
+      du(["delete", "fresh", "--force"], origin="terminal"), du(["delete", "fresh", "--force", "--yes"], uid=5151), du(["delete", "guard", "--force", "--yes"]),
+      du(["delete", "--all", "--force"], origin="terminal"), du(["delete", "fresh", "-f", "--yes"]))
 s.lock = real_lock
 print("admin-first", du(["create", "-c", "0", "a1x,b2x"]), du(["create-iso", "--iso", "fd:9", "a1x,b2x"]), du(["fix-lock", "--all", "--json"]),
       du(["backup", "delete", "--all", "--json"]), du(["create", "-k", "nginx,curl", "web"]))
@@ -13920,10 +14096,10 @@ os.close(r)
 print("absent", absent(w), absent(os.open("/dev/full", os.O_WRONLY)), absent(null))
 PY
   )
-  if [ "$out" = $'expired denied denied denied denied allowed allowed allowed allowed\nrestore-yes invalid-argument:True allowed allowed not-found:False allowed\nrace (\'allowed\', True) (\'exists\', False) (\'allowed\', True)\nreaped busy\ndelete-option invalid-argument True\nadmin-first denied:False denied:False denied:False denied:False allowed\ncolour plain plain colour\nerror-field True\nlost-output 141 0 1\nabsent 141 1 0' ]; then
-    log_test "PASS" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)"
+  if [ "$out" = $'expired denied denied denied denied allowed allowed allowed allowed\nrestore-yes invalid-argument:True allowed allowed not-found:False allowed\nrace (\'allowed\', True) (\'exists\', False) (\'allowed\', True)\nreaped busy\ndelete-force invalid-argument:True delete fresh --force --json allowed not-found:False denied:False denied:False invalid-argument:True\nadmin-first denied:False denied:False denied:False denied:False allowed\ncolour plain plain colour\nerror-field True\nlost-output 141 0 1\nabsent 141 1 0' ]; then
+    log_test "PASS" "server: an expired VM takes only ttl, delete and info; in-place restore and delete without a terminal need --yes, which delete --force does not stand in for; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)"
   else
-    log_test "FAIL" "server: an expired VM takes only ttl, delete and info; in-place restore without a terminal needs --yes; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)" "$(tr '\n' '|' <<<"$out" | cut -c1-600)"
+    log_test "FAIL" "server: an expired VM takes only ttl, delete and info; in-place restore and delete without a terminal need --yes, which delete --force does not stand in for; a create that lost the race to the owner's same create is a retry; admin-only forms are refused first; refusals honour NO_COLOR/TERM=dumb and carry no control characters; lost output is not success (#206 #215 #243)" "$(tr '\n' '|' <<<"$out" | cut -c1-600)"
   fi
   rm -rf "$t"
 }
@@ -14476,10 +14652,12 @@ test_common_functions() {
   test_vm_name_not_virsh_id
   test_bulk_start_stop_locks
   test_stop_waits_for_shut_off
+  test_stop_resends_request
   test_libvirt_down_is_not_missing
   test_spec_secret_long_keys
   test_create_root_env_secrets
   test_delete_locks_and_spares_creating
+  test_delete_stop_and_force
   test_busy_and_protected_statuses
   test_server_numbers_and_restore_target
   test_idempotent_socket

@@ -174,7 +174,7 @@ _dcvm_completion() {
   delete | start | stop | restart | console)
     if [[ "$cur" == -* ]]; then
       case "$cmd" in
-      delete) COMPREPLY=($(compgen -W "--yes --json $(_dcvm_admin && echo --all)" -- "$cur")) ;;
+      delete) COMPREPLY=($(compgen -W "--yes --force --json $(_dcvm_admin && echo --all)" -- "$cur")) ;;
       start | restart) COMPREPLY=($(compgen -W "--all" -- "$cur")) ;;
       stop) COMPREPLY=($(compgen -W "--all --force" -- "$cur")) ;;
       esac
