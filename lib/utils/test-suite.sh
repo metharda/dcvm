@@ -1299,6 +1299,73 @@ test_backup_short_downtime() {
   rm -rf "$t"
 }
 
+# shellcheck disable=SC2317,SC2034 # stubs are called by backup.sh
+test_restore_single_unpack() {
+  local t r="" out ts=20260101_120000 big
+  t=$(mktemp -d)
+  mkdir -p "$t/backups/vm1-$ts" "$t/vms/vm1" "$t/bin" "$t/junk"
+  head -c 300000 /dev/urandom >"$t/rand"
+  gzip -c "$t/rand" >"$t/rand.gz"
+  : | gzip -c >"$t/empty.gz"
+  head -c 2000000 /dev/zero | gzip -c >"$t/zeros.gz"
+  # A trailer that claims less than the packed data could ever give.
+  cp "$t/rand.gz" "$t/lies.gz"
+  printf '\001\000\000\000' | dd of="$t/lies.gz" bs=1 seek=$(($(stat -c %s "$t/lies.gz") - 4)) conv=notrunc 2>/dev/null
+  head -c 100000 "$t/rand.gz" >"$t/cut.gz"
+  out=$(
+    load_backup_sh_for_test "$t"
+    echo "$(gz_min_size "$t/rand.gz") $(gz_min_size "$t/empty.gz") $(gz_min_size "$t/zeros.gz") $(gz_min_size "$t/lies.gz")"
+    command -v pigz >/dev/null && pigz -c "$t/rand" >"$t/p.gz" && [ "$(gz_min_size "$t/p.gz")" = 300000 ] && echo pigz-ok
+  )
+  [ "$(sed -n 1p <<<"$out")" = "300000 0 2000000 4294967297" ] && r+="min-size "
+  printf '#!/bin/sh\necho gunzip >>"%s/runs"\nexec "%s" "$@"\n' "$t" "$(command -v gunzip)" >"$t/bin/gunzip"
+  chmod +x "$t/bin/gunzip"
+  out=$(
+    PATH="$t/bin:$PATH"
+    load_backup_sh_for_test "$t"
+    FREE=$((1 << 30))
+    free_bytes() { echo "$FREE"; }
+    unpack_disk "$t/rand.gz" "$t/junk/a" >/dev/null 2>&1 && cmp -s "$t/rand" "$t/junk/a" && echo "ok runs=$(grep -c . "$t/runs")"
+    FREE=$((SPACE_MARGIN + 300000))
+    grep -q 'Free space' <<<"$(unpack_disk "$t/rand.gz" "$t/junk/b" 2>&1)" && [ ! -e "$t/junk/b" ] && echo short-refused
+    FREE=$((SPACE_MARGIN + 300100))
+    grep -q 'Free space' <<<"$(unpack_disk "$t/zeros.gz" "$t/junk/z" 2>&1)" && [ ! -e "$t/junk/z" ] && echo cap-stops
+    FREE=$((1 << 30))
+    grep -q 'Compressed backup file is corrupted' <<<"$(unpack_disk "$t/cut.gz" "$t/junk/c" 2>&1)" && [ ! -e "$t/junk/c" ] && echo corrupt
+  )
+  [ "$(tr '\n' ' ' <<<"$out")" = "ok runs=1 short-refused cap-stops corrupt " ] && r+="unpack "
+  gzip -c "$t/rand" >"$t/backups/vm1-$ts/vm1-disk-$ts.qcow2.gz"
+  printf "<domain type='kvm'>\n  <name>vm1</name>\n  <devices>\n    <disk type='file' device='disk'>\n      <source file='%s/vms/vm1/vm1-disk.qcow2'/>\n    </disk>\n  </devices>\n</domain>\n" "$t" >"$t/backups/vm1-$ts/vm1-config-$ts.xml"
+  echo original >"$t/vms/vm1/vm1-disk.qcow2"
+  printf '#!/bin/sh\necho fix-lock >>"%s/calls"\n' "$t" >"$t/fix-lock"
+  chmod +x "$t/fix-lock"
+  run_restore() {
+    (
+      load_backup_sh_for_test "$t"
+      stub_backup_tools "$t"
+      FIX_LOCK_SCRIPT="$t/fix-lock"
+      sleep() { echo "sleep $*" >>"$t/calls"; }
+      eval "${1:-}"
+      restore_vm vm1 "$ts" true 2>&1
+      echo "rc=$?"
+    ) >"$t/out"
+  }
+  printf ' 1    vm1    running\n' >"$t/list"
+  echo running >"$t/state"
+  run_restore
+  grep -qx 'rc=0' "$t/out" && cmp -s "$t/rand" "$t/vms/vm1/vm1-disk.qcow2" && ! grep -q '^fix-lock\|^sleep [35]$' "$t/calls" &&
+    ! grep -q 'lsof' "$t/out" && [ -z "$(find "$t/backups" -name '.restore-*')" ] && r+="no-sleeps "
+  : >"$t/calls"
+  run_restore 'RESTORE_JUNK=("$t/imported") && mkdir "$t/imported" && unpack_disk() { : >"$2" && exit 143; }'
+  [ -z "$(find "$t/backups" -name '.restore-*')" ] && [ ! -e "$t/imported" ] && r+="term-cleans "
+  if [ "$r" = "min-size unpack no-sleeps term-cleans " ]; then
+    log_test "PASS" "restore unpacks a backup once, capped at the free space (gzip trailer as lower bound), says corrupted for a cut archive, has no fixed sleeps or fix-lock run, and an interrupted unpack leaves no staged disk or imported backup"
+  else
+    log_test "FAIL" "restore unpacks a backup once, capped at the free space (gzip trailer as lower bound), says corrupted for a cut archive, has no fixed sleeps or fix-lock run, and an interrupted unpack leaves no staged disk or imported backup" "$r | $(tr '\n' ' ' <<<"$out" | cut -c1-300) | $(tail -3 "$t/out" | tr '\n' ' ')"
+  fi
+  rm -rf "$t"
+}
+
 # shellcheck disable=SC2317 # stubs
 test_backup_export_selectors() {
   local t ts=20260101_120000 sel r=""
@@ -14801,6 +14868,7 @@ test_common_functions() {
   test_backup_export_selectors
   test_backup_create_streams_disk
   test_backup_short_downtime
+  test_restore_single_unpack
   test_backup_export_recompress
   test_backup_builds_kept
   test_backup_ssh_setup_ip_wait

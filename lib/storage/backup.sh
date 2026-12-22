@@ -29,6 +29,8 @@ COPY_MARGIN=$((1 << 30))
 # Globals, as the EXIT trap may run after backup_vm's locals are gone.
 BACKUP_TMP=""
 BACKUP_RESUME=""
+# What an interrupted restore or import leaves; removed by their EXIT trap.
+RESTORE_JUNK=()
 COMPRESSION_ENABLED=true
 ASSUME_YES=false
 
@@ -901,13 +903,16 @@ import_backup() {
 
   rm -rf "$workdir"
   # restore_vm exits when a prompt gets no answer (no terminal); the imported backup goes with it.
-  trap "rm -rf $(printf %q "$backup_folder")" EXIT
+  RESTORE_JUNK=("$backup_folder")
+  trap 'rm -rf -- "${RESTORE_JUNK[@]}"' EXIT
   ui_step ok "Imported" "backup $(pretty_ts "$date_part") into $backup_folder"
 
   local rc=0
   IMPORT_STATIC_IP=$static_ip restore_vm "$vm_target" "$date_part" "$ASSUME_YES" "from_import" || rc=$?
+  [ "$rc" != 0 ] || RESTORE_JUNK=()
+  rm -rf -- "${RESTORE_JUNK[@]}"
+  RESTORE_JUNK=()
   trap - EXIT
-  [ "$rc" = 0 ] || rm -rf "$backup_folder"
   return "$rc"
 }
 
@@ -1309,28 +1314,55 @@ restore_disk_base() {
   return 0
 }
 
+# Kept free on the backup disk by an unpack, as running VMs write there too.
+SPACE_MARGIN=$((256 << 20))
+
+# The least a gzip archive unpacks to: its trailer holds the size modulo 4 GiB, and deflate never grows data by more than 1%.
+gz_min_size() {
+  local gz n
+  gz=$(file_bytes "$1") n=$(tail -c 4 -- "$1" 2>/dev/null | od -An -tu4 --endian=little | tr -d ' ')
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  while [ "$n" -lt $((gz - gz / 100 - 1024)) ]; do n=$((n + 4294967296)); done
+  echo "$n"
+}
+
+# Unpacks <src.gz> to <dst> in one pass, which also tests the archive; stops at the free space, so a lying archive can't fill the disk.
+unpack_disk() {
+  local src="$1" dst="$2" need cap bad=false
+  need=$(gz_min_size "$src") cap=$(($(free_bytes "${dst%/*}") - SPACE_MARGIN))
+  if [ "$cap" -gt "$need" ]; then
+    ui_run "Unpacking disk" bash -c 'set -o pipefail; gunzip -c -- "$1" | head -c "$2" >"$3"' _ "$src" "$cap" "$dst" && return 0
+    [ "$(file_bytes "$dst")" -lt "$cap" ] && ! grep -q 'No space left' "$UI_RUN_LOG" && bad=true
+  # A cut archive ends in random bytes, which can claim up to 4 GiB: only a test tells it from one that is too large.
+  elif ! ui_run "Testing archive" gzip -t -- "$src"; then
+    bad=true
+  fi
+  rm -f "$dst"
+  if [ "$bad" = true ]; then
+    print_error "Compressed backup file is corrupted: $src"
+    return 1
+  fi
+  ui_step fail "Free space" "$(format_bytes "$(free_bytes "${dst%/*}")") free in ${dst%/*}; the unpacked disk needs at least $(format_bytes "$((need + SPACE_MARGIN))")"
+  return 1
+}
+
 stage_backup_disk() {
   local disk="$1" staged="$2" record="$3" need
   rm -f "$staged"
-  need=$(file_bytes "$disk")
-  # One pass both tests the archive and gives the unpacked size.
-  if [[ "$disk" == *.gz ]] && ! need=$(set -o pipefail && gunzip -c "$disk" 2>/dev/null | wc -c); then
-    print_error "Compressed backup file is corrupted: $disk"
-    return 1
-  fi
-  if [ "$(free_bytes "${staged%/*}")" -lt "$need" ]; then
-    ui_step fail "Free space" "$(format_bytes "$(free_bytes "${staged%/*}")") free in ${staged%/*}; the unpacked disk needs $(format_bytes "$need")"
-    return 1
-  fi
   if [[ "$disk" == *.gz ]]; then
-    ui_run "Unpacking disk" sh -c 'gunzip -c "$1" >"$2"' _ "$disk" "$staged"
+    unpack_disk "$disk" "$staged" || return 1
   else
-    ui_run "Copying disk" cp --sparse=always "$disk" "$staged"
-  fi || {
-    rm -f "$staged"
-    print_error "Could not unpack the backup disk"
-    return 1
-  }
+    need=$(file_bytes "$disk")
+    if [ "$(free_bytes "${staged%/*}")" -lt "$need" ]; then
+      ui_step fail "Free space" "$(format_bytes "$(free_bytes "${staged%/*}")") free in ${staged%/*}; the disk needs $(format_bytes "$need")"
+      return 1
+    fi
+    if ! ui_run "Copying disk" cp --sparse=always "$disk" "$staged"; then
+      rm -f "$staged"
+      print_error "Could not copy the backup disk"
+      return 1
+    fi
+  fi
   ui_step ok "Unpacked disk" "$(get_file_size "$staged") in ${UI_RUN_SECS}s"
   if ! check_disk_image "$staged"; then
     rm -f "$staged"
@@ -1457,6 +1489,9 @@ restore_vm() {
     fi
   fi
 
+  # An EXIT trap, as ui_run's own INT and TERM traps exit without returning here.
+  RESTORE_JUNK+=("$staged")
+  trap 'rm -rf -- "${RESTORE_JUNK[@]}"' EXIT
   stage_backup_disk "$disk_backup" "$staged" "$(dirname "$disk_backup")/base" || return 1
 
   local vm_dir="$DATACENTER_BASE/vms/$vm_name"
@@ -1491,6 +1526,7 @@ restore_vm() {
   print_info "Restoring VM configuration..."
 
   local temp_config=$(mktemp)
+  RESTORE_JUNK+=("$temp_config")
 
   if ! cp "$config_backup" "$temp_config"; then
     print_error "Failed to prepare temporary config file"
@@ -1548,13 +1584,11 @@ restore_vm() {
     vm_state=$(get_vm_state "$vm_name")
     if [ "$vm_state" = "running" ]; then
       print_info "Stopping existing VM..."
-      virsh shutdown "$vm_name" >/dev/null 2>&1
-
-      if ui_run "Stopping VM" wait_for_vm_state "$vm_name" "shut off" "$SHUTDOWN_TIMEOUT"; then
+      # Graceful: a failed restore puts this disk back, and a power-off loses files still open on the share.
+      if request_shutdown "$vm_name" 2>/dev/null && DCVM_CANCEL_FILE="" ui_run "Stopping VM" wait_shut_off "$SHUTDOWN_TIMEOUT" "$vm_name"; then
         ui_step ok "Stopped VM" "cleanly in ${UI_RUN_SECS}s"
       else
         virsh destroy "$vm_name" >/dev/null 2>&1
-        sleep 5
         ui_step warn "Stopped VM" "forced after ${SHUTDOWN_TIMEOUT}s"
       fi
     elif [ "$vm_state" != "shut off" ]; then
@@ -1571,20 +1605,10 @@ restore_vm() {
     print_info "Removing existing VM definition (keeping storage)..."
     # Keep a UEFI VM's variables: a rollback redefines it with the same NVRAM file.
     virsh undefine "$vm_name" --keep-nvram >/dev/null 2>&1 || virsh undefine "$vm_name" >/dev/null 2>&1 || true
-
-    print_info "Running fix-lock.sh for comprehensive cleanup..."
-    if [ -x "$FIX_LOCK_SCRIPT" ]; then
-      "$FIX_LOCK_SCRIPT" "$vm_name" >/dev/null 2>&1 || true
-    else
-      print_warning "fix-lock.sh not found, doing basic cleanup..."
-      virsh destroy "$vm_name" >/dev/null 2>&1 || true
-      sleep 2
-    fi
   fi
 
   if [ -f "$vm_disk_path" ]; then
     print_info "Setting the existing disk aside until the restored VM is defined..."
-    lsof "$vm_disk_path" 2>/dev/null && sleep 3
     prev_disk="$vm_disk_path.pre-restore"
     mv -f "$vm_disk_path" "$prev_disk" || {
       print_error "Failed to move the existing disk file aside: $vm_disk_path"
@@ -1742,12 +1766,6 @@ restore_vm() {
     print_error "VM restore completed but VM not found in libvirt"
     return 1
   fi
-
-  print_info "Waiting for libvirt to register the restored VM..."
-  sleep 3
-
-  print_info "Performing post-restore verification and cleanup..."
-  sleep 3
 
   print_info "Checking for other VMs referencing the restored disk..."
   conflicting_vms=$(virsh list --all --name 2>/dev/null | grep -v "^$" | while read -r other; do
