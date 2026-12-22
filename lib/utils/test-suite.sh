@@ -1349,6 +1349,26 @@ test_backup_ssh_setup_ip_wait() {
   else
     log_test "FAIL" "ssh_setup_vm (polls get_vm_ip)" "n=$(cat "$t/n" 2>/dev/null)"
   fi
+  (
+    load_backup_sh_for_test "$t"
+    HOME="$t"
+    # shellcheck disable=SC2317
+    sleep() { echo "sleep $*" >>"$t/sleeps" && SECONDS=$((SECONDS + ${1:-1} + 120)); }
+    # shellcheck disable=SC2317
+    virsh() { echo "virsh $*" >>"$t/sleeps"; }
+    # shellcheck disable=SC2317
+    check_vm_exists() { return 0; }
+    # shellcheck disable=SC2317
+    get_vm_state() { echo "shut off"; }
+    # shellcheck disable=SC2317
+    get_vm_ip_trusted() { return 1; }
+    ssh_setup_vm vm1 <<<"debian"
+  ) >/dev/null 2>&1
+  if grep -qx 'virsh start vm1' "$t/sleeps" && ! grep -qx 'sleep 30' "$t/sleeps"; then
+    log_test "PASS" "ssh_setup_vm starts a stopped VM and waits for its address, without a fixed 30s sleep first"
+  else
+    log_test "FAIL" "ssh_setup_vm starts a stopped VM and waits for its address, without a fixed 30s sleep first" "$(tr '\n' ';' <"$t/sleeps" 2>/dev/null)"
+  fi
   rm -rf "$t"
 }
 
@@ -4924,11 +4944,24 @@ test_services_hardening() {
   if grep -q '^TriggerLimitIntervalSec=0' <<<"$units" && grep -q "TriggerLimitIntervalSec=0' /etc/systemd/system/dcvm.socket" <<<"$units" &&
     grep -q 'create 0640 root root' <<<"$units" && grep -q '/etc/logrotate.d/dcvm' <<<"$DCVM_UNITS" &&
     grep -q '^After=libvirtd.service virtqemud.service virtnetworkd.service virtnwfilterd.service nftables.service ' <<<"$units" &&
-    grep -q '^TimeoutStartSec=30min$' <<<"$units" && grep -qF "grep -qs '^TimeoutStartSec=' /etc/systemd/system/dcvm-boot.service" <<<"$units"; then
-    log_test "PASS" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated; dcvm-boot.service runs after nftables.service and every libvirt daemon, gives up after 30 minutes, and self-update rewrites an older one (#208)"
+    grep -q '^TimeoutStartSec=30min$' <<<"$units" && grep -qF "grep -qs '^TimeoutStartSec=' /etc/systemd/system/dcvm-boot.service" <<<"$units" &&
+    collect_mode_ok; then
+    log_test "PASS" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated; dcvm-boot.service runs after nftables.service and every libvirt daemon, gives up after 30 minutes, and self-update rewrites an older one; dcvm@.service sets CollectMode in [Unit], and a 1.0.0 unit with it under [Service] is rewritten (#208 #252)"
   else
-    log_test "FAIL" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated; dcvm-boot.service runs after nftables.service and every libvirt daemon, gives up after 30 minutes, and self-update rewrites an older one (#208)"
+    log_test "FAIL" "dcvm.socket has no trigger limit (doctor --fix upgrades it); the audit log is rotated; dcvm-boot.service runs after nftables.service and every libvirt daemon, gives up after 30 minutes, and self-update rewrites an older one; dcvm@.service sets CollectMode in [Unit], and a 1.0.0 unit with it under [Service] is rewritten (#208 #252)"
   fi
+}
+
+# The unit dcvm writes passes dcvm_services_ok's CollectMode check, and 1.0.0's does not.
+collect_mode_ok() {
+  local t check rc=1
+  t=$(mktemp -d)
+  sed -n "/cat >\/etc\/systemd\/system\/dcvm@.service <<'EOF'/,/^EOF$/p" "$SCRIPT_DIR/common.sh" | sed '1d;$d' >"$t/new"
+  printf '[Unit]\nDescription=dcvm request\nAfter=libvirtd.service\n\n[Service]\nExecStart=x\nCollectMode=inactive-or-failed\n' >"$t/old"
+  check=$(sed -n '/^dcvm_services_ok()/,/^}/p' "$SCRIPT_DIR/common.sh" | grep -F "'^CollectMode='" | sed 's/ *&& *$//; s|/etc/systemd/system/dcvm@.service|"$1"|')
+  [ -n "$check" ] && eval "probe() { $check; }" && probe "$t/new" && ! probe "$t/old" && rc=0
+  rm -rf "$t"
+  return "$rc"
 }
 
 test_storage_check_units() {
@@ -8652,15 +8685,21 @@ $(sed -n '/^  if use_iptables_backend "$DCVM_NWFILTER_CONF" keep; then$/,/^  fi$
     wait_for_libvirt 0 || echo gave-up
     install_isolation_packages
     setup_vm_isolation || echo not-set-up
+    rm -f "$t/n"
+    echo 3 >"$t/fails"
+    wait_for_libvirt 300 2>&1 >/dev/null | sed 's/^/told: /'
+    rm -f "$t/n"
+    wait_for_libvirt 30 2>&1 >/dev/null | sed 's/^/told: /'
   )
+  [ "$(grep '^told: ' <<<"$out" | sed 's/^told: [^ ]* //')" = "Waiting up to 5 minutes for libvirt to answer"$'\n'"Waiting up to 30 seconds for libvirt to answer" ] && r+="told-once "
   [ "$(tr '\n' ' ' <"$t/calls")" = "systemctl try-restart libvirtd virtnwfilterd define refresh " ] && r+="waited "
   grep -qx set-up <<<"$out" && grep -qx gave-up <<<"$out" && grep -qx not-set-up <<<"$out" && r+="status "
   grep -q "libvirt is not answering, so the VMs' network filters were not set up" <<<"$out" && ! grep -q 'Installing\|needs libvirt-daemon-config-nwfilter' <<<"$out" && r+="no-package-blamed "
   sed -n '/^start_libvirtd()/,/^}/p' "$SCRIPT_DIR/../installation/install-dcvm.sh" | tail -2 | head -1 | grep -q '^  wait_for_libvirt 300 || print_status "WARNING"' && r+="installer-waits "
-  if [ "$r" = "waited status no-package-blamed installer-waits " ]; then
-    log_test "PASS" "self-update and the installer wait for a restarted libvirt to answer before setting up VM isolation, and a libvirt that does not answer is named as such, not as a missing libvirt-daemon-config-nwfilter (#208)"
+  if [ "$r" = "told-once waited status no-package-blamed installer-waits " ]; then
+    log_test "PASS" "self-update and the installer wait for a restarted libvirt to answer before setting up VM isolation, saying so once (#253), and a libvirt that does not answer is named as such, not as a missing libvirt-daemon-config-nwfilter (#208)"
   else
-    log_test "FAIL" "self-update and the installer wait for a restarted libvirt to answer before setting up VM isolation, and a libvirt that does not answer is named as such, not as a missing libvirt-daemon-config-nwfilter (#208)" "$r; $(tr '\n' '|' <<<"$out")"
+    log_test "FAIL" "self-update and the installer wait for a restarted libvirt to answer before setting up VM isolation, saying so once (#253), and a libvirt that does not answer is named as such, not as a missing libvirt-daemon-config-nwfilter (#208)" "$r; $(tr '\n' '|' <<<"$out")"
   fi
   rm -rf "$t"
 }

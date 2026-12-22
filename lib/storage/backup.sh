@@ -1795,8 +1795,6 @@ ssh_setup_vm() {
       print_error "Failed to start VM"
       return 1
     }
-    print_info "Waiting for VM to boot (30s)..."
-    sleep 30
   fi
 
   local vm_ip=""

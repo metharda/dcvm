@@ -1043,13 +1043,13 @@ EOF
 [Unit]
 Description=dcvm request
 After=libvirtd.service
+CollectMode=inactive-or-failed
 
 [Service]
 ExecStart=/usr/bin/python3 -I -S /usr/local/lib/dcvm/server/dcvm-server.py
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal
-CollectMode=inactive-or-failed
 EOF
   cat >/etc/systemd/system/dcvm-reaper.service <<'EOF' || return 1
 [Unit]
@@ -1108,6 +1108,8 @@ dcvm_services_ok() {
   grep -qs 'dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
     grep -qs 'timeout 10m /usr/local/bin/dcvm doctor' /etc/systemd/system/datacenter-storage.service &&
     grep -qs 'dcvm-server.py' /etc/systemd/system/dcvm@.service &&
+    # systemd ignores CollectMode under [Service], where 1.0.0 wrote it (#252).
+    sed -n '/^\[Unit\]/,/^\[Service\]/p' /etc/systemd/system/dcvm@.service 2>/dev/null | grep -q '^CollectMode=' &&
     grep -qs '^TriggerLimitIntervalSec=0' /etc/systemd/system/dcvm.socket &&
     grep -qs '^TimeoutStartSec=' /etc/systemd/system/dcvm-boot.service &&
     { ! command_exists logrotate || [ -f /etc/logrotate.d/dcvm ]; } &&
@@ -2652,9 +2654,11 @@ isolation_missing() {
 
 # A restarted libvirt answers only once it applied every VM's filter again: about a minute with 3 VMs on Arch.
 wait_for_libvirt() {
-  local end=$((SECONDS + $1))
+  local end=$((SECONDS + $1)) told=""
   until timeout 15 virsh list --name >/dev/null 2>&1; do
     [ "$SECONDS" -lt "$end" ] || return 1
+    # Said once, as libvirt can take minutes to apply many VMs' filters (#253).
+    [ -n "$told" ] || { told=1 && print_info "Waiting up to $([ "$1" -ge 60 ] && echo "$(($1 / 60)) minutes" || echo "$1 seconds") for libvirt to answer" >&2; }
     sleep 1
   done
 }
@@ -2973,7 +2977,7 @@ wait_for_vm() {
       echo "$ip"
       return 0
     fi
-    sleep 3
+    sleep 1
   done
   return 1
 }
