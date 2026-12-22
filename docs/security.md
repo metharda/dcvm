@@ -592,8 +592,11 @@ affected.
   the lease libvirt kept; one with no unexpired lease (a stopped DHCP
   client) passes only DHCP until its guest asks again, and dcvm does not
   wait for it.
-  A VM port libvirt took down after a failed filter gets no rules back;
-  `dcvm doctor` reports it. Until then only dcvm's tables hold VMs to
+  A VM port libvirt took down after a failed filter gets no rules back from
+  that; `dcvm doctor` reports it, and `dcvm doctor --fix` (as
+  `dcvm-boot.service` runs it) has libvirt build its filter again, with the
+  port blocked by dcvm's table until the filter is there. Until libvirt's
+  rules are back only dcvm's tables hold VMs to
   their MACs and the addresses dcvm knows. After `nft flush ruleset`, `sudo dcvm doctor` reports the
   missing tables and rules, and `--fix` loads the tables and restarts
   libvirt.
