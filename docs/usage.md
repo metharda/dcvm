@@ -92,7 +92,7 @@ dcvm exec ci1 -- 'make test'
 dcvm delete ci1 --yes --force
 ```
 
-`--no-upgrade` halves the first boot, `--ttl` deletes the VM if the job never
+`--no-upgrade` shortens the first boot, `--ttl` deletes the VM if the job never
 gets to the delete, and `delete --force` powers it off at once instead of
 giving it 10 seconds to shut down (see [Deleting a VM](#deleting-a-vm)).
 `--wait` waits for SSH only: run `dcvm wait ci1` before the job when it needs
