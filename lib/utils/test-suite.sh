@@ -3179,7 +3179,7 @@ test_installer_network() {
     grep -q 'could not start' <<<"$out" && grep -q 'bridge in use' <<<"$out" && r+="new-start-fails "
   ! out=$(inst 'virsh() { case $1 in net-info) echo "Active:         no" ;; net-list) echo " n-old  active  yes  yes" ;; net-start) return 1 ;; esac; }' create_network n virbr-n) &&
     grep -q 'could not start' <<<"$out" && r+="existing-start-fails "
-  installer_packages debian | grep -qx iptables && r+="debian-iptables "
+  grep -qx iptables <<<"$(installer_packages debian)" && r+="debian-iptables "
   if [ "$r" = "space primary-bridge own-subnet-forwarding no-fixed-mac equals no-value new-start-fails existing-start-fails debian-iptables " ]; then
     log_test "PASS" "installer: --network-name VALUE and =VALUE, bridge within 15 bytes, a new network gets a free subnet, libvirt's MAC and forwarding, failed net-start fails the step, iptables on Debian (#68, #86)"
   else
@@ -13040,23 +13040,23 @@ test_private_logs() {
 test_installer_packages() {
   local fam
   for fam in debian arch; do
-    if installer_packages "$fam" | grep -qx jq; then
+    if grep -qx jq <<<"$(installer_packages "$fam")"; then
       log_test "PASS" "installer installs jq on $fam hosts"
     else
       log_test "FAIL" "installer installs jq on $fam hosts"
     fi
   done
-  if installer_packages debian | grep -qx qemu-system-x86 && ! installer_packages debian | grep -qx qemu-kvm; then
+  if grep -qx qemu-system-x86 <<<"$(installer_packages debian)" && ! grep -qx qemu-kvm <<<"$(installer_packages debian)"; then
     log_test "PASS" "installer installs qemu-system-x86, not the virtual qemu-kvm (no candidate on Ubuntu 26.04)"
   else
     log_test "FAIL" "installer installs qemu-system-x86, not the virtual qemu-kvm (no candidate on Ubuntu 26.04)"
   fi
-  if installer_packages debian | grep -qx aria2 && installer_packages arch | grep -qx aria2; then
+  if grep -qx aria2 <<<"$(installer_packages debian)" && grep -qx aria2 <<<"$(installer_packages arch)"; then
     log_test "PASS" "installer installs aria2 for image downloads"
   else
     log_test "FAIL" "installer installs aria2 for image downloads"
   fi
-  if installer_packages debian | grep -qx dnsmasq-utils && installer_packages arch | grep -qx dnsmasq; then
+  if grep -qx dnsmasq-utils <<<"$(installer_packages debian)" && grep -qx dnsmasq <<<"$(installer_packages arch)"; then
     log_test "PASS" "installer installs dhcp_release (dnsmasq-utils on debian, dnsmasq on arch)"
   else
     log_test "FAIL" "installer installs dhcp_release (dnsmasq-utils on debian, dnsmasq on arch)"
