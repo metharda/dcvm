@@ -12,6 +12,8 @@ history, so the commit or PR is listed for each release.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-23
+
 ### Added
 
 - A website with recorded demos, measured comparisons and the docs: https://metharda.github.io/dcvm/
@@ -1363,7 +1365,8 @@ after the `v0.5.2` tag, so they are listed under 0.7.1.
 
 - Modular `bin/` + `lib/` layout and project documentation (#12, de6400d).
 
-[Unreleased]: https://github.com/metharda/dcvm/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/metharda/dcvm/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/metharda/dcvm/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/metharda/dcvm/compare/v0.9.13...v1.0.0
 [0.9.13]: https://github.com/metharda/dcvm/compare/v0.9.12...v0.9.13
 [0.9.12]: https://github.com/metharda/dcvm/compare/v0.9.11...v0.9.12
