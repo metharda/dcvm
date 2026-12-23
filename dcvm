@@ -53,8 +53,10 @@ show_version() {
   if [ "${1:-}" = --json ]; then
     local list extensions=(
       agent-shell
+      delete-force
       dry-run
       egress
+      no-upgrade
       relay
       ttl
       wait
@@ -64,7 +66,7 @@ show_version() {
     return
   fi
   echo "dcvm - a VM manager"
-  echo "Version: 1.0.0"
+  echo "Version: 1.0.1"
   echo "https://github.com/metharda/dcvm"
 }
 
@@ -75,13 +77,13 @@ dcvm - KVM virtual machines from cloud images, on one host
 Usage: dcvm <command> [args]       dcvm <command> --help for its options
 
 VMs:
-  create <name> [options]       Create a VM from a cloud image (or an ISO with -o)
+  create <name> [options]       Create a VM from a cloud image (or an ISO with -o); --no-upgrade skips OS updates
   create-iso <name> --iso <f>   Create a VM that boots an installer ISO
   list                          VMs with state, IP, vCPU and memory
   status                        The same, plus the network and port forwards
   start | stop | restart <vm>   One VM; --all for every dcvm VM; stop <vm> --force powers it off
   console [vm]                  Serial console of a VM; without a name, access hints
-  delete <vm> | --all           Delete a VM with its disk, leases and forwards (backups stay)
+  delete <vm> | --all [--force] Delete a VM with its disk, leases and forwards (backups stay)
   info <vm> [--json]            State, IP, login user, owner and readiness of one VM
   wait <vm> [--json]            Wait until SSH answers and first-boot setup has finished
   ssh | exec | cp               Use a VM over SSH with your key (dcvm ssh --help)

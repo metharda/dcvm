@@ -14,21 +14,25 @@ remove_units() {
     systemctl daemon-reload >/dev/null 2>&1 && ! systemctl is-active --quiet dcvm.socket dcvm-reaper.timer
 }
 
-# Prints each NIC of the domain XML on stdin that has a dcvm filter, without it, one per line.
+# Prints each NIC of the domain XML on stdin that has a dcvm filter, without it and, with "config", without dcvm's tap name, one per line.
 strip_dcvm_filterrefs() {
   python3 -I -S -c '
-import sys, xml.etree.ElementTree as ET
+import re, sys, xml.etree.ElementTree as ET
 for nic in ET.fromstring(sys.stdin.read()).findall("./devices/interface"):
     ref = nic.find("filterref")
     if ref is None or not (ref.get("filter") or "").startswith("dcvm-"):
         continue
     nic.remove(ref)
+    tgt = nic.find("target")
+    # A live NIC keeps its name; versions before 1.0.1 let libvirt pick one.
+    if sys.argv[1:2] == ["config"] and tgt is not None and re.fullmatch("dc[0-9a-f]{10}[0-9]+", tgt.get("dev") or ""):
+        nic.remove(tgt)
     for el in nic.iter():
         el.tail = None
         if el.text is not None and not el.text.strip():
             el.text = None
     print(ET.tostring(nic, encoding="unicode"))
-'
+' "$@"
 }
 
 # Versions before 1.0 never update the dcvm filters: their peer lists would go stale, and a VM left on dcvm-new has no network.
@@ -55,7 +59,7 @@ remove_vm_filters() {
         [[ "$nic" == "<interface"* ]] || continue
         printf '%s\n' "$nic" >"$tmp"
         virsh update-device "$flag" -- "$vm" "$tmp" >/dev/null 2>&1 || ! check_vm_exists "$vm" || rc=1
-      done < <(strip_dcvm_filterrefs <<<"$xml" || echo FAILED)
+      done < <(strip_dcvm_filterrefs "${flag#--}" <<<"$xml" || echo FAILED)
     done
   done <<<"$vms"
   rm -f "$tmp"

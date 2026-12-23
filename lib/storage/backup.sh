@@ -23,6 +23,14 @@ DATE=$(date +%Y%m%d_%H%M%S)
 KEEP_BACKUPS=5
 SHUTDOWN_TIMEOUT=60
 BOOT_GRACE=90
+SETUP_GRACE=600
+# Room for what the running VMs write while their disk copy waits to be compressed.
+COPY_MARGIN=$((1 << 30))
+# Globals, as the EXIT trap may run after backup_vm's locals are gone.
+BACKUP_TMP=""
+BACKUP_RESUME=""
+# What an interrupted restore or import leaves; removed by their EXIT trap.
+RESTORE_JUNK=()
 COMPRESSION_ENABLED=true
 ASSUME_YES=false
 
@@ -551,6 +559,14 @@ resolve_backup_selector() {
   echo ""
   return 1
 }
+# gzip from stdin to stdout at level $1, which can be 0 (stored), unlike gzip's own.
+GZ_STREAM='import sys, zlib
+c = zlib.compressobj(int(sys.argv[1]), zlib.DEFLATED, 31)
+r, w = sys.stdin.buffer, sys.stdout.buffer
+for b in iter(lambda: r.read(1 << 20), b""):
+    w.write(c.compress(b))
+w.write(c.flush())'
+
 export_backup() {
   local vm_name="$1"
   local backup_date="$2"
@@ -624,8 +640,9 @@ export_backup() {
   fi
   local need
   need=$(file_bytes "$disk_backup")
-  if [ "$(free_bytes "$BACKUP_DIR")" -lt "$need" ]; then
-    ui_step fail "Free space" "$(format_bytes "$(free_bytes "$BACKUP_DIR")") free in $BACKUP_DIR; the export needs $(format_bytes "$need")"
+  # The package is about as large as the disk file; a caller's descriptor is the caller's space.
+  if [[ ! "${DCVM_EXPORT_FD:-}" =~ ^[0-9]+$ ]] && [ "$(free_bytes "$export_base")" -lt "$need" ]; then
+    ui_step fail "Free space" "$(format_bytes "$(free_bytes "$export_base")") free in $export_base; the export needs $(format_bytes "$need")"
     return 1
   fi
 
@@ -655,13 +672,7 @@ export_backup() {
     disk_backup=$full_disk
     ui_step ok "Disk" "standalone, $(get_file_size "$full_disk") (${UI_RUN_SECS}s)"
   else
-    ui_run "Copying disk" cp "$disk_backup" "$tmpdir/" || {
-      rm -rf "$tmpdir"
-      ui_step fail "Disk" "copy failed"
-      print_error "Failed to copy disk backup"
-      return 1
-    }
-    ui_step ok "Disk" "$(basename "$disk_backup") (${UI_RUN_SECS}s)"
+    ui_step ok "Disk" "$(basename "$disk_backup")"
     if [ -f "$(dirname "$disk_backup")/base" ]; then
       cp "$(dirname "$disk_backup")/base" "$tmpdir/base"
       ui_step ok "Base image" "recorded: $(sed -n 's/^build=//p' "$tmpdir/base" | sed 's#.*/##') (not included; --full makes the package standalone)"
@@ -678,31 +689,45 @@ export_backup() {
   [ -f "$(dirname "$config_backup")/login" ] && cp "$(dirname "$config_backup")/login" "$tmpdir/login"
   [ -f "$(dirname "$config_backup")/egress" ] && cp "$(dirname "$config_backup")/egress" "$tmpdir/egress"
 
-  local work_disk="$tmpdir/$(basename "$disk_backup")"
-  local ssh_cleaned=false img
+  local ssh_cleaned=false img="" how
   if [ "$(caller_role)" = user ]; then
     # Root never opens a user's guest-controlled disk; the keys on it are the user's own.
     ui_step ok "SSH keys" "kept: the archive holds $vm_name's authorized_keys (your keys)"
-  elif command -v guestfish >/dev/null 2>&1; then
-    img=$work_disk
-    if [[ "$work_disk" == *.gz ]]; then
-      img="$tmpdir/.disk.qcow2"
-      if ! gunzip -c "$work_disk" >"$img" 2>/dev/null; then
-        rm -rf "$tmpdir"
-        ui_step fail "Disk" "could not unpack $(basename "$work_disk") (corrupt, or no space in ${tmpdir%/*})"
-        return 1
-      fi
+  elif ! command -v guestfish >/dev/null 2>&1; then
+    ui_step warn "SSH keys" "still on the disk (install libguestfs-tools to remove them)"
+  elif [ "${EXPORT_FULL:-false}" = true ]; then
+    img=$disk_backup
+  elif [[ "$disk_backup" == *.gz ]]; then
+    img="$tmpdir/.disk.qcow2"
+    unpack_disk "$disk_backup" "$img" || {
+      rm -rf "$tmpdir"
+      return 1
+    }
+  else
+    # guestfish writes to the disk it opens: never the backup's own.
+    img="$tmpdir/$(basename "$disk_backup")"
+    if ! ui_run "Copying disk" cp --reflink=auto --sparse=always "$disk_backup" "$img"; then
+      rm -rf "$tmpdir"
+      ui_step fail "Disk" "could not copy it (no space in ${tmpdir%/*}?)"
+      return 1
     fi
+    disk_backup=$img
+  fi
+  if [ -n "$img" ]; then
     guestfish --rw --format=qcow2 -a "$img" -i <<'GFSCMDS' 2>/dev/null && ssh_cleaned=true
 -rm /root/.ssh/authorized_keys
 -glob rm /home/*/.ssh/authorized_keys
 GFSCMDS
-    if [ "$img" != "$work_disk" ]; then
-      # Recompressed to a new name: a failed gzip must not leave a truncated disk in the package.
-      if [ "$ssh_cleaned" = true ] && ! { gzip -c "$img" >"$img.gz" && mv -f "$img.gz" "$work_disk"; }; then
-        rm -rf "$tmpdir"
-        ui_step fail "Disk" "could not compress it again (no space in ${tmpdir%/*}?)"
-        return 1
+    if [ "$img" = "$tmpdir/.disk.qcow2" ]; then
+      how=$(command -v pigz || echo gzip)
+      # Compressed again only when it changed; otherwise the package takes the backup's own file.
+      if [ "$ssh_cleaned" = true ]; then
+        if ! ui_run "Compressing disk" sh -c '"$1" -1 -c "$2" >"$3"' _ "$how" "$img" "$tmpdir/$(basename "$disk_backup")"; then
+          rm -rf "$tmpdir"
+          ui_step fail "Disk" "could not compress it again (no space in ${tmpdir%/*}?)"
+          return 1
+        fi
+        disk_backup="$tmpdir/$(basename "$disk_backup")"
       fi
       rm -f "$img"
     fi
@@ -711,8 +736,6 @@ GFSCMDS
     else
       ui_step warn "SSH keys" "still on the disk (guestfish could not open it)"
     fi
-  else
-    ui_step warn "SSH keys" "still on the disk (install libguestfs-tools to remove them)"
   fi
 
   local vm_cloud_dir="${DATACENTER_BASE}/vms/${vm_name}/cloud-init"
@@ -737,14 +760,19 @@ EOF
   [ -d "$tmpdir/cloud-init" ] && ui_step ok "cloud-init" "meta-data and network-config (user-data holds secrets and stays here)"
 
   # manifest.txt first: the dcvm client names the package after its backup_date without reading the disk.
-  local f members=(./manifest.txt)
+  local f members=(-C "$tmpdir" ./manifest.txt) level=1
   for f in "$tmpdir"/*; do [ "$f" = "$tmpdir/manifest.txt" ] || members+=("./${f##*/}"); done
+  # Straight from the backup folder, without a copy; the lock on the VM keeps rotation from removing it.
+  [ "${disk_backup%/*}" = "$tmpdir" ] || members+=(-C "${disk_backup%/*}" "./${disk_backup##*/}")
+  # The outer gzip layer must exist for 1.0's import, but only stores a disk that is compressed already.
+  [[ "$disk_backup" != *.gz && "${EXPORT_FULL:-false}" != true ]] || level=0
   if [[ "${DCVM_EXPORT_FD:-}" =~ ^[0-9]+$ ]]; then
     # /dev/fd/N would be reopened by path as root; write through the caller's descriptor.
-    ui_run "Packing" bash -c 'tar -czf - -C "$1" "${@:3}" >&"$2"' _ "$tmpdir" "$DCVM_EXPORT_FD" "${members[@]}"
+    ui_run "Packing" bash -c 'set -o pipefail; tar -cf - "${@:4}" | python3 -I -S -c "$1" "$2" >&"$3"' _ "$GZ_STREAM" "$level" "$DCVM_EXPORT_FD" "${members[@]}"
   else
     # A new file renamed into place: a link planted at the package's path is replaced, never written through.
-    part=$(mktemp "$export_base/.$pkg_name.XXXXXX") && ui_run "Packing" tar -czf "$part" -C "$tmpdir" "${members[@]}" &&
+    part=$(mktemp "$export_base/.$pkg_name.XXXXXX") &&
+      ui_run "Packing" bash -c 'set -o pipefail; tar -cf - "${@:4}" | python3 -I -S -c "$1" "$2" >"$3"' _ "$GZ_STREAM" "$level" "$part" "${members[@]}" &&
       mv -fT "$part" "$pkg_path" && part=""
   fi || {
     rm -rf "$tmpdir"
@@ -895,13 +923,16 @@ import_backup() {
 
   rm -rf "$workdir"
   # restore_vm exits when a prompt gets no answer (no terminal); the imported backup goes with it.
-  trap "rm -rf $(printf %q "$backup_folder")" EXIT
+  RESTORE_JUNK=("$backup_folder")
+  trap 'rm -rf -- "${RESTORE_JUNK[@]}"' EXIT
   ui_step ok "Imported" "backup $(pretty_ts "$date_part") into $backup_folder"
 
   local rc=0
   IMPORT_STATIC_IP=$static_ip restore_vm "$vm_target" "$date_part" "$ASSUME_YES" "from_import" || rc=$?
+  [ "$rc" != 0 ] || RESTORE_JUNK=()
+  rm -rf -- "${RESTORE_JUNK[@]}"
+  RESTORE_JUNK=()
   trap - EXIT
-  [ "$rc" = 0 ] || rm -rf "$backup_folder"
   return "$rc"
 }
 
@@ -916,38 +947,103 @@ restored_egress() {
   echo "$e"
 }
 
+# The stopped VM's disk as <dst>, or packed as <dst>.gz while it stays off when a second copy doesn't fit; DISK_SAVED names the file.
+save_vm_disk() {
+  local src="$1" dst="$2" need free how
+  DISK_SAVED=$dst
+  # Not with --sparse: coreutils refuses the two together.
+  if cp --reflink=always "$src" "$dst" 2>/dev/null; then
+    ui_step ok "Copied disk" "$(get_file_size "$dst") (cloned)"
+    return 0
+  fi
+  rm -f "$dst"
+  need=$(du -B1 "$src" 2>/dev/null | cut -f1) free=$(free_bytes "${dst%/*}")
+  if [ "$COMPRESSION_ENABLED" != true ] || [ "$free" -ge $((2 * ${need:-0} + COPY_MARGIN)) ]; then
+    ui_run "Copying disk" cp --sparse=always "$src" "$dst" || return 1
+    ui_step ok "Copied disk" "$(get_file_size "$dst") in ${UI_RUN_SECS}s"
+    return 0
+  fi
+  how=$(command -v pigz || echo gzip) DISK_SAVED=$dst.gz
+  ui_step skip "Copy" "only $(format_bytes "$free") free: the VM stays off while its disk is compressed"
+  ui_run "Compressing disk" sh -c '"$1" -1 -c "$2" >"$3"' _ "$how" "$src" "$DISK_SAVED" || return 1
+  ui_step ok "Compressed disk" "$(get_file_size "$DISK_SAVED") (${how##*/}) in ${UI_RUN_SECS}s"
+}
+
+# Packs the copy in the backup folder once the VM runs again.
+compress_backup_disk() {
+  local disk="$1" how
+  [ "$COMPRESSION_ENABLED" = true ] && [[ "$disk" == *.qcow2 ]] || return 0
+  how=$(command -v pigz || echo gzip)
+  if ! ui_run "Compressing disk" sh -c '"$1" -1 -c "$2" >"$2.gz"' _ "$how" "$disk"; then
+    ui_step fail "Compress disk" "failed"
+    cat "$UI_RUN_LOG"
+    return 1
+  fi
+  rm -f "$disk"
+  ui_step ok "Compressed disk" "$(get_file_size "$disk.gz") (${how##*/}) in ${UI_RUN_SECS}s"
+  log "INFO" "Disk backup completed: $(get_file_size "$disk.gz")"
+}
+
 # Writes a stopped VM's disk, base record, owner, login, egress and config into a new <folder>.
 write_backup_files() {
-  local vm_name="$1" vm_disk_path="$2" folder="$3" how=uncompressed disk config
-  disk="$folder/${vm_name}-disk-$DATE.qcow2" config="$folder/${vm_name}-config-$DATE.xml"
+  local vm_name="$1" vm_disk_path="$2" folder="$3" config
+  config="$folder/${vm_name}-config-$DATE.xml"
   if ! mkdir -m 700 "$folder"; then
     ui_step fail "Save disk" "cannot create $folder"
     return 1
   fi
-  [ "$COMPRESSION_ENABLED" = true ] && disk+=".gz" && how=$(command -v pigz || echo gzip)
-  if [ "$how" = uncompressed ]; then
-    ui_run "Copying disk" cp --sparse=always "$vm_disk_path" "$disk"
-  else
-    ui_run "Compressing disk" sh -c '"$1" -c "$2" >"$3"' _ "$how" "$vm_disk_path" "$disk"
-  fi || {
+  if ! save_vm_disk "$vm_disk_path" "$folder/${vm_name}-disk-$DATE.qcow2"; then
     ui_step fail "Save disk" "failed"
     cat "$UI_RUN_LOG"
     return 1
-  }
-  ui_step ok "Saved disk" "$(get_file_size "$disk") (${how##*/}) in ${UI_RUN_SECS}s"
-  log "INFO" "Disk backup completed for $vm_name: $(get_file_size "$disk")"
+  fi
   if ! write_base_record "$vm_disk_path" "$folder" || ! vm_owner_uid "$vm_name" >"$folder/owner" ||
     ! vm_login "$vm_name" >"$folder/login" || ! vm_egress_policy "$vm_name" >"$folder/egress"; then
     ui_step fail "Save backup" "could not write the base, owner, login or egress record"
     return 1
   fi
   # --security-info keeps the VNC/SPICE password; without it a restore opens the console to every local user.
+  # Before the start: a running domain's XML holds runtime values.
   if ! (umask 077 && virsh dumpxml --security-info "$vm_name" >"$config") 2>/dev/null || [ ! -s "$config" ]; then
     ui_step fail "Save config" "virsh dumpxml failed"
     return 1
   fi
-  chmod 600 "$folder"/*
   ui_step ok "Saved config" "$(basename "$config")"
+}
+
+# Sets BOOT_LEFT, the seconds a running VM may still need: up to 90 s of age, or 10 min while dcvm's first-boot setup may still run, and BOOT_LIMIT.
+boot_time_left() {
+  local vm="$1" pid age="" created
+  BOOT_LEFT=0 BOOT_LIMIT=$BOOT_GRACE
+  pid=$(vm_qemu_pid "$vm") && age=$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')
+  [[ "$age" =~ ^[0-9]+$ ]] || return 0
+  created=$(registry_get "$vm" created)
+  # By creation, not the missing marker alone: a VM whose owner removed it must not wait 10 min on every backup.
+  [ "$(registry_get "$vm" setup_marker)" = 1 ] && [[ "$created" =~ ^[0-9]+$ ]] &&
+    [ $(($(date +%s) - created)) -lt "$SETUP_GRACE" ] && BOOT_LIMIT=$SETUP_GRACE
+  [ "$age" -ge "$BOOT_LIMIT" ] || BOOT_LEFT=$((BOOT_LIMIT - age))
+}
+
+# A booting guest loses a shutdown request, and one stopped during first-boot setup stays half set up. 0 ready or not running, 1 not ready in time, 130 the caller went away.
+wait_booted() {
+  local vm="$1" i
+  # Counted, not timed by SECONDS: each probe takes its own time.
+  for ((i = 0; i * 3 < $2; i++)); do
+    [ ! -e "${DCVM_CANCEL_FILE:-}" ] || return 130
+    [ "$(get_vm_state "$vm")" = running ] || return 0
+    [[ "$(vm_readiness "$vm" running "$(get_vm_ip_trusted "$vm")")" != *" true" ]] || return 0
+    sleep 3
+  done
+  return 1
+}
+
+backup_cleanup() {
+  trap '' INT TERM HUP
+  [ -z "$BACKUP_TMP" ] || rm -rf "$BACKUP_TMP"
+  [ -n "$BACKUP_RESUME" ] || return 0
+  # 20 s: the service kills the module 35 s after a passed-on Ctrl-C.
+  wait_for_vm_state "$BACKUP_RESUME" "shut off" 20 && virsh start "$BACKUP_RESUME" >/dev/null 2>&1 ||
+    print_warning "$BACKUP_RESUME was asked to shut down; once it is off: dcvm start $BACKUP_RESUME"
 }
 
 backup_vm() {
@@ -976,7 +1072,6 @@ backup_vm() {
     print_error "Failed to create backup directory: $BACKUP_DIR"
     return 1
   fi
-  # The disk streams into the backup file, so it never needs more than the disk's allocated blocks.
   local need
   need=$(du -B1 "$vm_disk_path" 2>/dev/null | cut -f1)
   if [ "$(free_bytes "$BACKUP_DIR")" -lt "${need:-0}" ]; then
@@ -985,58 +1080,90 @@ backup_vm() {
     return 1
   fi
 
+  local backup_folder_path="$BACKUP_DIR/${vm_name}-$DATE" rc=0 off_at=$SECONDS
+  # Built under a hidden name and renamed once complete, so a failed or interrupted backup never lists as one.
+  BACKUP_TMP="$BACKUP_DIR/.${vm_name}-$DATE.part" BACKUP_RESUME=""
+  # Before the shutdown request, so an interrupted shutdown still starts the VM again.
+  trap backup_cleanup EXIT
   if [ "$(get_vm_state "$vm_name")" = "running" ]; then
     was_running=true
-    # A VM that is still booting ignores the shutdown request; let it boot.
-    local age
-    age=$(ps -o etimes= -p "$(pgrep -f "[g]uest=$vm_name," | head -1)" 2>/dev/null | tr -d ' ')
-    if [ "${age:-999}" -lt "$BOOT_GRACE" ]; then
-      ui_run "Waiting for boot" sleep $((BOOT_GRACE - age))
-      ui_step ok "Booted" "$vm_name started ${age}s ago; waited until it finished booting"
+    boot_time_left "$vm_name"
+    if [ "$BOOT_LEFT" -gt 0 ]; then
+      ui_run "Waiting for boot" wait_booted "$vm_name" "$BOOT_LEFT" || rc=$?
+      if [ "$rc" = 130 ]; then
+        print_error "The caller went away; $vm_name was not stopped" interrupted
+        return 130
+      elif [ "$rc" = 0 ]; then
+        ui_step ok "Booted" "ready after ${UI_RUN_SECS}s"
+      elif [ "$BOOT_LIMIT" = "$SETUP_GRACE" ]; then
+        ui_step warn "First boot" "setup had not finished after $((SETUP_GRACE / 60)) min; backing up anyway"
+      else
+        ui_step ok "Booted" "waited until it was ${BOOT_GRACE}s old"
+      fi
+      rc=0
     fi
-    if ! virsh shutdown "$vm_name" >/dev/null 2>&1; then
+    BACKUP_RESUME=$vm_name off_at=$SECONDS
+    if ! request_shutdown "$vm_name" 2>/dev/null; then
+      BACKUP_RESUME=""
       print_error "Failed to send shutdown command"
       log "ERROR" "Failed to send shutdown command to VM $vm_name"
       return 1
     fi
-    if ui_run "Shutting down" wait_for_vm_state "$vm_name" "shut off" "$SHUTDOWN_TIMEOUT"; then
+    ui_run "Shutting down" wait_shut_off "$SHUTDOWN_TIMEOUT" "$vm_name" || rc=$?
+    if [ "$rc" = 0 ]; then
       ui_step ok "Shut down" "cleanly in ${UI_RUN_SECS}s"
       log "INFO" "VM $vm_name shut down gracefully"
+    elif [ "$rc" = 130 ]; then
+      print_error "The caller went away; $vm_name starts again once it is off" interrupted
+      return 130
     else
+      rc=0
       if [ -t 0 ] && ! confirm_action "$vm_name did not shut down in ${SHUTDOWN_TIMEOUT}s. Force it off (like pulling the plug)?"; then
+        BACKUP_RESUME=""
         log "INFO" "Backup of $vm_name cancelled: it did not shut down"
         return 1
       fi
       virsh destroy "$vm_name" >/dev/null 2>&1
-      sleep 5
       ui_step warn "Shut down" "forced after ${SHUTDOWN_TIMEOUT}s"
       log "WARNING" "Forced shutdown of VM $vm_name"
     fi
   fi
+  # A paused VM, or one that would not power off, still has its disk open.
+  local state
+  state=$(get_vm_state "$vm_name")
+  if [ "$state" != "shut off" ]; then
+    BACKUP_RESUME=""
+    print_error "$vm_name is $state; resume or stop it first"
+    return 1
+  fi
 
-  local backup_folder_path="$BACKUP_DIR/${vm_name}-$DATE" rc=0
-  # Built under a hidden name and renamed once complete, so a failed or interrupted backup never lists as one.
-  local tmp="$BACKUP_DIR/.${vm_name}-$DATE.part"
-  trap 'rm -rf "$tmp"; [ "$was_running" = true ] && virsh start "$vm_name" >/dev/null 2>&1' EXIT
   if ! prepare_vm_disk "$vm_name"; then
     log "ERROR" "Backup of $vm_name stopped: its base image could not be identified"
     rc=1
-  elif ! write_backup_files "$vm_name" "$vm_disk_path" "$tmp" || ! mv -T "$tmp" "$backup_folder_path"; then
+  elif ! write_backup_files "$vm_name" "$vm_disk_path" "$BACKUP_TMP"; then
     log "ERROR" "Backup of $vm_name failed"
     rc=1
   fi
-  trap - EXIT
-  rm -rf "$tmp"
 
   if [ "$was_running" = true ]; then
+    BACKUP_RESUME=""
     if virsh start "$vm_name" >/dev/null 2>&1; then
-      ui_step ok "Started VM" "running again"
+      ui_step ok "Started VM" "running again after $((SECONDS - off_at))s off"
       log "INFO" "VM $vm_name restarted successfully"
     else
       ui_step fail "Start VM" "failed; run: dcvm start $vm_name"
       log "ERROR" "Failed to restart VM $vm_name"
     fi
   fi
+  # sync: a power cut must not leave a listed backup with empty files.
+  if [ "$rc" = 0 ] && { ! compress_backup_disk "$DISK_SAVED" || ! chmod 600 "$BACKUP_TMP"/* || ! sync "$BACKUP_TMP"/* ||
+    ! mv -T "$BACKUP_TMP" "$backup_folder_path"; }; then
+    log "ERROR" "Backup of $vm_name failed"
+    rc=1
+  fi
+  trap - EXIT
+  rm -rf "$BACKUP_TMP"
+  BACKUP_TMP=""
   [ "$rc" = 0 ] || return 1
 
   local before after
@@ -1082,6 +1209,8 @@ customize_restored_guest() {
   local disk_path="$1"
   local new_name="$2"
   local old_name="$3"
+  # Lines of "<old MAC> <new MAC>", one per network card.
+  local macs="${4:-}" was now mac_expr=""
 
   if ! validate_vm_name "$new_name" >/dev/null 2>&1; then
     print_warning "Not customizing guest: invalid name '$new_name'"
@@ -1091,6 +1220,7 @@ customize_restored_guest() {
     print_warning "virt-customize not found (install libguestfs-tools); the copy keeps the hostname, machine-id and SSH host keys of '$old_name'"
     print_info "Inside the VM run: sudo hostnamectl set-hostname $new_name"
     print_info "  and reset its identity: sudo truncate -s 0 /etc/machine-id; sudo rm -f /etc/ssh/ssh_host_*; sudo ssh-keygen -A; then reboot"
+    copy_mac_hint "$macs"
     return 1
   fi
 
@@ -1099,6 +1229,13 @@ customize_restored_guest() {
     local hosts_expr
     hosts_expr=$(hosts_rename_sed_expr "$old_name" "$new_name")
     args+=(--run-command "if [ -f /etc/hosts ]; then sed -i -E -e '$hosts_expr' -e '$hosts_expr' /etc/hosts; fi")
+  fi
+  while read -r was now; do
+    [ -z "$now" ] || mac_expr+="s/$was/$now/I;"
+  done <<<"$macs"
+  # cloud-init ties the guest's network config to the MAC, and the copy has a new one: without this it never asks for an address.
+  if [ -n "$mac_expr" ]; then
+    args+=(--run-command "for d in /etc/netplan /etc/network /etc/systemd/network /etc/NetworkManager/system-connections /etc/sysconfig/network-scripts /etc/sysconfig/network /etc/udev/rules.d; do [ ! -d \$d ] || find \$d -type f -exec sed -i '$mac_expr' {} +; done")
   fi
   # An empty /etc/machine-id makes systemd generate a new one on the next boot
   # (what virt-sysprep does). The D-Bus copy is removed unless it is a symlink.
@@ -1113,7 +1250,15 @@ customize_restored_guest() {
   fi
   print_warning "Could not customize guest; inside the VM run: sudo hostnamectl set-hostname $new_name"
   print_info "  and reset its identity: sudo truncate -s 0 /etc/machine-id; sudo rm -f /etc/ssh/ssh_host_*; sudo ssh-keygen -A; then reboot"
+  copy_mac_hint "$macs"
   return 1
+}
+
+copy_mac_hint() {
+  local was now
+  while read -r was now; do
+    [ -z "$now" ] || print_info "  and give it network (dcvm console): replace $was with $now in the guest's network config, such as /etc/netplan/50-cloud-init.yaml"
+  done <<<"$1"
 }
 
 restore_disk_base() {
@@ -1207,28 +1352,55 @@ restore_disk_base() {
   return 0
 }
 
+# Kept free on the backup disk by an unpack, as running VMs write there too.
+SPACE_MARGIN=$((256 << 20))
+
+# The least a gzip archive unpacks to: its trailer holds the size modulo 4 GiB, and deflate never grows data by more than 1%.
+gz_min_size() {
+  local gz n
+  gz=$(file_bytes "$1") n=$(tail -c 4 -- "$1" 2>/dev/null | od -An -tu4 --endian=little | tr -d ' ')
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  while [ "$n" -lt $((gz - gz / 100 - 1024)) ]; do n=$((n + 4294967296)); done
+  echo "$n"
+}
+
+# Unpacks <src.gz> to <dst> in one pass, which also tests the archive; stops at the free space, so a lying archive can't fill the disk.
+unpack_disk() {
+  local src="$1" dst="$2" need cap bad=false
+  need=$(gz_min_size "$src") cap=$(($(free_bytes "${dst%/*}") - SPACE_MARGIN))
+  if [ "$cap" -gt "$need" ]; then
+    ui_run "Unpacking disk" bash -c 'set -o pipefail; gunzip -c -- "$1" | head -c "$2" >"$3"' _ "$src" "$cap" "$dst" && return 0
+    [ "$(file_bytes "$dst")" -lt "$cap" ] && ! grep -q 'No space left' "$UI_RUN_LOG" && bad=true
+  # A cut archive ends in random bytes, which can claim up to 4 GiB: only a test tells it from one that is too large.
+  elif ! ui_run "Testing archive" gzip -t -- "$src"; then
+    bad=true
+  fi
+  rm -f "$dst"
+  if [ "$bad" = true ]; then
+    print_error "Compressed backup file is corrupted: $src"
+    return 1
+  fi
+  ui_step fail "Free space" "$(format_bytes "$(free_bytes "${dst%/*}")") free in ${dst%/*}; the unpacked disk needs at least $(format_bytes "$((need + SPACE_MARGIN))")"
+  return 1
+}
+
 stage_backup_disk() {
   local disk="$1" staged="$2" record="$3" need
   rm -f "$staged"
-  need=$(file_bytes "$disk")
-  # One pass both tests the archive and gives the unpacked size.
-  if [[ "$disk" == *.gz ]] && ! need=$(set -o pipefail && gunzip -c "$disk" 2>/dev/null | wc -c); then
-    print_error "Compressed backup file is corrupted: $disk"
-    return 1
-  fi
-  if [ "$(free_bytes "${staged%/*}")" -lt "$need" ]; then
-    ui_step fail "Free space" "$(format_bytes "$(free_bytes "${staged%/*}")") free in ${staged%/*}; the unpacked disk needs $(format_bytes "$need")"
-    return 1
-  fi
   if [[ "$disk" == *.gz ]]; then
-    ui_run "Unpacking disk" sh -c 'gunzip -c "$1" >"$2"' _ "$disk" "$staged"
+    unpack_disk "$disk" "$staged" || return 1
   else
-    ui_run "Copying disk" cp --sparse=always "$disk" "$staged"
-  fi || {
-    rm -f "$staged"
-    print_error "Could not unpack the backup disk"
-    return 1
-  }
+    need=$(file_bytes "$disk")
+    if [ "$(free_bytes "${staged%/*}")" -lt "$need" ]; then
+      ui_step fail "Free space" "$(format_bytes "$(free_bytes "${staged%/*}")") free in ${staged%/*}; the disk needs $(format_bytes "$need")"
+      return 1
+    fi
+    if ! ui_run "Copying disk" cp --sparse=always "$disk" "$staged"; then
+      rm -f "$staged"
+      print_error "Could not copy the backup disk"
+      return 1
+    fi
+  fi
   ui_step ok "Unpacked disk" "$(get_file_size "$staged") in ${UI_RUN_SECS}s"
   if ! check_disk_image "$staged"; then
     rm -f "$staged"
@@ -1355,6 +1527,9 @@ restore_vm() {
     fi
   fi
 
+  # An EXIT trap, as ui_run's own INT and TERM traps exit without returning here.
+  RESTORE_JUNK+=("$staged")
+  trap 'rm -rf -- "${RESTORE_JUNK[@]}"' EXIT
   stage_backup_disk "$disk_backup" "$staged" "$(dirname "$disk_backup")/base" || return 1
 
   local vm_dir="$DATACENTER_BASE/vms/$vm_name"
@@ -1389,6 +1564,7 @@ restore_vm() {
   print_info "Restoring VM configuration..."
 
   local temp_config=$(mktemp)
+  RESTORE_JUNK+=("$temp_config")
 
   if ! cp "$config_backup" "$temp_config"; then
     print_error "Failed to prepare temporary config file"
@@ -1396,7 +1572,8 @@ restore_vm() {
     return 1
   fi
 
-  if ! sanitize_domain_xml "$temp_config" "$vm_name" "$vm_disk_path" "$renamed" 2>/dev/null; then
+  local new_macs
+  if ! new_macs=$(sanitize_domain_xml "$temp_config" "$vm_name" "$vm_disk_path" "$renamed" 2>/dev/null); then
     print_error "The backup's VM configuration could not be read"
     rm -f "$temp_config" "$staged"
     return 1
@@ -1446,13 +1623,11 @@ restore_vm() {
     vm_state=$(get_vm_state "$vm_name")
     if [ "$vm_state" = "running" ]; then
       print_info "Stopping existing VM..."
-      virsh shutdown "$vm_name" >/dev/null 2>&1
-
-      if ui_run "Stopping VM" wait_for_vm_state "$vm_name" "shut off" "$SHUTDOWN_TIMEOUT"; then
+      # Graceful: a failed restore puts this disk back, and a power-off loses files still open on the share.
+      if request_shutdown "$vm_name" 2>/dev/null && DCVM_CANCEL_FILE="" ui_run "Stopping VM" wait_shut_off "$SHUTDOWN_TIMEOUT" "$vm_name"; then
         ui_step ok "Stopped VM" "cleanly in ${UI_RUN_SECS}s"
       else
         virsh destroy "$vm_name" >/dev/null 2>&1
-        sleep 5
         ui_step warn "Stopped VM" "forced after ${SHUTDOWN_TIMEOUT}s"
       fi
     elif [ "$vm_state" != "shut off" ]; then
@@ -1469,20 +1644,10 @@ restore_vm() {
     print_info "Removing existing VM definition (keeping storage)..."
     # Keep a UEFI VM's variables: a rollback redefines it with the same NVRAM file.
     virsh undefine "$vm_name" --keep-nvram >/dev/null 2>&1 || virsh undefine "$vm_name" >/dev/null 2>&1 || true
-
-    print_info "Running fix-lock.sh for comprehensive cleanup..."
-    if [ -x "$FIX_LOCK_SCRIPT" ]; then
-      "$FIX_LOCK_SCRIPT" "$vm_name" >/dev/null 2>&1 || true
-    else
-      print_warning "fix-lock.sh not found, doing basic cleanup..."
-      virsh destroy "$vm_name" >/dev/null 2>&1 || true
-      sleep 2
-    fi
   fi
 
   if [ -f "$vm_disk_path" ]; then
     print_info "Setting the existing disk aside until the restored VM is defined..."
-    lsof "$vm_disk_path" 2>/dev/null && sleep 3
     prev_disk="$vm_disk_path.pre-restore"
     mv -f "$vm_disk_path" "$prev_disk" || {
       print_error "Failed to move the existing disk file aside: $vm_disk_path"
@@ -1534,7 +1699,7 @@ restore_vm() {
     reseed_restored_guest "$vm_name" && reseeded=true ||
       print_warning "Could not give $vm_name a new identity; inside the VM: sudo hostnamectl set-hostname $vm_name, then reset /etc/machine-id and the SSH host keys"
   elif [ "$renamed" = true ]; then
-    customize_restored_guest "$vm_disk_path" "$vm_name" "$backup_vm_name" || true
+    customize_restored_guest "$vm_disk_path" "$vm_name" "$backup_vm_name" "$new_macs" || true
   fi
 
   define_vm_filters || print_warning "Could not define dcvm's network filters: $vm_name will not start until they exist (dcvm doctor)"
@@ -1623,7 +1788,7 @@ restore_vm() {
   trap - INT TERM HUP
 
   rm -f "$temp_config"
-  refresh_vm_filters "$vm_name" || print_warning "Could not give $vm_name its network filter: it has no network until an admin runs dcvm doctor --fix"
+  refresh_vm_filters "$vm_name" || print_warning "Could not give $vm_name its network filter: its network is limited until an admin runs dcvm doctor --fix"
 
   if [ -n "$static_ip_copy" ]; then
     print_warning "Autostart not enabled: '$vm_name' keeps static IP $static_ip_copy from '$backup_vm_name'"
@@ -1640,12 +1805,6 @@ restore_vm() {
     print_error "VM restore completed but VM not found in libvirt"
     return 1
   fi
-
-  print_info "Waiting for libvirt to register the restored VM..."
-  sleep 3
-
-  print_info "Performing post-restore verification and cleanup..."
-  sleep 3
 
   print_info "Checking for other VMs referencing the restored disk..."
   conflicting_vms=$(virsh list --all --name 2>/dev/null | grep -v "^$" | while read -r other; do
@@ -1795,8 +1954,6 @@ ssh_setup_vm() {
       print_error "Failed to start VM"
       return 1
     }
-    print_info "Waiting for VM to boot (30s)..."
-    sleep 30
   fi
 
   local vm_ip=""
@@ -1946,7 +2103,7 @@ dcvm backup - back up, restore and move VMs
 Usage: dcvm backup <command> [args]
 
 Commands:
-  create <vm>                         Back up a VM (shuts it down meanwhile, then starts it again)
+  create <vm>                         Back up a VM (off only while its disk is copied, then started again)
   list [vm]                           Backups of every VM, or of one
   restore <vm> [id] [new-name]        Put a backup back (newest by default) and start it, or restore it as a new VM
                                       (replacing a VM asks first; --yes without a terminal;

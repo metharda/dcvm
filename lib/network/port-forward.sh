@@ -116,7 +116,7 @@ cmd_setup() {
     [ "$DRY_RUN" = true ] || print_warning "$NETWORK_NAME is not active, starting it"
     if [ "$DRY_RUN" = true ]; then
       would "start $NETWORK_NAME, which is not active"
-    elif virsh net-start "$NETWORK_NAME" >/dev/null 2>&1; then
+    elif start_dcvm_network; then
       sleep 3
     else
       print_error "Failed to start $NETWORK_NAME"

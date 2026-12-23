@@ -149,11 +149,15 @@ backup is restored.
 
 Two more safety checks run before a backup shuts the VM down:
 
-- **Free space.** If the backup folder has less free space than the size of
-  the VM's disk, the backup stops and the VM keeps running.
-- **Still booting.** A VM that started less than 90 seconds ago is still
+- **Free space.** If the backup folder has less free space than the
+  allocated size of the VM's disk, the backup stops and the VM keeps
+  running. With less than twice that plus 1 GiB, the VM stays off while its
+  disk is compressed instead of only while it is copied.
+- **Still booting.** A VM that started less than 90 seconds ago may still be
   booting and would ignore the shutdown request; the backup waits until it
-  has booted. If a VM does not shut down within 60 seconds, the backup asks
+  is ready, at most until it is 90 seconds old (10 minutes for a VM dcvm
+  created less than 10 minutes ago, which may still be in its first-boot
+  setup). If a VM does not shut down within 60 seconds, the backup asks
   (on a terminal) before forcing it off.
 
 ## Restore and import
@@ -260,7 +264,11 @@ newest build.
 Software inside a VM is updated by its own package manager:
 
 - New VMs install pending updates on their first boot (cloud-init
-  `package_upgrade`).
+  `package_upgrade`), unless created with `--no-upgrade` (since 1.0.1), which
+  skips them so the VM is ready sooner. Such a VM keeps
+  the packages of its base build: use it for short-lived VMs, and download a fresh
+  build first (`dcvm template download <image> -f`), as a build months old
+  lacks months of security fixes. `--no-upgrade` is refused on Arch.
 - Debian VMs get `unattended-upgrades`, which installs security updates
   automatically; Ubuntu cloud images have it already.
 - On Arch and Kali, update by hand (`pacman -Syu`, `apt full-upgrade`).

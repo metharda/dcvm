@@ -45,6 +45,7 @@ ADDITIONAL_PACKAGES=""
 FLAG_TAILSCALE_AUTHKEY=""
 FLAG_TTL=""
 FLAG_EGRESS=""
+FLAG_NO_UPGRADE=false
 FLAG_WAIT=false
 FLAG_JSON=false
 FLAG_UEFI=false
@@ -87,6 +88,7 @@ Options:
   --uefi                         UEFI firmware instead of BIOS
   --ttl <90m|2h|3d>              Delete the VM after this long
   --egress <open|none|CIDRs>     Where it may connect past this host: anywhere (default), nowhere, or these IPv4 networks
+  --no-upgrade                   Skip the OS updates at first boot: ready sooner, without the newest security fixes (not on Arch)
   --wait                         Return once SSH answers (up to 10 minutes, 30 for an ISO)
   --json                         Print the result as JSON on stdout
   -h, --help                     Show this help
@@ -190,6 +192,10 @@ parse_arguments() {
       FLAG_EGRESS="$2"
       shift 2 || need_value "$1"
       ;;
+    --no-upgrade)
+      FLAG_NO_UPGRADE=true
+      shift
+      ;;
     --wait)
       FLAG_WAIT=true
       shift
@@ -257,7 +263,7 @@ check_dependencies() {
 
   if ! virsh net-list --name | grep -qxF "$NETWORK_NAME"; then
     print_warning "Network '$NETWORK_NAME' is not active. Starting it..."
-    if virsh net-start "$NETWORK_NAME" >/dev/null 2>&1; then
+    if start_dcvm_network; then
       print_success "Network '$NETWORK_NAME' started"
     else
       print_error "Failed to start network '$NETWORK_NAME'"
@@ -272,7 +278,7 @@ iso_handoff_check() {
   local opt
   for opt in "${ADDITIONAL_PACKAGES:+-k}" "${FLAG_ROOT_PASSWORD:+-r}" "${FLAG_TAILSCALE_AUTHKEY:+--tailscale-authkey}" \
     "$([ "${PASSWORD_GIVEN:-false}" = true ] && echo -p)" \
-    "$([ "$FLAG_ENABLE_ROOT" = y ] && echo --enable-root)"; do
+    "$([ "$FLAG_ENABLE_ROOT" = y ] && echo --enable-root)" "$([ "$FLAG_NO_UPGRADE" = true ] && echo --no-upgrade)"; do
     [ -z "$opt" ] && continue
     die invalid-argument "$opt does nothing with an ISO: the installer sets up the OS"
   done
@@ -290,11 +296,11 @@ create_spec() {
   [ -z "$BASE_STATIC_IP" ] || ip=$(compute_incremental_ip "$BASE_STATIC_IP" "$1" "${#VM_NAMES[@]}" 2>/dev/null)
   [ "$FLAG_DISABLE_ROOT" = true ] && root=off
   [ "$FLAG_DISABLE_SSH_KEY" = true ] && [ "$FLAG_WITH_SSH_KEY" != true ] && ssh_key=off
-  # egress only when given, so a VM made before it existed still matches its retry.
-  printf 'os=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s packages=%s root=%s ssh_key=%s graphics=%s uefi=%s ttl=%s shared=%s%s' \
+  # egress and no_upgrade only when given, so a VM made before they existed still matches its retry.
+  printf 'os=%s cpus=%s memory_mb=%s disk=%s ip=%s user=%s packages=%s root=%s ssh_key=%s graphics=%s uefi=%s ttl=%s shared=%s%s%s' \
     "${FLAG_OS:-$DEFAULT_OS}" "${FLAG_CPUS:-$DEFAULT_CPUS}" "${FLAG_MEMORY:-$DEFAULT_MEMORY}" "${FLAG_DISK_SIZE:-$DEFAULT_DISK_SIZE}" \
     "$ip" "$FLAG_USERNAME" "${ADDITIONAL_PACKAGES//[[:space:]]/}" "$root" "$ssh_key" "$FLAG_GRAPHICS" "$FLAG_UEFI" "$FLAG_TTL" "$FLAG_SHARED" \
-    "${FLAG_EGRESS:+ egress=$FLAG_EGRESS}"
+    "${FLAG_EGRESS:+ egress=$FLAG_EGRESS}" "$([ "$FLAG_NO_UPGRADE" = true ] && echo " no_upgrade=on")"
 }
 
 # Length-prefixed, so no two different sets of secrets join to the same text; a digest, as openssl passwd reads only 256 bytes.
@@ -421,6 +427,10 @@ select_os() {
     fi
     ;;
   esac
+  # pacman installs the base packages without upgrading the rest, a partial upgrade Arch doesn't support; openssh is one of them.
+  if [ "$FLAG_NO_UPGRADE" = true ] && [ "$VM_OS" = archlinux ]; then
+    die invalid-argument "--no-upgrade doesn't work on Arch: installing packages without upgrading the rest is unsupported there"
+  fi
   # Without a video device their GRUB loops and the VM never boots.
   if [ "${FLAG_GRAPHICS:-}" = none ] && os_requires_vnc "$VM_OS"; then
     die invalid-argument "Kali and Debian 13 need a display: use --graphics vnc or spice, or leave --graphics out"
@@ -856,41 +866,6 @@ interactive_prompt_root() {
   fi
 }
 
-interactive_prompt_ssh_key() {
-  SETUP_SSH_KEY=false
-  while true; do
-    read -p "Setup SSH key for passwordless authentication? (Y/n): " ENABLE_SSH_KEY || no_input
-    ENABLE_SSH_KEY=${ENABLE_SSH_KEY:-y}
-    if [[ "$ENABLE_SSH_KEY" =~ ^[YyNn]$ ]]; then
-      [[ "$ENABLE_SSH_KEY" =~ ^[Yy]$ ]] && SETUP_SSH_KEY=true
-      break
-    fi
-    print_error "Please enter 'y' for yes or 'n' for no"
-  done
-  if [ "$SETUP_SSH_KEY" = true ]; then
-    ui_section "SSH key"
-    if [ "$(caller_role)" != root ]; then
-      SSH_KEY=$(first_ssh_key "${DCVM_SSH_PUBKEY_FILE:-/dev/null}")
-      [ -n "$SSH_KEY" ] && print_success "SSH key configured (yours)" || print_warning "No SSH key of yours was found; log in with the password"
-    elif [ -f ~/.ssh/id_rsa.pub ]; then
-      SSH_KEY=$(first_ssh_key ~/.ssh/id_rsa.pub)
-      print_success "Using existing RSA SSH key from ~/.ssh/id_rsa.pub"
-    else
-      print_info "No RSA SSH key found. Creating new RSA SSH key..."
-      if ssh-keygen -t rsa -b 4096 -f ~/.ssh/id_rsa -N "" -C "$VM_USERNAME@$(hostname)" >/dev/null 2>&1; then
-        SSH_KEY=$(first_ssh_key ~/.ssh/id_rsa.pub)
-        SSH_KEY_CREATED=true
-        print_success "Created new RSA SSH key at ~/.ssh/id_rsa"
-      else
-        print_error "Failed to create SSH key"
-        exit 1
-      fi
-    fi
-  else
-    print_info "SSH key authentication disabled - using password-only authentication"
-  fi
-}
-
 interactive_prompt_static_ip() {
   local subnet="${NETWORK_SUBNET:-10.10.10}"
   echo ""
@@ -1050,6 +1025,7 @@ show_vm_summary() {
       "$(printf '%-11s%s' Network "${FLAG_STATIC_IP:-DHCP} on $NETWORK_NAME")"
     )
     [ -n "$ADDITIONAL_PACKAGES" ] && rows+=("$(printf '%-11s%s' Packages "${ADDITIONAL_PACKAGES//,/, }")")
+    [ "$FLAG_NO_UPGRADE" = true ] && rows+=("$(printf '%-11s%s' Updates "not installed (--no-upgrade)")")
     if wants_tailscale; then
       rows+=("$(printf '%-11s%s' Tailscale "$([ -n "$TAILSCALE_AUTHKEY" ] && echo "joins with the auth key" || echo "connect by hand")")")
     fi
@@ -1253,7 +1229,7 @@ chpasswd:
   expire: False"; fi)
 package_update: true
 # Install the updates published since the base image was built.
-package_upgrade: true
+package_upgrade: $([ "$FLAG_NO_UPGRADE" = true ] && echo false || echo true)
 packages:
 $(
     # shellcheck disable=SC2086 # one package per word
@@ -1550,7 +1526,7 @@ install_vm() {
     --disk "path=$DATACENTER_BASE/vms/$VM_NAME/cloud-init.iso,device=cdrom,format=raw"
     --graphics "$GRAPHICS"
     --os-variant "$(known_os_variant "$OS_VARIANT")"
-    --network "network=$NETWORK_NAME${VM_MAC:+,mac=$VM_MAC},filterref=dcvm-new"
+    --network "network=$NETWORK_NAME${VM_MAC:+,mac=$VM_MAC},filterref=dcvm-new,target.dev=$(nic_taps "$VM_UUID" <<<"- -" | cut -d" " -f1)"
     --console pty,target_type=serial
     --import
     --noautoconsole)
@@ -1900,7 +1876,7 @@ main() {
       "spec_secret=$([ -z "${SPECS[i]:-}" ] || generate_password_hash "$(create_secrets)")"
     registry_set "$VM_NAME" "setup_marker=1"
     registry_set "$VM_NAME" "egress=$EGRESS"
-    refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: it has no network until an admin runs dcvm doctor --fix"
+    refresh_vm_filters "$VM_NAME" || print_warning "Could not give $VM_NAME its network filter: its network is limited until an admin runs dcvm doctor --fix"
     CREATING=false
     if [ "${VM_AUTOSTART_OK:-true}" = true ]; then
       ui_step ok "VM" "defined and started, starts with the host"

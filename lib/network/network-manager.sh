@@ -99,14 +99,24 @@ dry_network() {
   echo ""
 }
 
+network_up() {
+  local left
+  left=$(detached_taps | awk '{ print $1 }' | sort -u | paste -sd, - | sed 's/,/, /g')
+  if [ -n "$left" ]; then
+    ui_done warn "$NETWORK_NAME $1" "still without network: $left (dcvm doctor shows why)"
+  else
+    ui_done ok "$NETWORK_NAME $1" "running VMs are back on it"
+  fi
+}
+
 cmd_start() {
   no_args "dcvm network start" "$@"
   if [ "$DRY_RUN" = true ]; then
     dry_network start
     return
   fi
-  if virsh net-start "$NETWORK_NAME" >/dev/null 2>&1; then
-    ui_done ok "$NETWORK_NAME started"
+  if start_dcvm_network; then
+    network_up started
   else
     ui_done fail "$NETWORK_NAME did not start" "$(network_state)"
     return 1
@@ -135,8 +145,8 @@ cmd_restart() {
   fi
   virsh net-destroy "$NETWORK_NAME" >/dev/null 2>&1 || true
   sleep 1
-  if virsh net-start "$NETWORK_NAME" >/dev/null 2>&1; then
-    ui_done ok "$NETWORK_NAME restarted" "running VMs reconnect on their next DHCP renewal"
+  if start_dcvm_network; then
+    network_up restarted
   else
     ui_done fail "$NETWORK_NAME did not start again" "dcvm network start"
     return 1

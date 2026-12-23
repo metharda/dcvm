@@ -24,6 +24,12 @@ another machine" below.
   on failure. It changes and locks nothing. `create --wait` waits only
   for SSH (up to 10 minutes; `"ready":false` and exit 1 when it doesn't
   answer, the VM still exists), so `-k` packages may still be installing.
+- For a VM that lives for one job, `create --no-upgrade` skips the OS
+  updates at first boot, so it is ready sooner (not on Arch;
+  the VM keeps its base image's packages), and `dcvm delete vm1 --yes --force`
+  powers it off at once instead of giving it 10 seconds to shut down (a file
+  still open on `/mnt/shared` can lose what was written to it). `--force`
+  doesn't replace `--yes`.
 - `--ttl` deletes the VM by itself (`90m`, `2h`, `3d`), so a crashed run leaves
   nothing behind. The reaper runs every 5 minutes and deletes protected VMs
   too. `dcvm ttl vm1 2h` renews it from now, `dcvm ttl vm1 off` removes it (unless
@@ -146,7 +152,8 @@ Every JSON object has `"api": 1`. A `--json` command that fails prints
 Only `create`, `create-iso`, `list`, `info`, `wait`, `delete`, `ttl`, `egress`,
 `whoami` and `version` print JSON; any other command refuses `--json` (exit 2,
 `invalid-argument`) and runs nothing. `extensions` in 1.0: `agent-shell`,
-`dry-run`, `egress`, `relay`, `ttl`, `wait`.
+`dry-run`, `egress`, `relay`, `ttl`, `wait`; 1.0.1 adds `delete-force` and
+`no-upgrade`.
 
 ## Other commands you may use on your own VMs
 

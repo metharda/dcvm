@@ -484,9 +484,9 @@ def first_name(args):
 
 
 CREATE_FLAGS = {"-f", "--force", "--enable-root", "--disable-root", "--with-ssh-key", "--without-ssh-key",
-                "--json", "--wait", "--uefi", "--shared"}
+                "--json", "--wait", "--uefi", "--shared", "--no-upgrade"}
 ISO_FLAGS = {"-f", "--force", "--json", "--wait", "--uefi", "--shared"}
-CLOUD_INIT_ONLY = {"-k", "--packages", "--enable-root", "--disable-root", "--with-ssh-key", "--without-ssh-key"}
+CLOUD_INIT_ONLY = {"-k", "--packages", "--enable-root", "--disable-root", "--with-ssh-key", "--without-ssh-key", "--no-upgrade"}
 
 
 def parse_create(ctx, args, iso_mode):
@@ -596,6 +596,8 @@ def parse_create(ctx, args, iso_mode):
     elif limits["max_ttl"] and not ttl_given:
         raise Denied("your VMs need --ttl, at most %s (max_ttl in %s)" % (limits["max_ttl"], LIMITS), "quota-exceeded")
     if ctx.get("iso_fd") is not None:
+        if "--no-upgrade" in out:
+            raise Denied("--no-upgrade does nothing with an ISO: the installer sets up the OS", "invalid-argument")
         out = (["--iso"] if iso_mode else ["-o"]) + ["@ISO@"] + out
         if not disk_given:
             disk = 20
@@ -714,14 +716,17 @@ def decide_user(ctx, argv):
         ctx["interactive"] = True
         return ["create-iso"] + parse_create(ctx, args, iso_mode=True)
     if cmd == "delete":
-        rest = [a for a in plain if a not in ("-y", "--yes")]
+        # --force only powers off sooner; it must not count as the --yes a caller without a terminal needs.
+        unforced = [a for a in plain if a != "--force"]
+        force = ["--force"] if len(unforced) != len(plain) else []
+        rest = [a for a in unforced if a not in ("-y", "--yes")]
         if {"--all", "-a"} & set(rest):
             raise Denied("'delete --all' needs a dcvm admin")
         if [a for a in rest if a.startswith("-")]:
-            raise Denied("unknown option for delete: %s (usage: dcvm delete <vm> [--yes] [--json])" % [a for a in rest if a.startswith("-")][0], "invalid-argument")
+            raise Denied("unknown option for delete: %s (usage: dcvm delete <vm> [--yes] [--force] [--json])" % [a for a in rest if a.startswith("-")][0], "invalid-argument")
         if len(rest) != 1:
             raise Denied("delete takes one VM", "invalid-argument")
-        if ctx["origin"] != "terminal" and len(rest) == len(plain):
+        if ctx["origin"] != "terminal" and len(rest) == len(unforced):
             raise Denied("deleting without a terminal needs --yes", "invalid-argument")
         try:
             own_vm(ctx, rest[0])
@@ -732,7 +737,7 @@ def decide_user(ctx, argv):
             raise
         protected(rest[0])
         ctx.update(vm=rest[0], mutating=True)
-        return ["delete", rest[0]] + json_flag
+        return ["delete", rest[0]] + force + json_flag
     if cmd == "ttl" and len(plain) in (1, 2) and not any(a.startswith("-") for a in plain):
         if len(plain) == 2 and plain[1] != "off":
             check_ttl(ctx, plain[1], "the TTL")

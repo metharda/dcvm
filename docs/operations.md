@@ -31,8 +31,8 @@ without sudo ([Users and agents](users.md#what-a-user-can-do)).
 | Reach VMs from other machines | `dcvm network ports setup` | Run again after starting or adding VMs; see [Networking](networking.md#port-forwarding) |
 | Serial console | `dcvm console web` | Exit with `Ctrl+]` |
 | Access summary | `dcvm console` | Without a VM name: SSH, HTTP and console hints for VMs with port mappings |
-| Back up / restore | `dcvm backup create web`, `dcvm backup restore web` | The VM is shut down during the backup; see [Backups](backups.md) |
-| Delete | `dcvm delete web` | No confirmation prompt; removes the disk, leases, port forwards and static IP record |
+| Back up / restore | `dcvm backup create web`, `dcvm backup restore web` | The VM is shut down while the backup copies its disk; see [Backups](backups.md) |
+| Delete | `dcvm delete web` | No confirmation prompt; gives the VM 10 seconds to shut down (`--force`: powers it off at once), then removes the disk, leases, port forwards and static IP record |
 | Images | `dcvm template status`, `dcvm template download <file>` | Installed images with an integrity check; `-f` gets the newest build and moves VMs onto it |
 | Health | `dcvm doctor`, `dcvm doctor --fix` | Base images of VMs and backups, kept builds, leftover downloads |
 
@@ -125,7 +125,10 @@ packages: when a release needs a new dependency, its
 `dnsmasq-utils`; see [Installation](installation.md#updating-dcvm)). VMs,
 backups and settings are not touched, except that an update to 1.0 puts every
 VM under its network filter (a running VM on DHCP loses its link for 5
-seconds; see [Isolation between owners](networking.md#isolation-between-owners)).
+seconds; see [Isolation between owners](networking.md#isolation-between-owners)),
+and an update to 1.0.1 moves every VM to the filter all VMs share, without a
+pause, and names each VM's network port in its saved configuration
+([Upgrading to 1.0.1](installation.md#upgrading-to-101)).
 
 ## Logs and monitoring
 
@@ -210,6 +213,7 @@ of `dcvm network ports setup` (users always get these ranges).
 | A VM can't reach another VM | They belong to different owners (isolated since 1.0) | `dcvm share <vm>` on the VM others must reach |
 | A Kali VM has no network after a stop/start or reboot, `networkctl` shows its interface `unmanaged` | The VM was made before 1.0.0: Kali's image leaves `netplan-configure.service` off, and netplan 1.2 sets up the network only from it | On the VM's console (`dcvm console <vm>`): `sudo systemctl enable netplan-configure.service`, then reboot. VMs made since 1.0.0 have it on |
 | A VM has no network at all since 1.0 | Its guest set its address by hand, or its filter wasn't applied | Use DHCP in the guest or record the address ([Networking](networking.md#isolation-between-owners)); `sudo dcvm doctor --fix` |
+| `virsh` hangs or says "End of file while reading data", and libvirt's journal repeats "setup of pcap handle failed: That device is not up" | A running VM's network port is down (libvirt took it down after a failed filter, or `virsh domif-setlink ... down`), and libvirt can't start with it | `sudo dcvm doctor --fix` |
 | VMs have no network after a host reboot or a start, `virsh nwfilter-list` hangs, `dcvm doctor` says libvirt's filter driver does not answer | A libvirt deadlock (libvirt 8.2 and later): listing the network filters (`virsh nwfilter-list`, virt-manager) while VMs learn their addresses from DHCP. dcvm itself never lists them | `sudo systemctl restart libvirtd` (`virtnwfilterd` with the modular daemons), then `dcvm stop --force <vm>` and `dcvm start <vm>` for each VM still without network. Don't list the filters while VMs start; `virsh nwfilter-dumpxml <name>` shows one safely |
 | Exit status 75 (`busy`) | Another command holds the VM | Run it again later |
 | `dcvm network dhcp clear` names a missing package | Host installed before 0.9.6 | Install `jq` and `dnsmasq-utils` (Arch: `jq`) |

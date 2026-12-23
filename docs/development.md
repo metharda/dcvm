@@ -129,17 +129,17 @@ and `dcvm template`. The Fedora releases share one mirror list
 | Output and logs | `print_info`, `print_success`, `print_warning`, `print_error`, `print_status`, `log`, `log_to_file` |
 | Errors and JSON | `die <code> <message>`, `print_error <message> <code>`, `error_status` (code to exit status), `json_run` (the `--json` error envelope), `json_str`, `DCVM_API` |
 | Screens | `ui_title`, `ui_section` (heading inside a screen), `ui_step` (one line per step), `ui_run` (spinner around a slow command), `ui_kv` (label and value lines), `ui_table` (tab-separated rows), `ui_box` (key result), `ui_done` (result line), `ui_next` (next steps), `ui_help` (colours a help text), `ui_quiet` (hide info/success lines; `DCVM_VERBOSE=1` shows them), `confirm_action` (y/N question) |
-| Live output | `ui_live` (can we draw?), `ui_watch` (redraw while a background job runs), `ui_spin` / `ui_spin_clear` (spinner line), `ui_bar` (progress bar) |
+| Live output | `ui_live` (can we draw?), `ui_watch` (redraw while a background job runs), `ui_spin_clear` (clears the spinner line), `ui_bar` (progress bar) |
 | Formatting | `plural` (`3 VMs`), `format_bytes` (`6.9 GB`), `file_bytes` |
 | Repository | `fetch_repo_file`, `list_repo_files` (the installer and `self-update` download dcvm with them) |
 | Base images | `current_build`, `register_build`, `find_build`, `disk_backing`, `build_image`, `prepare_vm_disk` (pin or move a stopped VM's disk), `rebase_disk` (safe, on a copy), `vm_disk_outdated`, `prune_builds`, `legacy_references`, `write_base_record`, `disk_fits_build` / `legacy_disk_build` (for disks from before 0.9.9) |
 | Config and checks | `load_dcvm_config`, `require_root`, `command_exists`, `check_dependencies` |
-| Validation | `validate_vm_name`, `validate_vm_name_list`, `validate_username`, `validate_password`, `validate_package_list`, `validate_ip_in_subnet`, `validate_memory_size`, `validate_cpu_count`, `validate_disk_size`, `trim_whitespace` |
-| VMs | `list_datacenter_vm_names`, `check_vm_exists`, `get_vm_state`, `get_vm_ip`, `get_vm_mac`, `get_vm_disk_path`, `get_vm_username`, `default_username`, `list_datacenter_vms`, `is_vm_in_network`, `stop_vm_gracefully` |
+| Validation | `validate_vm_name`, `validate_vm_name_list`, `validate_username`, `validate_password`, `validate_package_list`, `validate_ip_in_subnet`, `trim_whitespace` |
+| VMs | `list_datacenter_vm_names`, `check_vm_exists`, `get_vm_state`, `get_vm_ip`, `get_vm_mac`, `get_vm_disk_path`, `get_vm_username`, `default_username`, `list_datacenter_vms`, `is_vm_in_network`, `stop_vm_gracefully`, `request_shutdown`, `wait_shut_off` (asks again every 5 s while a guest boots) |
 | Network | `get_port_mappings_file`, `read_port_mappings`, `check_port_forward`, `check_port_connectivity`, `check_ping`, `get_host_ip`, `detect_host_ip`, `save_iptables_rules` |
 | DHCP | `leases_table`, `filter_lease_lines`, `cleanup_dhcp_lease` (locked), `cleanup_dhcp_lease_unlocked` |
-| Credentials | `read_password` (no echo), `generate_password_hash` (SHA-512 crypt), `generate_random_mac` |
-| Prompts | `interactive_prompt_memory_common`, `interactive_prompt_cpus_common`, `interactive_prompt_disk_common`, `interactive_prompt_static_ip_common`, `confirm_action`, `require_confirmation` |
+| Credentials | `read_password` (no echo), `generate_password_hash` (SHA-512 crypt) |
+| Prompts | `interactive_prompt_memory_common`, `interactive_prompt_cpus_common`, `interactive_prompt_disk_common`, `confirm_action`, `require_confirmation` |
 
 ## Website
 

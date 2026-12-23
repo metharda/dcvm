@@ -145,14 +145,16 @@ The installer will:
 5. Create the directories under the installation directory
 6. Offer to download the cloud images
 7. Enable IP forwarding (and persist it in `/etc/sysctl.d/90-dcvm.conf`)
-8. Create the NAT network (DHCP `.10`-`.200`, autostart on)
-9. Set up VM isolation: libvirt network filters (`dcvm-*`) that keep each
-   owner's VMs apart and stop a VM from using another address, and a udev
-   rule (`/etc/udev/rules.d/90-dcvm-bridge.rules`) that turns on bridge
-   netfilter for dcvm's bridge only, so other bridges on the host are left
-   as they were, and dcvm's nftables tables (`/etc/dcvm/isolation.nft`,
-   loaded again by the udev rule and, through the drop-in
-   `/etc/systemd/system/nftables.service.d/dcvm.conf`, by `nftables.service`).
+8. Create the NAT network (DHCP `.10`-`.200`, autostart on, STP off)
+9. Set up VM isolation: libvirt network filters (`dcvm-*`) that stop a VM
+   from using another address, dcvm's nftables tables that keep each
+   owner's VMs apart (`/etc/dcvm/isolation.nft`, loaded again by the udev
+   rule below and, through the drop-in
+   `/etc/systemd/system/nftables.service.d/dcvm.conf`, by `nftables.service`),
+   and a udev rule (`/etc/udev/rules.d/90-dcvm-bridge.rules`) that turns on
+   bridge netfilter for dcvm's bridge only, so other bridges on the host are
+   left as they were, and turns STP, link-local MAC learning and multicast
+   snooping off on it.
    Where libvirt ships `/etc/libvirt/nwfilter.conf` with `firewall_backend`
    commented out, it adds `firewall_backend = "iptables"` there
    ([Networking](networking.md)). On Fedora with SELinux, where the policy
@@ -414,6 +416,28 @@ For issues and questions:
 - GitHub Issues: https://github.com/metharda/dcvm/issues
 - Documentation: [docs/](https://github.com/metharda/dcvm/tree/main/docs) and [Operations › Troubleshooting](operations.md#troubleshooting)
 
+## Upgrading to 1.0.1
+
+`sudo dcvm self-update` from 1.0.0 needs no reboot and no VM restart. Once
+1.0.1's files are in place it:
+
+- **Network filters.** Moves every VM from 1.0.0's filter `dcvm-private` to
+  `dcvm-shared`, running ones without a pause in their traffic; who may
+  reach whom is then kept only in dcvm's nftables tables
+  ([Networking › Isolation between owners](networking.md#isolation-between-owners)).
+  `dcvm doctor` names a VM left on the old filter, and `--fix` moves it.
+- **Port names.** Gives each VM a fixed network port name in its saved
+  configuration, used from the VM's next start.
+- **Bridge.** Turns STP off in the dcvm network's saved configuration, and
+  STP, link-local MAC learning and multicast snooping off on the running
+  bridge.
+- **Services.** Rewrites `dcvm@.service` with `CollectMode=` under `[Unit]`,
+  where systemd reads it.
+
+`sudo dcvm self-update --revert` to 1.0.0 deletes dcvm's nftables tables,
+takes dcvm's filters off every VM and its port names out of the saved
+configurations, and then lets 1.0.0 set up its own filters again.
+
 ## Upgrading to 1.0
 
 `sudo dcvm self-update` from 0.9.9.1 or later does the following once 1.0's
@@ -464,7 +488,7 @@ udev rule turns iptables on for dcvm's bridge whenever the bridge comes up.
 Every 0.9 release accepted names such as `123` or
 `0f8fad5b-d9cb-469f-a165-70867728950e`; 1.0 refuses them, because virsh reads
 them as another VM's ID or UUID. Such a VM has no owner (it counts as root's)
-and gets root's network filter, applied by its UUID. `self-update` and
+and gets its network filter by its UUID. `self-update` and
 `dcvm doctor` name each one.
 Nothing renames it for you. virsh may read the old name as another VM's ID,
 so the steps below address the VM by its UUID until it has its new name. To
@@ -480,7 +504,7 @@ sudo mv /srv/datacenter/vms/web123/123-disk.qcow2 /srv/datacenter/vms/web123/web
 sudo virsh edit web123                  # change every path that names the old folder or disk
 sudo mv /var/lib/dcvm/vms/123 /var/lib/dcvm/vms/web123
 sudo mv /srv/datacenter/config/network/123.conf /srv/datacenter/config/network/web123.conf   # if it has a static IP; set VM_NAME inside
-sudo dcvm doctor --fix                  # puts the owner filter on it
+sudo dcvm doctor --fix                  # applies its owner's isolation
 sudo dcvm start web123
 ```
 

@@ -470,28 +470,6 @@ start_libvirtd() {
   wait_for_libvirt 300 || print_status "WARNING" "libvirt is not answering after 5 minutes: sudo dcvm doctor shows why"
 }
 
-start_datacenter_network() {
-  print_status "INFO" "Checking dcvm network..."
-
-  virsh net-list --all --name | grep -qxF "$NETWORK_NAME" || {
-    print_status "ERROR" "Network '$NETWORK_NAME' not found. Please run the setup script first."
-    exit 1
-  }
-
-  if ! virsh net-list --name | grep -qxF "$NETWORK_NAME"; then
-    print_status_log "INFO" "Starting network '$NETWORK_NAME'..."
-    virsh net-start "$NETWORK_NAME"
-  fi
-
-  virsh net-list --name | grep -qxF "$NETWORK_NAME" && print_status_log "SUCCESS" "Network '$NETWORK_NAME' is active" || {
-    print_status_log "ERROR" "Failed to start network '$NETWORK_NAME'"
-    exit 1
-  }
-
-  print_status_log "INFO" "Network configuration:"
-  virsh net-dumpxml "$NETWORK_NAME" | grep -E "(bridge|ip)" | sed 's/^/    /'
-}
-
 start_nfs_server() {
   print_status_log "INFO" "Checking NFS server setup..."
 
@@ -726,7 +704,7 @@ create_network() {
 	  <port start='1024' end='65535'/>
 	</nat>
   </forward>
-  <bridge name='${bridge_name}' stp='on' delay='0'/>
+  <bridge name='${bridge_name}' stp='off' delay='0'/>
   <ip address='${ip_addr}' netmask='${netmask}'>
 	<dhcp>
 	  <range start='${dhcp_start}' end='${dhcp_end}'/>
@@ -778,32 +756,6 @@ unused_subnet() {
 
 create_datacenter_network() {
   create_network "$NETWORK_NAME" "$BRIDGE_NAME"
-}
-
-show_vm_status() {
-  print_status_log "INFO" "Current VM status:"
-  echo
-  if virsh list --all --title 2>/dev/null | sed 's/^/    /'; then
-    :
-  else
-    echo "    (Could not retrieve VM list)"
-  fi
-  echo
-}
-
-show_network_info() {
-  print_status_log "INFO" "Network connectivity information:"
-
-  if command -v brctl >/dev/null 2>&1; then
-    echo "    Bridge information:"
-    brctl show "$BRIDGE_NAME" 2>/dev/null | sed 's/^/        /' || echo "        Bridge $BRIDGE_NAME not configured yet"
-  fi
-
-  local ip_forward=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo "0")
-  echo "    IP forwarding: $([ "$ip_forward" = "1" ] && echo "enabled" || echo "disabled")"
-
-  local nat_count=$(iptables -t nat -L POSTROUTING 2>/dev/null | grep -c "MASQUERADE" || true)
-  echo "    NAT rules active: $nat_count"
 }
 
 start_existing_vms() {

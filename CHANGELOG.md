@@ -12,9 +12,57 @@ history, so the commit or PR is listed for each release.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-23
+
 ### Added
 
 - A website with recorded demos, measured comparisons and the docs: https://metharda.github.io/dcvm/
+- `dcvm create --no-upgrade` skips the OS updates at first boot, so a VM is ready sooner (Ubuntu 24.04: 64 s instead of 81 s on one host, 125 s instead of 265 s on a slower one); it is for short-lived VMs, as the VM keeps the updates of its base image's build date. Refused on Arch and for ISOs; `dcvm version --json` lists it as `no-upgrade`
+- `dcvm delete --force` powers the VM off at once instead of giving it 10 seconds to shut down; `dcvm version --json` lists it as `delete-force`
+
+### Changed
+
+- Creating, deleting, sharing or unsharing a VM, or changing its owner, no longer pauses the network of other VMs: who may reach whom is kept only in dcvm's nftables tables, and every VM has the same libvirt filter. The update to 1.0.1 swaps running VMs' filters without a pause. `dcvm owner` on Fedora takes about a second instead of minutes (#269)
+- New VMs get a fixed network port name (`dc` and a hash of their UUID); existing VMs get theirs at their next start
+- Routed traffic of all VMs now passes the host's own FORWARD rules (Docker's `DOCKER-USER`, ufw), as only shared VMs' traffic did before
+- `dcvm share`, `unshare` and `egress` exit 1 when nft refuses dcvm's table, instead of reporting success
+- `dcvm delete --all` asks every running VM to shut down first and waits once, instead of up to 10 seconds per VM
+- `dcvm delete` runs `net-update` only for a DHCP reservation that exists, as each one makes libvirt rewrite the network's firewall rules, and no longer sleeps 2 seconds before its last check
+- `dcvm backup create` keeps the VM off only while it copies the disk (a clone on btrfs or XFS), starts it, and then compresses the copy, with `gzip -1` or `pigz -1`; a VM with a 400 MB disk was off for 4 to 6 seconds, where 1.0.0 took 21 with 600 MB. Without room for a second copy (twice the disk plus 1 GiB) it compresses with the VM off, as before, and says so
+- `dcvm backup create` waits for a VM that is still booting only until it is ready, not until it is 90 seconds old; during dcvm's first-boot setup it waits up to 10 minutes, so the backup doesn't stop the VM halfway through it
+- `dcvm backup restore` unpacks the disk once instead of twice and drops 6 seconds of fixed sleeps and a fix-lock run that did nothing; it stops a running VM within seconds of a request it missed. A restore that would leave less than 256 MiB free is refused, and an archive that unpacks to more than it claims can no longer fill the disk
+- `dcvm backup export` packs the disk straight from the backup folder instead of copying it first, and only stores, instead of compressing again, a disk that is compressed already; an admin's export with libguestfs unpacks and compresses the disk once instead of twice. Packages stay readable by 1.0
+- `dcvm doctor` reports folders that an interrupted backup, export or import left in `backups/`, and `--fix` removes them
+- `dcvm status`, `list` and `doctor` ask libvirt everything in a few `virsh` processes instead of dozens per VM, and `status` runs doctor's checks while it prints the table: `status` takes 0.4 s instead of 1.1 s with one VM, 0.8 s instead of 2.4 s with five, and about a third of the time on a busy host
+- `dcvm create` and `create-iso` with `--wait` look for SSH every second instead of every 3; `dcvm backup ssh-setup` no longer sleeps 30 seconds after starting a stopped VM, as it waits for the address and SSH anyway
+- Self-update and the installer say that they are waiting for libvirt, once, instead of waiting up to 5 minutes without a word (part of #253)
+- `dcvm doctor` reports VMs still on 1.0.0's filter, STP or link-local learning on dcvm's bridge, and VM ports dcvm's table doesn't list yet; it waits for libvirt's full filter, not its DHCP-only one, also for shared VMs
+
+### Fixed
+
+- `dcvm stop` asks again every 5 seconds, so a VM still booting, which ignores the first request, shuts down within seconds instead of failing after 120; `stop --all` waits for all VMs at once (#270)
+- Ctrl-C while `dcvm stop` waits says the VMs are still shutting down, as it was meant to (#270)
+- `dcvm delete` of a paused VM, or one that would not power off, no longer leaves it running without a definition while its disk is removed; such a VM is now kept whole with an error
+- `dcvm backup create` of a paused VM is refused instead of copying a disk that QEMU still has open, and Ctrl-C while the VM shuts down starts it again instead of leaving it off
+- Ctrl-C while `dcvm backup restore` or `import` unpacks a disk no longer leaves the half-unpacked disk, or the imported backup, behind
+- `CollectMode=` in `dcvm@.service` is in `[Unit]`, where systemd reads it, so failed requests no longer stay loaded and systemd no longer logs an unknown key on each request; self-update and `dcvm doctor --fix` rewrite the unit (#252)
+- `dcvm delete` removes a VM that has a managed save image, which libvirt refused to undefine
+- A backup that root or a `dcvm-admin` restores or imports under a new name has network again: the copy's new MAC is written into the guest's network config, which cloud-init ties to the MAC, so the copy never asked for an address (since 0.9.12)
+- A shared VM can answer a VM of another owner as soon as `dcvm wait` sees its address, and otherwise within 5 minutes, instead of only after the next filter change (#271)
+- `dcvm network restart`, and `stop` then `start`, no longer leave every running VM without network until libvirt or the VM restarts: they put the VMs' ports back on the new bridge, and name a VM they can't (one whose filter is gone). `dcvm doctor` names VMs cut off by `virsh net-destroy` and `net-start` as such, instead of blaming a failed filter, and `--fix` puts them back
+- `dcvm doctor --fix` (and so `dcvm-boot.service`) gives a running VM its network back when libvirt cut it off after a failed filter: it has libvirt build the filter again, with the port blocked until it is there. Before, doctor only printed commands to run, and the VM stayed offline until its next start
+- `dcvm doctor --fix` gets libvirt going again when a VM's port that is down keeps it from starting, and no longer runs into this itself when it restarts libvirt; `dcvm doctor` names the port
+- `dcvm doctor` notices when nothing leads to a VM's libvirt filter any more (`ebtables -t nat -F`), instead of checking only that the filter's chains exist
+- `dcvm doctor` no longer warns that a VM's port is "not in dcvm's tables" when systemd-udevd gave the port a MAC of its own, which `--fix` could not clear
+- `dcvm status`, `dcvm doctor` and the hourly check no longer run `ebtables -L`, which on the nf_tables backend rewrites a rule in every chain: on a busy host that could make libvirt fail while it set up a starting VM's filter and take the VM's network port down until its next start
+
+### Security
+
+- A VM can no longer send with another VM's MAC, or claim an address another VM holds, even while libvirt restarts or rebuilds its filter, nor send the gateway's ARP to other VMs
+- A VM can no longer release or take another VM's DHCP lease with a forged client hardware address
+- STP, link-local MAC learning and multicast snooping are off on dcvm's bridge, so a guest's BPDUs, link-local frames or IGMP queries can't steer it; new networks are saved with `stp='off'`, and the update writes that into the existing one
+- Broadcasts and multicast between VMs are judged per receiving port in dcvm's bridge table, and unicast between owners is blocked there too, also without br_netfilter
+- If nftables.service, `nft flush ruleset` or anything else deletes dcvm's tables, the reaper loads them again within 5 minutes; at boot with a broken or missing `isolation.nft`, VMs can't reach each other until dcvm-boot loads the real table
 
 ## [1.0.0] - 2026-12-10
 
@@ -1317,7 +1365,8 @@ after the `v0.5.2` tag, so they are listed under 0.7.1.
 
 - Modular `bin/` + `lib/` layout and project documentation (#12, de6400d).
 
-[Unreleased]: https://github.com/metharda/dcvm/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/metharda/dcvm/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/metharda/dcvm/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/metharda/dcvm/compare/v0.9.13...v1.0.0
 [0.9.13]: https://github.com/metharda/dcvm/compare/v0.9.12...v0.9.13
 [0.9.12]: https://github.com/metharda/dcvm/compare/v0.9.11...v0.9.12

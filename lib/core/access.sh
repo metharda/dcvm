@@ -57,7 +57,7 @@ show_info() {
 
 # No lock, so the reaper and the owner's commands go on; the pinned UUID keeps a recreated name's address unprinted.
 wait_ready() {
-  local vm="$1" timeout="$2" json="$3" uuid now info="" end
+  local vm="$1" timeout="$2" json="$3" uuid now info="" end learned=""
   if ! check_vm_exists "$vm" || ! is_vm_in_network "$vm"; then
     no_such_vm "$vm"
   fi
@@ -75,6 +75,11 @@ wait_ready() {
         die not-found "No VM named $vm"
       fi
       info=$(show_info "$vm" --json 2>/dev/null) || info=""
+    fi
+    # A shared VM can answer this VM only once dcvm's tables know its address.
+    if [[ "$info" =~ \"ip\":\"([0-9.]+)\" ]] && [ "${BASH_REMATCH[1]}" != "$learned" ]; then
+      learned=${BASH_REMATCH[1]}
+      learn_vm_address "$(get_vm_mac "$vm" | head -1)" "$learned"
     fi
     case "$info" in
     *'"ready":true}'* | *'"state":"shut off"'* | *'"state":"crashed"'*) break ;;
@@ -175,7 +180,7 @@ vm_egress() {
     [ -f "$(registry_file "$vm")" ] || registry_set "$vm" "owner_uid=0" "owner=root"
     registry_set "$vm" "egress=$egress" || return 1
     # The setting stays on failure: every refresh applies the registry, so a later one finishes the change.
-    if ! refresh_vm_filters "$vm" || [ -e "$DCVM_ISOLATION_NFT.failed" ]; then
+    if ! refresh_vm_filters "$vm"; then
       print_error "$vm's egress is set to $egress, but dcvm's nftables table is not updated yet: that happens at the next filter refresh (run this again, or an admin runs dcvm doctor --fix)" failed
       return 1
     fi
@@ -197,6 +202,7 @@ reap_expired() {
   local f vm expires lockfd count=0
   local locks="${DCVM_STATE_DIR:+$DCVM_STATE_DIR/run/locks}"
   locks=${locks:-/run/dcvm/locks}
+  [ "$DRY_RUN" = true ] || isolation_upkeep
   # Without libvirt every VM looks gone, and its folder and record would be lost.
   virsh list --all --name >/dev/null 2>&1 || {
     print_error "libvirt is not answering, so nothing was reaped; the timer tries again in 5 minutes" libvirt-unavailable
